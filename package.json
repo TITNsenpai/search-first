@@ -39,7 +39,7 @@
     "tokens": "node ./bin/search-first.mjs tokens",
     "status": "node ./bin/search-first.mjs status",
     "audit": "node ./bin/search-first.mjs audit",
-    "test": "node --test tests/*.test.mjs",
+    "test": "node --test",
     "sync": "node ./bin/search-first.mjs sync",
     "eval": "node ./bin/search-first.mjs eval",
     "doctor": "node ./bin/search-first.mjs doctor",
