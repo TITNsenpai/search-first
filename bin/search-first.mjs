@@ -1,0 +1,608 @@
+#!/usr/bin/env node
+/**
+ * search-first v10.0.0 CLI
+ * Commands: up | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
+ */
+
+import fs from "fs";
+import path from "path";
+import os from "os";
+import { fileURLToPath } from "url";
+import { scanCapabilities, scanWorkspaceOverlay, buildFastPathMap } from "../src/indexer.mjs";
+import { matchCapabilities } from "../src/matcher.mjs";
+import { detectWorkspaceContext } from "../src/context.mjs";
+import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillUsage, recordSkillPenalty } from "../src/memory.mjs";
+import { detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
+import { runDoctor } from "../src/doctor.mjs";
+import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
+import { startMcpStdioServer, resolveDataPaths } from "../src/mcp_server.mjs";
+import { resolveSkillFile, extractSkillCore } from "../src/recall.mjs";
+import { formatRoutingCapsule, estimateTokens, SEARCH_FIRST_VERSION, SEARCH_FIRST_SHORT_VERSION } from "../src/capsule.mjs";
+import { computeRoi, formatRoiMarkdown } from "../src/roi.mjs";
+import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault } from "../src/vault.mjs";
+import { detectSimilarSkillClusters, mergeSimilarClusters, restoreMergedClusters } from "../src/consolidator.mjs";
+import { buildInsightsReport } from "../src/telemetry.mjs";
+import {
+  redactSecretsAndPII,
+  writeAtomicSecure,
+  trustWorkspace,
+  untrustWorkspace,
+  isWorkspaceTrusted
+} from "../src/security.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..");
+const REPO_HOOK_DIR = path.join(REPO_ROOT, "skills", "search-first", "hook");
+const LIVE_HOOK_DIR = resolveDataPaths();
+const HOOK_DIR = fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : REPO_HOOK_DIR;
+const RULES_PATH = fs.existsSync(path.join(HOOK_DIR, "skill-rules.json"))
+  ? path.join(HOOK_DIR, "skill-rules.json")
+  : path.join(REPO_HOOK_DIR, "skill-rules.json");
+const LEARNED_PATH = path.join(HOOK_DIR, "learned-rules.json");
+const USAGE_PATH = path.join(HOOK_DIR, "usage-memory.json");
+const INDEX_PATH = path.join(HOOK_DIR, "skill-index.json");
+const TELEMETRY_PATH = path.join(HOOK_DIR, "telemetry.json");
+const TRUST_PATH = path.join(HOOK_DIR, "trusted-workspaces.json");
+const BENCHMARK_PATH = path.join(REPO_ROOT, "evals", "benchmark.json");
+const LEDGER_PATH = path.join(REPO_ROOT, "evals", "ledger.md");
+
+function loadJsonSafe(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
+
+function runTokenProfile() {
+  const cases = loadJsonSafe(BENCHMARK_PATH) || [];
+  const rulesConfig = loadJsonSafe(RULES_PATH);
+  const bm25Index = loadJsonSafe(INDEX_PATH);
+  const homeDir = os.homedir();
+
+  let taskCount = 0;
+  let simpleCount = 0;
+  let firstTurnTokensSum = 0;
+  let repeatTurnTokensSum = 0;
+  let maxFirstTurnTokens = 0;
+  const rows = [];
+
+  for (const tc of cases) {
+    const res = matchCapabilities(tc.prompt, { rulesConfig, bm25Index });
+    if (res.simpleTurn) {
+      simpleCount++;
+      rows.push({ name: tc.name, firstTokens: 0, repeatTokens: 0, step2Tokens: 0, chars: 0 });
+      continue;
+    }
+    taskCount++;
+    const top = res.candidates[0];
+    let coreDigest = "";
+    const minRecallScore = (bm25Index?.docCount || 100) >= 50 ? 9.5 : 1.5;
+    if (!res.clarification && top && top.kind === "skill" && top.score >= minRecallScore && top.source !== "semantic") {
+      const sf = resolveSkillFile(top.id, { docPath: top.path, homeDir });
+      coreDigest = extractSkillCore(sf, { maxChars: 180, compact: true });
+    }
+    const firstCapsule = formatRoutingCapsule(res, { version: SEARCH_FIRST_SHORT_VERSION, coreDigest, alreadyRecalledTop: false });
+    const repeatCapsule = formatRoutingCapsule(res, { version: SEARCH_FIRST_SHORT_VERSION, coreDigest: "", alreadyRecalledTop: true });
+    const firstTok = estimateTokens(firstCapsule);
+    const repeatTok = estimateTokens(repeatCapsule);
+
+    firstTurnTokensSum += firstTok;
+    repeatTurnTokensSum += repeatTok;
+    if (firstTok > maxFirstTurnTokens) maxFirstTurnTokens = firstTok;
+    rows.push({
+      name: tc.name,
+      dominant: Boolean(res.dominant),
+      firstTokens: firstTok,
+      repeatTokens: repeatTok,
+      step2Tokens: 0,
+      chars: firstCapsule.length
+    });
+  }
+
+  const avgFirst = Number((firstTurnTokensSum / Math.max(1, taskCount)).toFixed(1));
+  const avgRepeat = Number((repeatTurnTokensSum / Math.max(1, taskCount)).toFixed(1));
+
+  // 5-Turn Real Coding Session Simulation (5 prompts in same domain x 6 tool invocations per turn = 30 PreInvocations)
+  const naive30Calls = 30 * 520; // 15,600 tokens (uncached verbose hook on every PreInvocation)
+  const v9MultiTabThrash = 30 * 145; // 4,350 tokens (when 2 parallel chats evict 1-slot turn-cache.json)
+  const v9SingleTab = 5 * 145; // 725 tokens
+  const v10Session = Math.round(avgFirst + 4 * avgRepeat); // 1 first-recall + 4 session-memory pointers + 25 zero-token tool steps
+
+  return {
+    benchmarkCases: cases.length,
+    taskCases: taskCount,
+    simpleCases: simpleCount,
+    avgFirstTurnTokens: avgFirst,
+    maxFirstTurnTokens,
+    avgSessionRepeatTokens: avgRepeat,
+    multiStepToolLoopTokens: 0,
+    greetingTurnTokens: 0,
+    fiveTurn30StepSession: {
+      naiveHookTokens: naive30Calls,
+      v9ParallelTabsTokens: v9MultiTabThrash,
+      v9SingleTabTokens: v9SingleTab,
+      v10Tokens: v10Session,
+      savedVsNaivePct: Number((((naive30Calls - v10Session) / naive30Calls) * 100).toFixed(2)),
+      savedVsV9SingleTabPct: Number((((v9SingleTab - v10Session) / v9SingleTab) * 100).toFixed(1)),
+      savedVsV9ParallelTabsPct: Number((((v9MultiTabThrash - v10Session) / v9MultiTabThrash) * 100).toFixed(1))
+    },
+    rows
+  };
+}
+
+const [, , cmd, ...args] = process.argv;
+
+function formatExplainLines(res, { indent = "" } = {}) {
+  const bd = res.breakdown || {};
+  const suppressed = bd.suppressedTerms || res.suppressedTerms || [];
+  const lines = [
+    `${indent}intentMode=${bd.intentMode || res.intentMode || "unknown"} (techAnchor=${Boolean(bd.hasConcreteTechAnchor)}, imperative=${Boolean(bd.hasImperativeTask)}, disableFuzzy=${Boolean(bd.disableFuzzyTypo)})`,
+    `${indent}suppressedTerms=[${suppressed.join(", ")}]`
+  ];
+  const cands = bd.candidates || [];
+  if (cands.length === 0) {
+    lines.push(`${indent}candidates=[]`);
+  } else {
+    for (const c of cands) {
+      lines.push(
+        `${indent}- ${c.id} (${c.kind}, source=${c.source}, score=${c.score}) | distinctSourceHits=${c.distinctSourceHits ?? "-"} distinctDomainHits=${c.distinctDomainHits ?? "-"} | ruleScore=${c.ruleScore ?? "-"} bm25Score=${c.bm25Score ?? "-"} semanticScore=${c.semanticScore ?? "-"} habitBoost=${c.habitBoost ?? "-"} contextBoost=${c.contextBoost ?? "-"} | matched=[${(c.matched || []).join(", ")}]`
+      );
+    }
+  }
+  return lines;
+}
+
+if (!cmd || cmd === "--help" || cmd === "-h") {
+  console.log(`search-first v${SEARCH_FIRST_VERSION} — Auto-Skill Merger, Sub-10ms Fast Path, Zero-Trust Vault & Closed-Loop Orchestrator
+
+Quickest Start (One Command):
+  search-first up                        Auto-heal SKILL.md + deduplicate rules + install + build 2-tier index + verify
+  search-first vault optimize [--yes]    (preview by default) Eliminate "20,000 Customization Token Budget Exceeded" (0 excluded skills!)
+  search-first merge --dry-run           Preview overlapping skill clusters to merge into unified Super-Skills!
+
+Commands:
+  search-first up                        One-command full setup, repair, 2-tier index & health verification
+  search-first undo [--yes]               Reverse EVERYTHING (merge + vault + hooks); preview unless --yes
+  search-first roi [--price N] [--turns N] [--json]   Token + dollar savings report you can show a client
+  search-first merge [--yes|--dry-run] [--cluster <id>] [--min-size N] | restore [--cluster <id>]
+                                         Losslessly merge similar skills into unified Super-Skills (100% reversible!)
+  search-first dedup [--min-size N]      Detect overlapping/duplicate skill clusters & catalog token waste
+  search-first insights                  Closed-loop telemetry: fast-path hit rate, verified reads, stubs & merge ROI
+  search-first vault [status|optimize|rebalance|restore] [--keep N] [--agent <id>] [--dry-run]
+                                         Adaptive LRU L1/L2 Skill Vault across Antigravity, Claude Code & Cursor
+  search-first trust [--revoke]          Approve (or revoke) SHA-256 hash trust for workspace .agents/skills/
+  search-first tokens                    Run empirical token-savings profiler across all benchmark scenarios
+  search-first status                    Instant dashboard: agents, index KB, capabilities & token footprint
+  search-first sync                      Build macro-compressed Inverted Index (Skills + Plugins + MCPs)
+  search-first audit [--fix]             Diagnose (& auto-repair!) broken SKILL.md YAML frontmatters
+  search-first mcp                       Run zero-dependency stdio MCP Server
+  search-first init [--dry-run]          Initialize search-first inside the current Git repo for teams
+  search-first install [--dry-run]       Install globally across 9 detected AI coding agents
+  search-first uninstall [--dry-run]     Remove search-first cleanly
+  search-first test "<prompt>" [--explain] Dry-run 4-lane matcher + Phase 1/2 scoping & score breakdown
+  search-first eval [--holdout] [--explain]  Run bilingual & ecosystem benchmark + latency/token scorecard
+  search-first doctor                    Check installation, live hook probes & index health
+  search-first miss "<prompt>" --expected <skill>   Log miss AND auto-learn rule immediately
+  search-first reject <skill>            Penalize a noisy skill in habit memory
+  search-first memory                    Show learned rules & habit-boosted/penalized skills`);
+  process.exit(0);
+}
+
+function runSyncAndPropagate() {
+  const index = scanCapabilities({ includeWorkspace: false });
+  const fastPaths = buildFastPathMap(index);
+  const payload = JSON.stringify(index);
+  const fastPayload = JSON.stringify(fastPaths);
+  const repoIdxPath = path.join(REPO_HOOK_DIR, "skill-index.json");
+  const repoFastPath = path.join(REPO_HOOK_DIR, "skill-paths.json");
+  writeAtomicSecure(repoIdxPath, payload);
+  writeAtomicSecure(repoFastPath, fastPayload);
+  const kb = (Buffer.byteLength(payload, "utf8") / 1024).toFixed(1);
+  const fastKb = (Buffer.byteLength(fastPayload, "utf8") / 1024).toFixed(1);
+  console.log(
+    `Synced ${index.docCount} deduplicated capabilities (${JSON.stringify(index.countsByKind)}) into ${kb} KB + ${fastKb} KB fast-path map (avgDocLen=${index.avgDocLen})`
+  );
+  for (const agent of detectAgents()) {
+    const installedSkillDir = path.join(agent.skillsDir, "search-first");
+    if (fs.existsSync(installedSkillDir)) {
+      const targetHookDir = path.join(installedSkillDir, "hook");
+      writeAtomicSecure(path.join(targetHookDir, "skill-index.json"), payload);
+      writeAtomicSecure(path.join(targetHookDir, "skill-paths.json"), fastPayload);
+      console.log(`  -> [${agent.id}] updated skill-index.json (${kb} KB) + skill-paths.json (${fastKb} KB)`);
+    }
+  }
+  return { index, kb, fastKb };
+}
+
+if (cmd === "up") {
+  console.log("1/4 Auditing & auto-healing SKILL.md frontmatters + duplicate global rules...");
+  const audit = auditAllSkills({ fix: true });
+  const ruleAudit = auditGlobalRules({ fix: true });
+  console.log(
+    `    Scanned ${audit.totalScanned} skills (healed=${audit.fixedCount}, broken=${audit.remainingBrokenCount}) | global-rule leaks healed=${ruleAudit.fixedCount} (~${ruleAudit.savedTokensPerTurn} sys-prompt tok/turn saved)`
+  );
+
+  console.log(`2/4 Installing search-first v${SEARCH_FIRST_SHORT_VERSION} across detected AI agents...`);
+  const inst = installAll({ repoRoot: REPO_ROOT });
+  console.log(`    Agents configured: ${inst.agents.join(", ") || "none"}`);
+
+  console.log("3/4 Building macro-compressed Inverted Index...");
+  const { index, kb } = runSyncAndPropagate();
+
+  console.log("4/4 Running live hook diagnostics & token profiler...");
+  const doc = runDoctor({ dataDir: HOOK_DIR });
+  for (const c of doc.checks) {
+    console.log(`    ${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
+  }
+  const tp = runTokenProfile();
+  console.log(
+    `\nReady! ${index.docCount} capabilities in ${kb} KB | First turn avg: ~${tp.avgFirstTurnTokens} tok | Repeat session turn: ~${tp.avgSessionRepeatTokens} tok | Steps 2..N & greetings: 0 tok (${tp.fiveTurn30StepSession.savedVsNaivePct}% saved).`
+  );
+  process.exit(doc.healthy ? 0 : 1);
+} else if (cmd === "tokens") {
+  const tp = runTokenProfile();
+  for (const r of tp.rows) {
+    console.log(
+      `${r.name.padEnd(24)} | Turn 1: ${String(r.firstTokens).padStart(3)} tok (${String(r.chars).padStart(3)} chars) | Repeat turn: ${String(r.repeatTokens).padStart(2)} tok | Steps 2..N: 0 tok`
+    );
+  }
+  console.log("\nSummary:", JSON.stringify({ ...tp, rows: undefined }, null, 2));
+} else if (cmd === "status") {
+  const agents = detectAgents().map((a) => a.id);
+  const idxExists = fs.existsSync(INDEX_PATH);
+  const idx = idxExists ? loadJsonSafe(INDEX_PATH) : null;
+  const kb = idxExists ? (fs.statSync(INDEX_PATH).size / 1024).toFixed(1) : "0";
+  const learned = loadLearnedRules(LEARNED_PATH);
+  const usage = loadUsageMemory(USAGE_PATH);
+  const tp = idxExists ? runTokenProfile() : null;
+  console.log(
+    JSON.stringify(
+      {
+        version: SEARCH_FIRST_VERSION,
+        detectedAgents: agents,
+        indexSizeKB: Number(kb),
+        capabilities: idx?.countsByKind || null,
+        totalCapabilities: idx?.docCount || 0,
+        learnedRulesCount: learned.rules?.length || 0,
+        trackedHabitsCount: Object.keys(usage.skills || {}).length,
+        measuredTokens: tp
+          ? {
+              avgFirstTurnTokens: tp.avgFirstTurnTokens,
+              avgSessionRepeatTokens: tp.avgSessionRepeatTokens,
+              steps2ToNTokens: 0,
+              greetingTokens: 0,
+              fiveTurnSessionSavedPct: tp.fiveTurn30StepSession.savedVsNaivePct
+            }
+          : null
+      },
+      null,
+      2
+    )
+  );
+} else if (cmd === "sync") {
+  runSyncAndPropagate();
+} else if (cmd === "test") {
+  const explain = args.includes("--explain");
+  const jsonFlag = args.includes("--json");
+  const prompt = args.filter((a) => a !== "--explain" && a !== "--json").join(" ").trim();
+  if (!prompt) {
+    console.error("Error: provide a prompt, e.g. search-first test \"design a logo\"");
+    process.exit(1);
+  }
+  const bm25Index = loadJsonSafe(INDEX_PATH);
+  const globalIds = new Set((bm25Index?.docs || []).map((d) => d.id));
+  const res = matchCapabilities(prompt, {
+    rulesConfig: loadJsonSafe(RULES_PATH),
+    learnedRules: loadLearnedRules(LEARNED_PATH),
+    bm25Index,
+    workspaceOverlay: scanWorkspaceOverlay(process.cwd(), { globalIds }),
+    workspaceContext: detectWorkspaceContext(process.cwd()),
+    usageMemory: loadUsageMemory(USAGE_PATH)
+  });
+  if (explain) {
+    if (jsonFlag) {
+      console.log(JSON.stringify(res.breakdown || res, null, 2));
+    } else {
+      console.log(`phase=${res.phase} | level=${res.level} | dominant=${Boolean(res.dominant)} | latencyMs=${res.latencyMs}`);
+      for (const line of formatExplainLines(res)) console.log(line);
+      if (res.matchedPlugins?.length) {
+        console.log(`matchedPlugins=[${res.matchedPlugins.map((p) => `${p.id}:${p.score}`).join(", ")}]`);
+      }
+      if (res.matchedMcps?.length) {
+        console.log(`matchedMcps=[${res.matchedMcps.map((m) => `${m.id}:${m.score}`).join(", ")}]`);
+      }
+      if (res.guardrails?.length) {
+        console.log(`guardrails=[${res.guardrails.map((g) => `${g.id}:${g.level}`).join(", ")}]`);
+      }
+    }
+  } else {
+    console.log(JSON.stringify(res, null, 2));
+  }
+} else if (cmd === "eval") {
+  const explain = args.includes("--explain");
+  const holdout = args.includes("--holdout");
+  const fileIdx = args.indexOf("--file");
+  const evalFile =
+    fileIdx >= 0
+      ? path.resolve(args[fileIdx + 1])
+      : holdout
+        ? path.join(REPO_ROOT, "evals", "holdout.json")
+        : BENCHMARK_PATH;
+  const cases = loadJsonSafe(evalFile) || [];
+  let top1 = 0, top1Total = 0, noneViolations = 0;
+  const rulesConfig = loadJsonSafe(RULES_PATH);
+  const bm25Index = loadJsonSafe(INDEX_PATH);
+  let passed = 0;
+  const latencies = [];
+
+  for (const tc of cases) {
+    const res = matchCapabilities(tc.prompt, { rulesConfig, bm25Index });
+    latencies.push(res.latencyMs);
+    const ids = res.candidates.map((c) => c.id);
+    const guardIds = res.guardrails.map((g) => g.id);
+    const pbIds = (res.playbooks || []).map((p) => p.id);
+    let ok = true;
+
+    if (tc.expectSimple) {
+      ok = res.simpleTurn === true && ids.length === 0;
+    } else {
+      if (tc.expectAny && !tc.expectAny.some((e) => ids.includes(e))) ok = false;
+      if (tc.expectAny) { top1Total++; if (ids.length && tc.expectAny.includes(ids[0])) top1++; }
+      if (tc.expectNone && tc.expectNone.some((e) => ids.includes(e))) { ok = false; noneViolations++; }
+      if (tc.expectGuardrail && !guardIds.includes(tc.expectGuardrail)) ok = false;
+      if (tc.expectPlaybook && !pbIds.includes(tc.expectPlaybook)) ok = false;
+    }
+    if (ok) passed++;
+    console.log(`${ok ? "PASS" : "FAIL"} | ${tc.name.padEnd(24)} | ${res.latencyMs.toFixed(2)}ms | matches=[${ids.join(", ")}]${pbIds.length ? ` playbooks=[${pbIds.join(", ")}]` : ""}${guardIds.length ? ` guards=[${guardIds.join(", ")}]` : ""}`);
+    if (explain) {
+      for (const line of formatExplainLines(res, { indent: "  " })) console.log(line);
+    }
+  }
+  if (top1Total) console.log(`\nTop-1 accuracy: ${top1}/${top1Total} (${((top1 / top1Total) * 100).toFixed(1)}%) | Top-3 (pass) accuracy counted in Score | false-positive violations: ${noneViolations}`);
+  const warmLatencies = latencies.slice(1).sort((a, b) => a - b);
+  const warmAvg = warmLatencies.reduce((s, v) => s + v, 0) / Math.max(1, warmLatencies.length);
+  latencies.sort((a, b) => a - b);
+  const p95 = latencies[Math.floor(latencies.length * 0.95)] || 0;
+  const idxKb = fs.existsSync(INDEX_PATH) ? (fs.statSync(INDEX_PATH).size / 1024).toFixed(1) : "0";
+  const tp = runTokenProfile();
+  console.log(
+    `\nScore: ${passed}/${cases.length} (${((passed / Math.max(1, cases.length)) * 100).toFixed(1)}%) | warm avg: ${warmAvg.toFixed(2)}ms | p95: ${p95.toFixed(2)}ms | index: ${idxKb} KB | avg tokens: ${tp.avgFirstTurnTokens} (turn 1) / ${tp.avgSessionRepeatTokens} (repeat) / 0 (steps 2..N)`
+  );
+  process.exit(passed === cases.length ? 0 : 1);
+} else if (cmd === "doctor") {
+  const report = runDoctor({ dataDir: HOOK_DIR });
+  for (const c of report.checks) {
+    console.log(`${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
+  }
+  process.exit(report.healthy ? 0 : 1);
+} else if (cmd === "install") {
+  const dryRun = args.includes("--dry-run");
+  const out = installAll({ repoRoot: REPO_ROOT, dryRun });
+  console.log(`${dryRun ? "[DRY RUN] " : ""}Detected agents: ${out.agents.join(", ") || "none"}`);
+  for (const a of out.actions) console.log("  " + a);
+} else if (cmd === "uninstall") {
+  const dryRun = args.includes("--dry-run");
+  const out = uninstallAll({ dryRun });
+  console.log(`${dryRun ? "[DRY RUN] " : ""}Cleaned agents: ${out.agents.join(", ") || "none"}`);
+  for (const a of out.actions) console.log("  " + a);
+} else if (cmd === "miss") {
+  const expIdx = args.indexOf("--expected");
+  const expected = expIdx >= 0 ? args[expIdx + 1] : "unknown";
+  const rawPrompt = (expIdx >= 0 ? args.slice(0, expIdx) : args).join(" ").trim();
+  const safePrompt = redactSecretsAndPII(rawPrompt).replace(/[\r\n]+/g, " ").replace(/\|/g, "/").slice(0, 300);
+  const date = new Date().toISOString().slice(0, 10);
+  const row = `| ${date} | ${safePrompt} | expected: ${expected} | hook-miss | open |\n`;
+  fs.mkdirSync(path.dirname(LEDGER_PATH), { recursive: true });
+  if (!fs.existsSync(LEDGER_PATH)) {
+    writeAtomicSecure(
+      LEDGER_PATH,
+      "# Search-First Missed-Trigger Ledger\n\n| Date | Request | Notes | Gap Type | Status |\n|---|---|---|---|---|\n"
+    );
+  }
+  fs.appendFileSync(LEDGER_PATH, row, "utf8");
+  const learned = learnFromMiss(LEARNED_PATH, rawPrompt, expected);
+  for (const agent of detectAgents()) {
+    const installedHookDir = path.join(agent.skillsDir, "search-first", "hook");
+    if (fs.existsSync(installedHookDir)) {
+      learnFromMiss(path.join(installedHookDir, "learned-rules.json"), rawPrompt, expected);
+    }
+  }
+  console.log(`Logged miss to ${LEDGER_PATH} and auto-learned rule for "${expected}" (${learned?.triggers?.keywords?.join(", ") || "skipped-secret"})`);
+} else if (cmd === "memory") {
+  const learned = loadLearnedRules(LEARNED_PATH);
+  const usage = loadUsageMemory(USAGE_PATH);
+  console.log(JSON.stringify({ learnedRules: learned.rules, usageMemory: usage.skills }, null, 2));
+} else if (cmd === "use") {
+  const skillId = args[0];
+  if (!skillId) {
+    console.error("Error: provide a skill id, e.g. search-first use logo-design");
+    process.exit(1);
+  }
+  const ctx = detectWorkspaceContext(process.cwd());
+  const rec = recordSkillUsage(USAGE_PATH, skillId, { projectType: ctx.projectType });
+  console.log(`Recorded usage for "${skillId}":`, rec);
+} else if (cmd === "reject") {
+  const skillId = args[0];
+  if (!skillId) {
+    console.error("Error: provide a skill id, e.g. search-first reject cold-email");
+    process.exit(1);
+  }
+  const rec = recordSkillPenalty(USAGE_PATH, skillId);
+  for (const agent of detectAgents()) {
+    const installedHookDir = path.join(agent.skillsDir, "search-first", "hook");
+    if (fs.existsSync(installedHookDir)) {
+      recordSkillPenalty(path.join(installedHookDir, "usage-memory.json"), skillId);
+    }
+  }
+  console.log(`Recorded negative feedback penalty for "${skillId}":`, rec);
+} else if (cmd === "audit") {
+  const fix = args.includes("--fix");
+  const report = auditAllSkills({ fix });
+  const ruleAudit = auditGlobalRules({ fix });
+  console.log(
+    `Scanned ${report.totalScanned} SKILL.md files | broken=${report.brokenCount} | fixed=${report.fixedCount} | remaining=${report.remainingBrokenCount}`
+  );
+  console.log(
+    `Global rules audit | leaks=${ruleAudit.issueCount} | fixed=${ruleAudit.fixedCount} | est. system-prompt tokens saved/turn=${ruleAudit.savedTokensPerTurn}`
+  );
+  if (Object.keys(report.summaryByDefect).length > 0) {
+    console.log("Defects breakdown:", JSON.stringify(report.summaryByDefect));
+  }
+  for (const item of report.issues.slice(0, 30)) {
+    console.log(`  ${item.fixed ? "FIXED" : "WARN "} | [${item.defects.join(", ")}] ${item.file}`);
+  }
+  if (report.issues.length > 30) {
+    console.log(`  ... and ${report.issues.length - 30} more`);
+  }
+  process.exit(report.remainingBrokenCount === 0 ? 0 : 1);
+} else if (cmd === "mcp") {
+  startMcpStdioServer();
+} else if (cmd === "dedup") {
+  const minIdx = args.indexOf("--min-size");
+  const minClusterSize = minIdx >= 0 ? Math.max(2, Number(args[minIdx + 1]) || 3) : 3;
+  const rep = detectSimilarSkillClusters({ minClusterSize });
+  console.log(
+    `Scanned ${rep.scannedSkills} skills | found ${rep.clusterCount} overlapping clusters (${rep.totalSkillsInClusters} skills) | potential savings: ~${rep.totalTokensSaved} catalog tokens`
+  );
+  for (const c of rep.clusters.slice(0, 20)) {
+    console.log(
+      `  • ${c.suiteSlug.padEnd(24)} | ${String(c.count).padStart(2)} skills | save ~${String(c.tokensSaved).padStart(4)} tok | [${c.members.slice(0, 5).map((m) => m.slug).join(", ")}${c.count > 5 ? "…" : ""}]`
+    );
+  }
+} else if (cmd === "merge") {
+  const sub = args[0] === "restore" ? "restore" : "run";
+  // Safety gate: merge moves user skill folders, so it only PREVIEWS unless --yes is passed explicitly.
+  const needsConfirm = sub === "run" && !args.includes("--dry-run") && !args.includes("--yes");
+  const dryRun = args.includes("--dry-run") || needsConfirm;
+  if (needsConfirm) console.log("Safety preview: nothing was changed. Re-run with --yes to apply (undo anytime: search-first merge restore).");
+  const clIdx = args.indexOf("--cluster");
+  const clusterFilter = clIdx >= 0 ? args[clIdx + 1] : null;
+  const minIdx = args.indexOf("--min-size");
+  const minClusterSize = minIdx >= 0 ? Math.max(2, Number(args[minIdx + 1]) || 3) : 3;
+
+  if (sub === "restore") {
+    const out = restoreMergedClusters({ clusterId: clusterFilter, dryRun });
+    const colNote = out.skippedCollisions ? ` (skippedCollisions=${out.skippedCollisions})` : "";
+    console.log(
+      `${dryRun ? "[DRY RUN] " : ""}Restored ${out.restoredClusters} merged suite(s) (${out.restoredSkills} original skills restored)${colNote}.`
+    );
+    if (!dryRun && out.restoredSkills > 0) runSyncAndPropagate();
+  } else {
+    const out = mergeSimilarClusters({ minClusterSize, clusterFilter, dryRun });
+    console.log(
+      `${dryRun ? "[DRY RUN] " : ""}Super-Skill consolidation | clusters=${out.mergedClusterCount} | skills merged=${out.totalMergedSkills} | catalog tokens saved=~${out.totalTokensSaved}`
+    );
+    for (const c of out.clusters.slice(0, 20)) {
+      console.log(
+        `  -> ${c.suiteSlug.padEnd(24)} (${c.targetTier}) | ${String(c.mergedCount).padStart(2)} -> 1 skill | ~${c.tokensBefore} -> ~${c.tokensAfter} tok (saved ~${c.tokensSaved})`
+      );
+    }
+    if (!dryRun && out.mergedClusterCount > 0) runSyncAndPropagate();
+  }
+} else if (cmd === "undo") {
+  // One command that reverses everything search-first changed: merged suites -> vault -> hooks/installs.
+  const dry = !args.includes("--yes");
+  const m = restoreMergedClusters({ dryRun: dry });
+  let vSkills = 0, vFm = 0;
+  for (const ag of ["antigravity", "claude-code", "cursor"]) {
+    const v = restoreVault({ agent: ag, dryRun: dry });
+    vSkills += v.restoredSkillsCount;
+    vFm += v.restoredFrontmattersCount;
+  }
+  const u = uninstallAll({ dryRun: dry });
+  console.log(`${dry ? "[PREVIEW - nothing changed; add --yes to apply] " : ""}undo: merged suites restored=${m.restoredClusters} (${m.restoredSkills} skills) | vaulted skills restored=${vSkills} | frontmatters restored=${vFm} | agents cleaned=${u.agents.join(", ") || "none"}`);
+} else if (cmd === "roi") {
+  const num = (flag, d) => { const i = args.indexOf(flag); return i >= 0 && Number(args[i + 1]) > 0 ? Number(args[i + 1]) : d; };
+  const agentIdx = args.indexOf("--agent");
+  const r = computeRoi({
+    agent: agentIdx >= 0 ? args[agentIdx + 1] : "antigravity",
+    pricePerMTok: num("--price", 3),
+    turnsPerDay: num("--turns", 100),
+    routingTokensPerTurn: runTokenProfile().avgFirstTurnTokens
+  });
+  console.log(args.includes("--json") ? JSON.stringify(r, null, 2) : formatRoiMarkdown(r));
+} else if (cmd === "insights") {
+  const bm25Index = loadJsonSafe(INDEX_PATH);
+  const usageMemory = loadUsageMemory(USAGE_PATH);
+  const clusterReport = detectSimilarSkillClusters({ minClusterSize: 3 });
+  const report = buildInsightsReport({ telemetryPath: TELEMETRY_PATH, bm25Index, usageMemory, clusterReport });
+  console.log(JSON.stringify(report, null, 2));
+} else if (cmd === "vault") {
+  const sub = args[0] && !args[0].startsWith("--") ? args[0] : "status";
+  // Safety gate: optimize/rebalance move or slim user skill files, so they only PREVIEW unless --yes is passed.
+  const needsConfirm = (sub === "optimize" || sub === "rebalance") && !args.includes("--dry-run") && !args.includes("--yes");
+  const dryRun = args.includes("--dry-run") || needsConfirm;
+  if (needsConfirm) console.log(`Safety preview: nothing was changed. Re-run with --yes to apply (undo anytime: search-first vault restore).`);
+  const keepIdx = args.indexOf("--keep");
+  const keepHot = keepIdx >= 0 ? Number(args[keepIdx + 1]) || 15 : 15;
+  const agentIdx = args.indexOf("--agent");
+  const agent = agentIdx >= 0 ? args[agentIdx + 1] : "antigravity";
+
+  if (sub === "status") {
+    const report = analyzeCustomizationBudget({ agent, keepHot });
+    console.log(JSON.stringify(report, null, 2));
+  } else if (sub === "optimize") {
+    const out = optimizeVault({ agent, keepHot, dryRun });
+    console.log(
+      `${dryRun ? "[DRY RUN] " : ""}[${agent}] Vault optimization | moved to L2 vault=${out.movedCount} | slimmed L1/plugin frontmatters=${out.slimmedCount} | pinned L1 hot=${out.pinnedHotSkills.length}`
+    );
+    console.log(
+      `  Before: ~${out.before.currentTotalTokens} / ${out.before.budgetLimit} tok (${out.before.currentBudgetPct}%, ~${out.before.excludedCountEstimate} excluded)`
+    );
+    const proj = out.after || out.before.projected;
+    const afterTok = out.after ? out.after.currentTotalTokens : proj.projectedTotalTokens;
+    const afterPct = out.after ? out.after.currentBudgetPct : proj.projectedBudgetPct;
+    const afterExc = out.after ? out.after.excludedCountEstimate : proj.projectedExcludedCount;
+    console.log(`  After:  ~${afterTok} / ${out.before.budgetLimit} tok (${afterPct}%, ${afterExc} excluded)`);
+    if (!dryRun) {
+      runSyncAndPropagate();
+    }
+  } else if (sub === "rebalance") {
+    const out = rebalanceVault({ agent, keepHot, dryRun });
+    console.log(
+      `${dryRun ? "[DRY RUN] " : ""}[${agent}] Adaptive LRU rebalance | promoted to L1=${out.promoted.length} [${out.promoted.join(", ")}] | demoted to L2=${out.demoted.length} [${out.demoted.join(", ")}]`
+    );
+    if (!dryRun && (out.promoted.length > 0 || out.demoted.length > 0)) runSyncAndPropagate();
+  } else if (sub === "restore") {
+    const out = restoreVault({ agent, dryRun });
+    console.log(
+      `${dryRun ? "[DRY RUN] " : ""}[${agent}] Restored ${out.restoredSkillsCount} vaulted skills and ${out.restoredFrontmattersCount} original frontmatters (skippedCollisions=${out.skippedCollisions || 0}).`
+    );
+    if (!dryRun) {
+      runSyncAndPropagate();
+    }
+  } else {
+    console.error(`Unknown vault subcommand: ${sub} (expected: status | optimize | rebalance | restore)`);
+    process.exit(1);
+  }
+} else if (cmd === "trust") {
+  const revoke = args.includes("--revoke");
+  const statusOnly = args.includes("--status");
+  if (statusOnly) {
+    console.log(JSON.stringify({ cwd: process.cwd(), trusted: isWorkspaceTrusted(TRUST_PATH, process.cwd()) }, null, 2));
+  } else if (revoke) {
+    const out = untrustWorkspace(TRUST_PATH, process.cwd());
+    for (const agent of detectAgents()) {
+      const hDir = path.join(agent.skillsDir, "search-first", "hook");
+      if (fs.existsSync(hDir)) untrustWorkspace(path.join(hDir, "trusted-workspaces.json"), process.cwd());
+    }
+    console.log(`Revoked workspace skill trust for ${process.cwd()} (removed=${out.removed})`);
+  } else {
+    const out = trustWorkspace(TRUST_PATH, process.cwd());
+    for (const agent of detectAgents()) {
+      const hDir = path.join(agent.skillsDir, "search-first", "hook");
+      if (fs.existsSync(hDir)) trustWorkspace(path.join(hDir, "trusted-workspaces.json"), process.cwd());
+    }
+    console.log(
+      out.trusted
+        ? `Pinned SHA-256 trust for ${out.skillCount} workspace skill(s) in ${process.cwd()} (hash=${out.hash.slice(0, 12)}…)`
+        : `Nothing to trust: ${out.reason}`
+    );
+  }
+} else if (cmd === "init") {
+  const dryRun = args.includes("--dry-run");
+  const out = initProject({ repoRoot: REPO_ROOT, targetDir: process.cwd(), dryRun });
+  console.log(`${dryRun ? "[DRY RUN] " : ""}Initialized workspace: ${out.targetDir}`);
+  for (const a of out.actions) console.log("  " + a);
+} else {
+  console.error(`Unknown command: ${cmd}`);
+  process.exit(1);
+}

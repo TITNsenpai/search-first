@@ -1,0 +1,82 @@
+# Changelog
+
+## v13.3.0 (2026-12-15) — MCP-First Discovery, Pure-JS `search_capabilities` Recall, Intent Grammar & Hook Latency Optimization
+- **MCP-Based Discovery Flow & Antigravity Global Rule Deployment (`src/installer.mjs`, `src/auditor.mjs`, `src/capsule.mjs`, `skills/search-first/SKILL.md`):**
+  - `upsertRuleBlock` deploys `<!-- search-first:standing-rule -->` referencing `search_capabilities` and `get_skill_instructions` into existing `~/.gemini/config/GEMINI.md` without creating a duplicate `AGENTS.md` or overwriting user rules.
+  - `auditGlobalRules` only flags `redundant-in-file-marker` when manual sections in the same file already duplicate `search_capabilities`, and `SEARCH_FIRST_VERSION` (`"13.3.0"`) is shared across engine, auditor, and hooks via `src/capsule.mjs`.
+  - Updated `skills/search-first/SKILL.md` to document the two-track flow: `0` hook tokens on simple turns, `search_capabilities` + `get_skill_instructions` for task requests, and fast `[SF]` hook routing hints.
+- **Pure-JS `search_capabilities` Recall (`src/normalize.mjs`, `src/indexer.mjs`, `src/mcp_server.mjs`):**
+  - Added algorithmic English inflectional stemmer (`stemEnglishToken`), protecting `-er`/`-ers` nouns/tools (`flutter`, `docker`, `router`, `server`) from over-stemming.
+  - Expanded bounded `SKILL.md` body extraction (`extractBodyKeywords`: up to `2400` non-code/non-comment chars and `16` unique keywords) plus full-file `H1–H3` headings and frontmatter `tags`/`categories` in `parseFrontmatter`.
+  - Upgraded `rankCapabilities` with canonical query-slot deduplication, coordination scaling (`coordFactor` and `idCoordScale`), single-hit rare-IDF dampening, quality boost, and semantic frame / character n-gram cosine fallback.
+- **Intent Grammar, Zero-Word-List Fixes & Anti-Inflation (`src/intent.mjs`, `src/normalize.mjs`, `src/matcher.mjs`, `skill-rules.json`):**
+  - Grammatical inability-verb handling in `src/intent.mjs` (`cannot reproduce`, `couldn't`, `unable to`) preserves actionable bug reports rather than suppressing symptom tokens as negated.
+  - Structural 3-way agent/context + token-budget + optimization-reduction signal (`AGENT_CONTEXT_RE`, `TOKEN_BUDGET_RE`, `OPT_REDUCTION_RE`) for context/token-optimization queries.
+  - Added `IMMUNE_ARABIC_WORDS` exact `>= 4` consonant-skeleton projection (e.g., `"توكنز"` -> `"tokens"` without edit-1 fuzzy noise), excluded `"next"` from ordinal modifiers, and implemented bipartite distinct-concept slot assignment in `bm25Search` (`src/matcher.mjs`).
+- **Hook Latency & Sync Throttling (`src/semantic.mjs`, `src/normalize.mjs`, `src/matcher.mjs`, `src/autosync.mjs`, `hooks/*`):**
+  - Lazy initialization of semantic frame, bridge, and character n-gram tables; single-pass `scoreSemanticFramesFromSignals` evaluation; Tier-1 `fastPathOnly` and `precomputedIntent`/`precomputedRuleResult` reuse across `matcher.mjs` and hooks.
+  - Added 60s `sync.checked` stamp throttle (`DEFAULT_SYNC_THROTTLE_MS = 60_000`, `isSyncCheckFresh`) in `src/autosync.mjs` and hooks when `skill-index.json` already exists on disk.
+- **Verification & Isolated Held-Out Benchmark (`evals/holdout_v2.json`):**
+  - `npm test`: `86/86` passing (`0` fail).
+  - `npm run eval`: `32/32` (`100.0%`), `24/24` (`100.0%`) Top-1, `0` false positives, warm avg `14.10 ms` / p95 `43.74 ms`.
+  - `npm run eval:holdout`: `52/52` (`100.0%`), `42/47` (`89.4%`) Top-1, `0` false positives, warm avg `10.75 ms` / p95 `43.12 ms`.
+  - Isolated `evals/holdout_v2.json` (`eval --file evals/holdout_v2.json`): `42/50` (`84.0%`), `30/36` (`83.3%`) Top-1, `2` false positives, warm avg `12.59 ms` / p95 `56.02 ms` (untouched held-out set; 8 failures observed).
+  - `npm run doctor`: `10/10` checks `OK` (`1,145` indexed capabilities, `0` duplicate global rule leaks, customization budget `~17,897 / 20,000` tokens / `89.5%`, `0` excluded, `870` vaulted).
+  - **Live MCP & CLI Probes:** Direct stdio JSON-RPC probes passed for both Antigravity (`~/.gemini/config/skills/search-first/engine/mcp_entry.mjs`) and Claude Code (`~/.claude/skills/search-first/engine/mcp_entry.mjs`) across all 7 tools; `agy.EXE -p` invoked `search_capabilities` on a task prompt (under `--dangerously-skip-permissions`) and skipped it on a general factual question. **Not tested:** Antigravity IDE GUI interactive chat session, full post-MCP completion text for the `agy.EXE -p` task run (hit 45s timeout after executing `search_capabilities`), and live Claude model compliance via `claude.exe -p` (blocked at `UserPromptSubmit` by a pre-existing unquoted path hook in `~/.claude/settings.json`).
+
+## v13.2.0 (2026-12-10) — Safety gates, undo, ROI report, honest held-out benchmark
+- **Safety gate:** `vault optimize`, `vault rebalance` and `merge` only PREVIEW unless `--yes` is passed. `search-first undo [--yes]` reverses merge + vault + hooks in one command.
+- **`search-first roi`:** measured tokens-per-turn before/after plus an estimated monthly/yearly dollar figure with stated assumptions (`--price`, `--turns`, `--json`).
+- **Held-out benchmark (`evals/holdout.json`, `eval --file`):** 52 prompts across 9 languages, Top-1/Top-3 and false-positive metrics. First run scored 65.4%; after generic concept-bridge and rare-skill-name fixes it scores 94.2% (no longer fully held out; add new prompts before quoting it).
+- **Matcher:** query tokens that exactly name a rare skill id (`uniprot`, `docusign`) now outrank generic topical overlap; everyday phrasing (`flaky`, `crashes`, `slow`, `vulnerabilities`), German compounds and more Egyptian Arabic terms bridge to canonical skill vocabulary; short acknowledgements in any phrasing ("thanks that worked great") are treated as simple turns.
+
+## v13.1.0 (2026-12-10) — Universal Multi-Language Typo Tolerance & Domain-Noun Grounding Guard
+- **Universal All-Language Typo Tolerance (`src/normalize.mjs`, `src/matcher.mjs`):** Code-point safe `Damerau-Levenshtein <= 1` across Arabic, English, Franco-Arab, Spanish, French, German, Turkish, Russian, and Persian + BM25 posting-list fuzzy fallback on any technical term (`kubenretes`, `playwirght`, `hlem`).
+- **Universal Domain-Noun Grounding Guard (`src/matcher.mjs`):** Requires `>= 1` non-verb domain token or exact ID match on large corpora (`N >= 50`), universally eliminating false positives where generic modifier verbs (`improve` + `upgrade` / `create` + `optimize`) previously triggered unrelated domain skills (`paywalls`, `cold-email`).
+- **Seamless Merged-Suite Reference Resolution (`src/recall.mjs`, `src/indexer.mjs`):** Transparently resolves merged sub-skills inside `*-suite/references/<slug>/SKILL.md` for both Fast-Path hydration and `resolveSkillFile`.
+
+## v13.0.0 (2026-12-10) — Auto-Skill Merger, Sub-10ms 2-Tier Fast Path, Arabic Typo/Franco Bridge, Quality Scoring & Closed-Loop Analytics
+- **Auto-Skill Consolidator / Super-Skill Merger (`src/consolidator.mjs`, `search-first merge` & `search-first dedup`):** Detects overlapping skill clusters via family prefix/suffix + semantic Jaccard clustering and losslessly merges them into one unified `<cluster>-suite/SKILL.md` (~45 tokens instead of N x 400 tokens) while keeping 100% of original skills/assets intact under `references/<slug>/` and archiving originals for 1-command byte-for-byte rollback (`search-first merge restore`).
+- **Arabic Typo Tolerance (`Damerau-Levenshtein <= 1`) & Franco-Arab Bridge (`src/normalize.mjs`, `src/matcher.mjs`):** Automatically resolves 1-edit Arabic transpositions/substitutions (`"تطيور"` -> `"تطوير"`, `"فصح"` -> `"فحص"`, `"لوغو"` -> `"لوجو"`), English typos (`"remtoion"` -> `"remotion"`), and Egyptian Franco-Arab (`"3ayez a3mel sh3ar lel mawke3"`).
+- **Two-Tier Split Index & Sub-10ms Fast Path (`skill-paths.json` + lazy ESM loading in `hooks/`):** Dominant rule matches resolve via a ~28 KB `skill-paths.json` lookup map without parsing the full 619 KB `skill-index.json`.
+- **Skill Quality & Authority Scoring (`computeSkillQualityScore` in `src/indexer.mjs`):** Scores every skill `1..10` on structural richness, code examples, rules, and references so authoritative skills outrank 3-line stubs.
+- **Closed-Loop Verification & Zero-PII Telemetry (`src/telemetry.mjs`, `hooks/claude/post_tool_use.mjs`, `search-first insights`):** Tracks verified `SKILL.md` reads via `PostToolUse`, fast-path hit %, stub count, and merge savings opportunities.
+- **Multi-Agent Adaptive LRU Vault (`rebalanceVault` in `src/vault.mjs`) & Cross-Platform GitHub Actions CI (`.github/workflows/ci.yml`).**
+
+## v12.0.0 (2026-12-08) — Zero-Trust Security Firewall, Secret-Redaction, Symlink Containment & Team Policy Edition
+- **Zero-Raw-Prompt Persistence & Secret Redaction Firewall (`src/security.mjs`, `src/memory.mjs`):** `last-turn.json` no longer stores raw user prompts at rest (stores `promptHash` + up to 6 sanitized non-secret domain tokens; Phase 1 `pendingGoal` is secret-redacted and skipped completely if `containsRawSecret` detects API keys/PATs/JWTs/PEMs/DB URIs). `mcp_config.json` indexing strips URL credentials and query-string API tokens.
+- **Symlink & Path-Traversal Containment (`resolveSafeSkillPath` in `src/security.mjs`, `src/recall.mjs`, `src/auditor.mjs`):** Blocks `../../` `skill_id` traversal and `.agents/skills/evil/SKILL.md -> ~/.ssh/id_rsa` symlink escapes across `resolveSkillFile`, `scanCapabilities`, MCP `get_skill_instructions`, and `audit --fix`.
+- **Workspace Poisoning Isolation & Indirect Prompt-Injection Firewall (`scanWorkspaceOverlay`, `search-first trust`):** Untrusted workspace `.agents/skills/` never write to global `skill-index.json`, never shadow global skills (`workspace:<id>`), and never auto-inject `[CORE]` digests unless SHA-256 hash-pinned via `search-first trust`. Strips Unicode bidi, zero-width, astral `U+E0000` tag smuggling, and `<...>` delimiter tags.
+- **Hardened Vault, Installer, MCP & Concurrency (`src/vault.mjs`, `src/installer.mjs`, `src/mcp_server.mjs`, `src/autosync.mjs`):** Write-ahead crash-safe `vault-manifest.json` with `~/` privacy paths; JSONC-preserving config loader (never wipes `settings.json`/`mcp.json`); 2 MB MCP `stdio` DoS cap & multi-header LSP framing; loopback-only `embedWithOllama` SSRF guard; bounded regexes; bilingual EN/AR Phase 1 questions; and `.search-first.json` team policy support.
+
+## v11.0.0 (2026-12-08) — Virtual Skill Vault (20k Budget Fix), Multi-Intent Sub-Goal Router, MMR Diversity & Session Continuity
+- **L1/L2 Virtual Skill Vault (`src/vault.mjs`, `search-first vault [status|optimize|restore]`):** Solves Antigravity/Claude/Cursor's `20,000` Customization Token Budget overflow (`175,887 / 20,000 tokens — 1,007 excluded!`) by pinning essential daily skills in L1 (`skills/`), losslessly slimming 500-token essay frontmatters on L1/plugin skills, and virtualizing 1,000+ specialized skills into L2 (`skill-vault/` using `~/$v/` macro)—dropping active customization tokens below 65% (`0` excluded skills & subagents!) while keeping 100% of vaulted skills indexed, recalled in `<2.5ms`, and reversible byte-for-byte via `search-first vault restore`.
+- **Multi-Intent Sub-Goal Decomposer & MMR Family Diversity (`src/matcher.mjs`):** Splits compound multi-part prompts (`"صمم لوجو SVG وكمان راجع السيو..."`) so each sub-goal gets dedicated candidate coverage, and penalizes redundant sibling clones (`threejs-*`, `remotion-*`, `seo-*`) on Slots #2 & #3.
+- **Active-Session Topic Continuity (`src/matcher.mjs`, `hooks/`):** Keeps short iterative follow-ups (`"لسه محتاجه شغل كثير"`, `"عدل الألوان"`) locked on the active session skill.
+- **Expanded Bilingual Rules (22), Safety Guardrails (4 — Secrets & Destructive Git/DB) & Playbooks (8) + 22-Stack Fingerprinter (`src/context.mjs`, `src/normalize.mjs`, `skill-rules.json`).**
+- **Word-Safe Capsule Clipping (`clipWords`) & 6-Tool MCP Server (`search_capabilities`, `customization_budget`).**
+
+## v10.1.0 (2026-12-08) — Global-Rule Double-Load Healer, Playbook/BLOCK Token Compression & Index Noise Pruning
+- **Global-Rule Double-Load & Redundant-Marker Healer (`auditGlobalRules` in `src/auditor.mjs`, `src/installer.mjs`, `src/doctor.mjs`):** Detects and non-destructively heals sibling `<user_rules>` double-loading (`~/.gemini/config/GEMINI.md` + `AGENTS.md`, saving ~540 system-prompt tokens on every turn with automatic `.bak` backup) and redundant in-file `<!-- search-first:standing-rule -->` markers; `installer.mjs` now natively targets `GEMINI.md` when present instead of creating a duplicate sibling file.
+- **BLOCK Guardrail & Playbook Capsule Compression (`src/capsule.mjs`):** Suppresses conflicting `core:` execution steps when a `BLOCK` safety guardrail fires, and consolidates multi-skill Playbook turns into Top-1 + `alt:` + Playbook chain.
+- **O(1) WeakMap Rule-Path Hydration & Pure-Digit Posting Pruning (`src/indexer.mjs`, `src/matcher.mjs`):** Prunes pure-numeric noise tokens (`/^\d+$/`) from `postings` while preserving alphanumeric tech tokens (`3d`, `o3`, `v2`, `wcag2`), and caches `docById` in O(1).
+
+## v10.0.0 (2026-12-08) — Ultra-Minimal Token-Miser, Multi-Session Ring Cache & Smart-Core Edition
+- **Multi-Session 48-Slot Ring Turn Cache (`src/memory.mjs`, `hooks/`):** Eliminates ping-pong cache eviction when multiple Antigravity chat tabs or parallel subagents run simultaneously, and decouples active-turn dedup from background `skill-index.json` sync timestamps—guaranteeing `0 tokens` on Steps 2..N in real multi-window workflows.
+- **Session Working-Memory Deduplication (`session-memory.json`, 25-min sliding TTL):** Remembers which skills already had their `core:` digest injected in the active session scope (`conversationId || cwd`), emitting a ~14-token `active: <skill>` pointer on repeat turns instead of repeating descriptions and digests.
+- **Confidence-Adaptive Top-K & Micro-DSL Capsule (`src/capsule.mjs`):** Dominant high-confidence matches emit `use: <top1> [<path>] (alt: <top2>)` (~45–68 tokens) and suppress tangential low-score MCP noise; Phase 1 clarification lists ID-only lanes + 2–3 scoping questions.
+- **Section-Aware Smart `[CORE]` Extractor (`src/recall.mjs`):** Tracks Markdown section headings to skip trigger/meta preambles (`Overview`, `When to Use`, `When to Create`, `Background`, `REQUIRED BACKGROUND`) and extracts 100% pure execution rules (`<= 210 chars`), plus hydrates `.path` on rule-only matches.
+- **Privacy-Safe Macro Path Compression (`src/indexer.mjs`):** Compresses common home skill/plugin/MCP prefixes (`~/$g/`, `~/$p/`, `~/$c/`, `~/$a/`, `~/$u/`, `~/$m/`) and elides default `"skill"` kind & `/SKILL.md` suffixes to shrink `skill-index.json` and speed up cold `JSON.parse`.
+- **Compact Standing Rule & Empirical Token Profiler (`search-first tokens`):** Shrank `STANDING_RULE_BLOCK` by ~70% (with duplicate-heading guard) and added `search-first tokens` to measure exact per-turn and 5-turn session token savings.
+
+## v9.0.0 (2026-12-08) — True Inverted Index & Multi-Step Zero-Token Dedup Edition
+- Built `postings[term] = [docIdx, tf, ...]` inverted index + cross-plugin duplicate skill collapse + zero-RegExp O(N) whole-word matcher (`warm avg: 2.44ms`) + `search-first up` / `status`.
+
+## v8.0.0 (2026-12-08) — Two-Phase Discovery, Smart Clarifier & 4-Lane Full-Arsenal Edition
+- Two-Phase Ambiguity Gate (`src/clarifier.mjs`), Multi-Turn Goal Fusion (`resolveClarifiedPrompt`), 4-Lane Multi-Capability Routing (`Skills`, `Installed Plugins`, `Connected MCPs`, `Built-in Tools`), and stateless `doctor` probes.
+
+## v7.0.0 (2026-12-08) — Universal Agent, Built-in MCP Server & Skill Auto-Healer Edition
+- Built-in zero-dependency `stdio` MCP Server (`search-first mcp`), `SKILL.md` YAML linter & auto-healer (`search-first audit --fix`), and Universal 9-Agent Installer + `search-first init`.
+
+## v6.0.0 (2026-12-07) — Flagship Cognitive Auto-Recall Release
+- Full-ecosystem indexer, light Arabic stemmer, sparse domain concept profiles + 32-bit signed SimHash, auto-recalled `SKILL.md` digests, silent feedback learning, and marketplace hints.

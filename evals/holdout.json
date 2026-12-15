@@ -1,0 +1,398 @@
+[
+  {
+    "name": "en-firestore-rules",
+    "prompt": "My Firestore security rules let any signed in user read other users' documents, fix that",
+    "expectAny": [
+      "firestore-rules-creation",
+      "firebase-security-rules-auditor",
+      "firebase-firestore"
+    ]
+  },
+  {
+    "name": "en-firebase-hosting",
+    "prompt": "deploy my React SPA to Firebase Hosting with a custom domain",
+    "expectAny": [
+      "firebase-hosting-basics",
+      "firebase-basics"
+    ]
+  },
+  {
+    "name": "en-firebase-auth",
+    "prompt": "add Google sign-in with Firebase Authentication to my web app",
+    "expectAny": [
+      "firebase-auth-basics"
+    ]
+  },
+  {
+    "name": "en-debug-flaky",
+    "prompt": "this unit test fails randomly one run out of five and I cannot find why",
+    "expectAny": [
+      "systematic-debugging",
+      "debugging-and-error-recovery",
+      "test-driven-development"
+    ]
+  },
+  {
+    "name": "en-tdd",
+    "prompt": "implement a currency parser using test driven development",
+    "expectAny": [
+      "test-driven-development"
+    ]
+  },
+  {
+    "name": "en-perf",
+    "prompt": "my page takes 8 seconds to load, reduce bundle size and speed up queries",
+    "expectAny": [
+      "performance-optimization"
+    ]
+  },
+  {
+    "name": "en-security",
+    "prompt": "audit my express login endpoint for injection and session fixation vulnerabilities",
+    "expectAny": [
+      "security-and-hardening",
+      "deep-review"
+    ]
+  },
+  {
+    "name": "en-threejs",
+    "prompt": "make a three.js scene with a procedural glowing shader material",
+    "expectAny": [
+      "threejs-suite",
+      "threejs"
+    ]
+  },
+  {
+    "name": "en-remotion",
+    "prompt": "create an animated product video with captions using Remotion",
+    "expectAny": [
+      "remotion-suite",
+      "remotion"
+    ]
+  },
+  {
+    "name": "en-godot",
+    "prompt": "optimize my Godot 4 open world game, draw calls are too high",
+    "expectAny": [
+      "godot-aaa-stack"
+    ]
+  },
+  {
+    "name": "en-pdf-forms",
+    "prompt": "fill out this PDF form and extract all the tables from it",
+    "expectAny": [
+      "pdf-pro"
+    ]
+  },
+  {
+    "name": "en-chrome-ext",
+    "prompt": "build a Manifest V3 Chrome extension with a service worker and side panel",
+    "expectAny": [
+      "chrome-extensions"
+    ]
+  },
+  {
+    "name": "en-gemini-api",
+    "prompt": "call the Gemini API with function calling and structured JSON output from Python",
+    "expectAny": [
+      "gemini-api-dev",
+      "gemini-api-cli"
+    ]
+  },
+  {
+    "name": "en-gemini-live",
+    "prompt": "build a realtime voice assistant with the Gemini Live API over websockets",
+    "expectAny": [
+      "gemini-live-api-dev"
+    ]
+  },
+  {
+    "name": "en-antigravity-sdk",
+    "prompt": "design a multi agent system using the Google Antigravity SDK",
+    "expectAny": [
+      "google-antigravity-sdk"
+    ]
+  },
+  {
+    "name": "en-chembl",
+    "prompt": "find IC50 values for inhibitors of EGFR in ChEMBL",
+    "expectAny": [
+      "chembl-database"
+    ]
+  },
+  {
+    "name": "en-pubmed",
+    "prompt": "search PubMed for randomized trials on metformin and longevity",
+    "expectAny": [
+      "pubmed-database"
+    ]
+  },
+  {
+    "name": "en-uniprot",
+    "prompt": "get the protein function and sequence of human p53 from UniProt",
+    "expectAny": [
+      "uniprot-database"
+    ]
+  },
+  {
+    "name": "en-clinvar",
+    "prompt": "is BRCA1 variant c.68_69delAG pathogenic according to ClinVar",
+    "expectAny": [
+      "clinvar-database"
+    ]
+  },
+  {
+    "name": "en-gnomad",
+    "prompt": "what is the allele frequency of this variant in gnomAD",
+    "expectAny": [
+      "gnomad-database"
+    ]
+  },
+  {
+    "name": "en-pdb",
+    "prompt": "download the crystal structure of hemoglobin from the Protein Data Bank",
+    "expectAny": [
+      "pdb-database"
+    ]
+  },
+  {
+    "name": "en-canva",
+    "prompt": "resize my Canva campaign design for Instagram and LinkedIn",
+    "expectAny": [
+      "canva-resize-for-social-media"
+    ]
+  },
+  {
+    "name": "en-figma-code",
+    "prompt": "turn this Figma frame into production React code",
+    "expectAny": [
+      "figma-design-to-code",
+      "figma-implement-design",
+      "plugin:figma"
+    ]
+  },
+  {
+    "name": "en-logo",
+    "prompt": "design a brand mark and logo for my coffee startup",
+    "expectAny": [
+      "logo-design"
+    ]
+  },
+  {
+    "name": "en-docusign",
+    "prompt": "integrate DocuSign eSignature API into my Node backend",
+    "expectAny": [
+      "docusign-build",
+      "plugin:docusign"
+    ]
+  },
+  {
+    "name": "en-library-docs",
+    "prompt": "what is the current API for React Query v5 useQuery options",
+    "expectAny": [
+      "context7-mcp"
+    ]
+  },
+  {
+    "name": "en-pr-review",
+    "prompt": "review my git branch before I open the pull request",
+    "expectAny": [
+      "deep-review"
+    ]
+  },
+  {
+    "name": "en-ui-slop",
+    "prompt": "my landing page looks generic and obviously AI generated, give it character",
+    "expectAny": [
+      "unslop",
+      "frontend-suite",
+      "tastemaker",
+      "no-ai-design-slop"
+    ]
+  },
+  {
+    "name": "en-slides",
+    "prompt": "create a 10 slide investor pitch deck in Google Slides",
+    "expectAny": [
+      "gslides",
+      "plugin:gslides"
+    ]
+  },
+  {
+    "name": "en-gmail",
+    "prompt": "search my Gmail for invoices from last month and draft a reply",
+    "expectAny": [
+      "gmail"
+    ]
+  },
+  {
+    "name": "ar-firestore",
+    "prompt": "قواعد الفايرستور عندي مفتوحة لأي حد عايز اقفلها",
+    "expectAny": [
+      "firestore-rules-creation",
+      "firebase-security-rules-auditor",
+      "firebase-firestore"
+    ]
+  },
+  {
+    "name": "ar-perf",
+    "prompt": "الموقع تقيل جدا في التحميل عايز اسرعه",
+    "expectAny": [
+      "performance-optimization"
+    ]
+  },
+  {
+    "name": "ar-debug",
+    "prompt": "التطبيق بيقفل فجأة ومش فاهم السبب",
+    "expectAny": [
+      "systematic-debugging",
+      "debugging-and-error-recovery"
+    ]
+  },
+  {
+    "name": "ar-security",
+    "prompt": "افحص الكود ده عشان مفيش ثغرات امنية",
+    "expectAny": [
+      "security-and-hardening",
+      "deep-review"
+    ]
+  },
+  {
+    "name": "ar-pdf",
+    "prompt": "استخرج الجداول من ملف PDF ده",
+    "expectAny": [
+      "pdf-pro"
+    ]
+  },
+  {
+    "name": "ar-video",
+    "prompt": "اعملي فيديو متحرك لمنتجي بترجمة مكتوبة",
+    "expectAny": [
+      "remotion-suite",
+      "remotion"
+    ]
+  },
+  {
+    "name": "ar-logo",
+    "prompt": "محتاج هوية بصرية ولوجو لمطعمي",
+    "expectAny": [
+      "logo-design"
+    ]
+  },
+  {
+    "name": "ar-slides",
+    "prompt": "جهزلي عرض تقديمي لشركتي في جوجل سلايدز",
+    "expectAny": [
+      "gslides",
+      "pptx-generator"
+    ]
+  },
+  {
+    "name": "ar-excel",
+    "prompt": "حلل ملف الاكسل ده واعملي ملخص بالارقام",
+    "expectAny": [
+      "xlsx",
+      "gsheets"
+    ]
+  },
+  {
+    "name": "ar-pr",
+    "prompt": "راجع التعديلات دي قبل ما ارفعها",
+    "expectAny": [
+      "deep-review"
+    ]
+  },
+  {
+    "name": "franco-ui",
+    "prompt": "el website shaklo ez3ag w mesh professional 7asenlo",
+    "expectAny": [
+      "unslop",
+      "frontend-suite",
+      "baseline-ui"
+    ]
+  },
+  {
+    "name": "franco-debug",
+    "prompt": "el app bye3mel crash w msh 3aref leh",
+    "expectAny": [
+      "systematic-debugging",
+      "debugging-and-error-recovery"
+    ]
+  },
+  {
+    "name": "es-debug",
+    "prompt": "mi aplicación se cierra sola y no entiendo por qué, ayúdame a depurar",
+    "expectAny": [
+      "systematic-debugging",
+      "debugging-and-error-recovery"
+    ]
+  },
+  {
+    "name": "fr-perf",
+    "prompt": "mon site web est très lent, aide moi à optimiser les performances",
+    "expectAny": [
+      "performance-optimization"
+    ]
+  },
+  {
+    "name": "de-security",
+    "prompt": "prüfe meinen Code auf Sicherheitslücken",
+    "expectAny": [
+      "security-and-hardening",
+      "deep-review"
+    ]
+  },
+  {
+    "name": "ru-logo",
+    "prompt": "нужен логотип для моего стартапа",
+    "expectAny": [
+      "logo-design"
+    ]
+  },
+  {
+    "name": "tr-pdf",
+    "prompt": "bu PDF dosyasındaki tabloları çıkar",
+    "expectAny": [
+      "pdf-pro"
+    ]
+  },
+  {
+    "name": "fp-generic-improve",
+    "prompt": "improve and upgrade this thing a bit",
+    "expectNone": [
+      "paywalls",
+      "paywall-upgrade-cro",
+      "cold-email"
+    ]
+  },
+  {
+    "name": "fp-ar-generic",
+    "prompt": "عايز اطور واحسن الحاجة دي شوية",
+    "expectNone": [
+      "paywalls",
+      "paywall-upgrade-cro",
+      "cold-email",
+      "sales-enablement"
+    ]
+  },
+  {
+    "name": "fp-chitchat",
+    "prompt": "thanks that worked great",
+    "expectSimple": true
+  },
+  {
+    "name": "fp-ar-chitchat",
+    "prompt": "شكرا يا باشا تمام",
+    "expectSimple": true
+  },
+  {
+    "name": "fp-no-seo-from-write",
+    "prompt": "write a function that reverses a string",
+    "expectNone": [
+      "seo-audit",
+      "seo-suite",
+      "cold-email",
+      "paywalls"
+    ]
+  }
+]

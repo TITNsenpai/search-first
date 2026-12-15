@@ -1,0 +1,58 @@
+{
+  "name": "search-first-agent",
+  "version": "13.3.0",
+  "description": "Auto-Skill Merger (Super-Skills), Sub-10ms 2-Tier Fast Path, Zero-Trust L2 Skill Vault, Arabic Typo & Franco-Arab Orchestrator, Universal 7-Tool MCP Server & Closed-Loop Analytics",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "search-first": "./bin/search-first.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "hooks/",
+    "skills/search-first/SKILL.md",
+    "skills/search-first/hook/skill-rules.json",
+    "evals/benchmark.json",
+    "README.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "evals/holdout.json"
+  ],
+  "scripts": {
+    "up": "node ./bin/search-first.mjs up",
+    "merge": "node ./bin/search-first.mjs merge --dry-run",
+    "dedup": "node ./bin/search-first.mjs dedup",
+    "insights": "node ./bin/search-first.mjs insights",
+    "vault": "node ./bin/search-first.mjs vault status",
+    "trust": "node ./bin/search-first.mjs trust --status",
+    "tokens": "node ./bin/search-first.mjs tokens",
+    "status": "node ./bin/search-first.mjs status",
+    "audit": "node ./bin/search-first.mjs audit",
+    "test": "node --test tests/*.test.mjs",
+    "sync": "node ./bin/search-first.mjs sync",
+    "eval": "node ./bin/search-first.mjs eval",
+    "doctor": "node ./bin/search-first.mjs doctor",
+    "roi": "node ./bin/search-first.mjs roi",
+    "eval:holdout": "node ./bin/search-first.mjs eval --file evals/holdout.json"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "agent-skills",
+    "ai-agents",
+    "claude-code",
+    "antigravity",
+    "cursor",
+    "codex",
+    "mcp",
+    "bm25",
+    "security",
+    "token-optimization",
+    "skill-vault",
+    "skill-merger",
+    "hooks"
+  ]
+}

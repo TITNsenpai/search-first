@@ -1,0 +1,512 @@
+{
+  "version": "13.2.0",
+  "max_candidates": 3,
+  "playbooks": [
+    {
+      "id": "landing-page-playbook",
+      "name": "High-Craft Landing Page Pipeline",
+      "steps": ["product-design", "frontend-ui-engineering", "design-review", "verify"],
+      "reason": "Define conversion structure -> build high-craft UI -> visual audit -> verify",
+      "triggers": {
+        "keywords": ["landing page", "صفحة هبوط", "لاندنج بيج"],
+        "intent_patterns": [
+          "(اعمل|صمم|انشئ|ابني)[^\n]{0,140}?(موقع|صفحه هبوط|لاندنج)",
+          "\\b(build|create|design)\\b[^\n]{0,140}?\\b(website|web app|landing page|marketing site)\\b"
+        ]
+      }
+    },
+    {
+      "id": "bug-hunt-playbook",
+      "name": "Root-Cause Debug & Regression Proof",
+      "steps": ["systematic-debugging", "test-driven-development", "verify"],
+      "reason": "Isolate root cause -> write failing regression test -> verify fix passes",
+      "triggers": {
+        "keywords": ["regression", "root cause"],
+        "intent_patterns": [
+          "(صلح|حل|اكتشف)[^\n]{0,140}?(عطل|باج|مشكله|خطا)[^\n]{0,140}?(تست|اختبار|كود)",
+          "\\b(debug|fix)\\b[^\n]{0,140}?\\b(crash|bug|failure)\\b[^\n]{0,140}?\\b(test|verify|production)\\b"
+        ]
+      }
+    },
+    {
+      "id": "video-reel-playbook",
+      "name": "Short-Form Video & Reel Production",
+      "steps": ["storyboard", "remotion", "verify"],
+      "reason": "Plan shot sequence -> build programmatic React video -> verify rendered frames",
+      "triggers": {
+        "keywords": ["فيديو اعلاني", "launch video", "promo reel"],
+        "intent_patterns": [
+          "(اعمل|انشئ|انتج)[^\n]{0,140}?(فيديو|ريل|ريلز)[^\n]{0,140}?(اعلان|منتج|براند|موشن)",
+          "\\b(create|produce|build)\\b[^\n]{0,140}?\\b(launch video|promo video|reel)\\b"
+        ]
+      }
+    },
+    {
+      "id": "full-stack-saas-playbook",
+      "name": "Full-Stack SaaS & Auth Pipeline",
+      "steps": ["product-design", "frontend-ui-engineering", "firebase-basics", "verify"],
+      "reason": "Scope user flows -> build UI -> wire Auth & database rules -> verify",
+      "triggers": {
+        "keywords": ["full-stack saas", "منصة كاملة"],
+        "intent_patterns": [
+          "(ابني|انشئ|اعمل)[^\n]{0,140}?(منصه|تطبيق ويب|saas)[^\n]{0,140}?(تسجيل دخول|داتابيز|firebase|مصادقه)",
+          "\\b(build|create)\\b[^\n]{0,140}?\\b(saas|full-stack|platform)\\b[^\n]{0,140}?\\b(auth|login|database|firebase)\\b"
+        ]
+      }
+    },
+    {
+      "id": "security-hardening-playbook",
+      "name": "Security Audit & Hardening Pipeline",
+      "steps": ["security-and-hardening", "deep-review", "verify"],
+      "reason": "Threat & OWASP scan -> deep diff review -> verify mitigations",
+      "triggers": {
+        "keywords": ["security audit", "فحص امني", "فحص ثغرات"],
+        "intent_patterns": [
+          "(افحص|راجع|امن)[^\n]{0,140}?(ثغره|ثغرات|امان|حمايه|اختراق)",
+          "\\b(audit|harden|scan)\\b[^\n]{0,140}?\\b(security|vulnerabilities|xss|csrf|auth)\\b"
+        ]
+      }
+    },
+    {
+      "id": "seo-growth-playbook",
+      "name": "Technical SEO & Schema Pipeline",
+      "steps": ["seo-audit", "seo-schema", "seo-page"],
+      "reason": "Audit crawl/meta -> add valid JSON-LD Schema.org -> optimize on-page intent",
+      "triggers": {
+        "keywords": ["خطة سيو", "full seo audit"],
+        "intent_patterns": [
+          "(حسن|افحص|ظبط)[^\n]{0,140}?(سيو|محركات البحث|ارشفه)[^\n]{0,140}?(موقع|صفحه)",
+          "\\b(audit|improve|optimize)\\b[^\n]{0,140}?\\b(seo|structured data|search ranking)\\b"
+        ]
+      }
+    },
+    {
+      "id": "game-3d-playbook",
+      "name": "3D / Godot Game Production Pipeline",
+      "steps": ["godot-aaa-stack", "design-action-combat", "verify"],
+      "reason": "Configure physics/terrain stack -> tune combat & camera -> playtest verification",
+      "triggers": {
+        "keywords": ["لعبة جودوت", "godot game", "aaa godot"],
+        "intent_patterns": [
+          "(اعمل|ابني|صمم|طور)[^\n]{0,140}?(لعبه|مشروع)[^\n]{0,140}?(جودوت|godot)",
+          "\\b(build|create|design)\\b[^\n]{0,140}?\\bgodot\\b[^\n]{0,140}?\\b(game|world|combat)\\b"
+        ]
+      }
+    },
+    {
+      "id": "skill-engineering-playbook",
+      "name": "TDD Skill Authoring & Linter Pipeline",
+      "steps": ["writing-skills", "skills-audit", "verification-before-completion"],
+      "reason": "Baseline failure test -> crisp SKILL.md -> frontmatter audit -> live verification",
+      "triggers": {
+        "keywords": ["build a skill from scratch"],
+        "intent_patterns": [
+          "(انشئ|اكتب|ابني)[^\n]{0,140}?(مهاره جديده|سكيل جديد)[^\n]{0,140}?(اختبر|افحص)",
+          "\\b(author|create|build)\\b[^\n]{0,140}?\\bnew skill\\b[^\n]{0,140}?\\b(test|audit|verify)\\b"
+        ]
+      }
+    }
+  ],
+  "guardrails": [
+    {
+      "id": "confirm-before-publish",
+      "level": "BLOCK",
+      "message": "Standing rule (BLOCK): Never publish posts, packages, or production deployments without explicit user confirmation. Draft first and wait.",
+      "triggers": {
+        "keywords": ["انشر", "publish", "deploy"],
+        "intent_patterns": [
+          "(انشر|نشر|شارك)[^\n]{0,140}?(بوست(?!ر)|منشور|موقع|حزمه)",
+          "\\b(publish|deploy)\\b[^\n]{0,140}?\\b(post|package|production|prod|npm)\\b"
+        ]
+      }
+    },
+    {
+      "id": "confirm-before-delete",
+      "level": "WARN",
+      "message": "Standing rule (WARN): Show the exact files or settings to be deleted and wait for a clear yes before deleting.",
+      "triggers": {
+        "keywords": ["احذف", "امسح", "delete", "remove", "uninstall"],
+        "intent_patterns": [
+          "(احذف|امسح|شيل)[^\n]{0,140}?(ملف|مجلد|برنامج|بيانات)",
+          "\\b(delete|remove|wipe|uninstall)\\b[^\n]{0,140}?\\b(file|folder|database|app)\\b"
+        ]
+      }
+    },
+    {
+      "id": "protect-secrets-and-tokens",
+      "level": "BLOCK",
+      "message": "Standing rule (BLOCK): Never hardcode, print, or commit API keys, tokens, passwords, or .env secrets. Use environment variables and .gitignore.",
+      "triggers": {
+        "keywords": ["hardcode api key", "commit .env", "push token"],
+        "intent_patterns": [
+          "(sk-[a-z0-9]{16,}|aiza[0-9a-z_-]{20,}|ghp_[0-9a-z]{20,})",
+          "(حط|اكتب|ارفع)[^\n]{0,140}?(مفتاح|توكن|باسورد|سري)[^\n]{0,140}?(كود|جيت|ريبو)",
+          "\\b(hardcode|commit|push)\\b[^\n]{0,140}?(\\b(?:api key|secret|password|private key)\\b|\\.env\\b)"
+        ]
+      }
+    },
+    {
+      "id": "confirm-destructive-git-or-db",
+      "level": "BLOCK",
+      "message": "Standing rule (BLOCK): Destructive Git or database operation detected (reset --hard / push --force / DROP TABLE). Show exact impact and wait for explicit confirmation.",
+      "triggers": {
+        "keywords": ["reset --hard", "push --force", "drop table", "truncate table", "فرمت"],
+        "intent_patterns": [
+          "(\\b(?:git\\s+reset\\s+--hard|git\\s+push\\s+(-f|--force)|drop\\s+table|truncate\\s+table)\\b|rm\\s+-rf\\s+/)",
+          "(امسح|احذف|فرمت)[^\n]{0,140}?(قاعده البيانات|الداتابيز|كل الجداول|تاريخ جيت)"
+        ]
+      }
+    }
+  ],
+  "rules": [
+    {
+      "id": "pdf-pro",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Create, edit, merge, split, fill forms, redact, or visually verify PDFs",
+      "triggers": {
+        "keywords": ["pdf", "بي دي اف", "تعديل pdf", "انشاء pdf"],
+        "intent_patterns": [
+          "(اعمل|انشئ|عدل|ادمج|قسم|استخرج)[^\n]{0,140}?(pdf|بي دي اف)",
+          "\\b(create|edit|merge|split|redact|fill)\\b[^\n]{0,140}?\\bpdf\\b"
+        ]
+      }
+    },
+    {
+      "id": "logo-design",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 10,
+      "reason": "Professional SVG logo & brand-mark design",
+      "triggers": {
+        "keywords": ["لوجو", "شعار", "logo", "wordmark", "monogram", "favicon", "логотип", "logotipo"],
+        "intent_patterns": [
+          "(صمم|اعمل|انشئ|ارسم)[^\n]{0,140}?(لوجو|شعار|هويه)",
+          "\\b(design|create|make|redesign)\\b[^\n]{0,140}?\\b(logo|brand mark|wordmark)\\b"
+        ]
+      }
+    },
+    {
+      "id": "unslop",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Turn generic AI-looking UI into a crafted, intentional interface",
+      "triggers": {
+        "keywords": ["unslop", "ai slop", "polish ui", "تحسين واجهة", "تنظيف ui", "شكله وحش"],
+        "intent_patterns": [
+          "(حسن|نظف|طور|روق|ظبط)[^\n]{0,140}?(واجهه|تصميم|ui|صفحه|داشبورد)",
+          "(واجهه|تصميم|موقع|صفحه|website)[^\n]{0,140}?(وحش|ملخبط|زحمه|تقليدي|ازعاج)",
+          "\\b(unslop|polish|clean up|redesign)\\b[^\n]{0,140}?\\b(ui|screen|dashboard|landing)\\b"
+        ]
+      }
+    },
+    {
+      "id": "performance-optimization",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Diagnose and fix slow load times, UI lag, freezing, and runtime bottlenecks",
+      "triggers": {
+        "keywords": ["performance", "slow", "lag", "تقيل", "بطيء", "بيهنج", "بيعلق"],
+        "intent_patterns": [
+          "(موقع|تطبيق|صفحه|برنامج|كود)[^\n]{0,140}?(تقيل|بطيء|بيهنج|بيعلق)",
+          "\\b(speed up|optimize|fix lag|profile)\\b[^\n]{0,140}?\\b(app|site|page|render|query)\\b"
+        ]
+      }
+    },
+    {
+      "id": "deep-review",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Independent multi-dimensional PR, diff, and branch code review",
+      "triggers": {
+        "keywords": ["deep-review", "code review", "review pr", "مراجعة كود", "راجع الكود"],
+        "intent_patterns": [
+          "(راجع|افحص)[^\n]{0,140}?(كود|pr|تعديلات|branch|diff)",
+          "\\b(review|audit)\\b[^\n]{0,140}?\\b(pr|diff|branch|code)\\b"
+        ]
+      }
+    },
+    {
+      "id": "systematic-debugging",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Root-cause debugging before proposing fixes for bugs or failing tests",
+      "triggers": {
+        "keywords": [
+          "debug", "bug", "error", "depurar", "typeerror", "referenceerror", "syntaxerror", "rangeerror",
+          "stacktrace", "traceback", "ديباج", "خطأ برمجي", "مشكلة في الكود", "بيطلع ايرور"
+        ],
+        "intent_patterns": [
+          "(حل|صلح|اكتشف)[^\n]{0,140}?(مشكله|خطا|باج|عطل|ايرور)",
+          "(تطبيق|برنامج|كود|سيرفر)[^\n]{0,140}?(بيقفل|يقفل|كراش|بايظ|ضارب|ايرور)",
+          "\\b(fix|debug|investigate|resolve)\\b[^\n]{0,140}?\\b(bug|error|crash|failure|exception|typeerror|referenceerror|syntaxerror|rangeerror|stacktrace|traceback)\\b",
+          "\\b(app|server|test|code|service|container|docker|pod|worker|process|build)\\b[^\n]{0,140}?\\b(crashes|crashing|crash|fails|failing|hangs|freezes|restarting|typeerror|referenceerror|syntaxerror|rangeerror|is not defined|cannot read propert|uncaught)\\b",
+          "\\b(typeerror|referenceerror|syntaxerror|rangeerror|stacktrace|traceback)\\b",
+          "\\b(?:cannot|cant|could\\s+not|couldnt|unable\\s+to|hard\\s+to)\\b[^\n]{0,40}?\\b(?:reproduce|replicate|isolate|debug|trace)\\b",
+          "\\b(?:flicker(?:s|ing)?|glitch(?:es|ing)?|jitter(?:s|ing)?)\\b"
+        ]
+      }
+    },
+    {
+      "id": "remotion",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Programmatic video and short-form reel creation in React",
+      "triggers": {
+        "keywords": ["remotion", "reel", "reels", "ريل", "ريلز", "موشن جرافيك"],
+        "intent_patterns": [
+          "(اعمل|انشئ|رندر)[^\n]{0,140}?(ريل|فيديو|شورت|موشن)",
+          "\\b(create|make|render|build)\\b[^\n]{0,140}?\\b(reel|video|short|remotion)\\b"
+        ]
+      }
+    },
+    {
+      "id": "reverse-engineer-anything",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 10,
+      "reason": "Reverse engineer binaries, Electron/ASAR apps, APKs, and bundles",
+      "triggers": {
+        "keywords": ["rea", "reverse engineer", "decompile", "asar", "apk", "هندسة عكسية", "تفكيك"],
+        "intent_patterns": [
+          "(فكك|حلل|هندسه عكسيه)[^\n]{0,140}?(تطبيق|برنامج|apk|exe|asar|dll)",
+          "\\b(reverse engineer|decompile|inspect binary)\\b"
+        ]
+      }
+    },
+    {
+      "id": "skills-audit",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 8,
+      "reason": "Audit installed SKILL.md files for duplicates, overlap, and stale references",
+      "triggers": {
+        "keywords": ["skills-audit", "فحص المهارات", "مراجعة السكيلز"],
+        "intent_patterns": [
+          "(افحص|راجع|نظف)[^\n]{0,140}?(مهارات|مهاره|سكيلز|skills)",
+          "\\baudit\\b[^\n]{0,140}?\\bskills\\b"
+        ]
+      }
+    },
+    {
+      "id": "writing-skills",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "requireActionable": true,
+      "reason": "Create, edit, upgrade, and verify agent skills (SKILL.md) before deployment",
+      "triggers": {
+        "keywords": ["writing-skills", "skill-creator", "تطوير مهارة", "انشاء مهارة", "المهاره محتاجه شغل"],
+        "intent_patterns": [
+          "(طور|صلح|انشئ|اعمل|حسن|ظبط)[^\n]{0,140}?(مهاره|المهاره|سكيل)",
+          "(مهاره|المهاره|سكيل)[^\n]{0,140}?(شغل|تطوير|تحسين|ناقصه|مشاكل)",
+          "\\b(create|develop|improve|upgrade|fix)\\b[^\n]{0,140}?\\b(skill|skill\\.md)\\b"
+        ]
+      }
+    },
+    {
+      "id": "godot-aaa-stack",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 10,
+      "reason": "Godot 4.6 AAA 3D stack: Jolt Physics, Terrain3D, Effekseer VFX, Voxel Tools & Beehave AI",
+      "triggers": {
+        "keywords": ["godot", "جودوت", "terrain3d", "jolt physics", "gdextension"],
+        "intent_patterns": [
+          "(لعبه|مشروع|عالم|فيزياء)[^\n]{0,140}?(جودوت|godot)",
+          "\\bgodot\\b[^\n]{0,140}?\\b(3d|game|terrain|jolt|vfx|npc)\\b"
+        ]
+      }
+    },
+    {
+      "id": "threejs",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Build interactive 3D WebGL scenes, cameras, materials, lighting, and shaders with Three.js",
+      "triggers": {
+        "keywords": ["threejs", "three.js", "webgl", "ثري دي على المتصفح"],
+        "intent_patterns": [
+          "(مشهد|موقع|صفحه|تجربه)[^\n]{0,140}?(ثري دي|3d|three\\.?js|webgl)",
+          "\\b(build|create|render)\\b[^\n]{0,140}?\\b(three\\.?js|webgl|3d scene)\\b"
+        ]
+      }
+    },
+    {
+      "id": "firebase-basics",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Configure Firebase Auth, Firestore, App Hosting, and non-interactive CLI workflows",
+      "triggers": {
+        "keywords": ["firebase", "firestore", "فايربيز"],
+        "intent_patterns": [
+          "(تسجيل دخول|مصادقه|داتابيز|استضافه)[^\n]{0,140}?(firebase|firestore|فايربيز)",
+          "\\b(setup|add|configure|deploy)\\b[^\n]{0,140}?\\b(firebase|firestore)\\b"
+        ]
+      }
+    },
+    {
+      "id": "firebase-security-rules-auditor",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 10,
+      "reason": "Author and audit Firestore / Firebase Security Rules against privilege escalation",
+      "triggers": {
+        "keywords": ["firestore.rules", "firestore rules", "قواعد حماية فايربيز"],
+        "intent_patterns": [
+          "(قواعد|صلاحيات|امان)[^\n]{0,140}?(firestore|firebase)",
+          "\\b(audit|write|fix)\\b[^\n]{0,140}?\\b(firestore|firebase)\\b[^\n]{0,140}?\\brules\\b"
+        ]
+      }
+    },
+    {
+      "id": "security-and-hardening",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Application security audit, OWASP hardening, auth boundaries, and input validation",
+      "triggers": {
+        "keywords": ["owasp", "xss", "csrf", "sql injection", "ثغرات امنية", "تأمين التطبيق", "فحص امني", "اوواسب"],
+        "intent_patterns": [
+          "(افحص|فحص|سد|امن|حمايه|اختبر)[^\n]{0,140}?(امني|ثغره|ثغرات|اختراق|تشفير|اوواسب)",
+          "\\b(security|vulnerability|hardening|pentest)\\b[^\n]{0,140}?\\b(audit|fix|check|review)\\b"
+        ]
+      }
+    },
+    {
+      "id": "seo-audit",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Technical & on-page SEO audit, Schema.org markup, crawlability, and ranking diagnostics",
+      "triggers": {
+        "keywords": ["seo", "سيو", "محركات البحث", "json-ld", "sitemap"],
+        "intent_patterns": [
+          "(حسن|افحص|راجع|ظبط)[^\n]{0,140}?(سيو|محركات البحث|ارشفه)",
+          "\\b(audit|optimize|improve|fix)\\b[^\n]{0,140}?\\b(seo|sitemap|schema\\.org|serp)\\b"
+        ]
+      }
+    },
+    {
+      "id": "docx",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Create, read, and format professional Word (.docx) documents",
+      "triggers": {
+        "keywords": ["docx", "ملف وورد", "مستند وورد"],
+        "intent_patterns": [
+          "(اعمل|اكتب|عدل|جهز)[^\n]{0,140}?(وورد|docx|عقد|تقرير رسمي)",
+          "\\b(create|edit|format|generate)\\b[^\n]{0,140}?\\b(docx|word document)\\b"
+        ]
+      }
+    },
+    {
+      "id": "xlsx",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Create, analyze, and format Excel (.xlsx) spreadsheets with formulas",
+      "triggers": {
+        "keywords": ["xlsx", "excel", "ملف اكسل", "شيت اكسل"],
+        "intent_patterns": [
+          "(اعمل|حلل|عدل|جهز)[^\n]{0,140}?(اكسل|xlsx|جدول حسابات)",
+          "\\b(create|edit|analyze|build)\\b[^\n]{0,140}?\\b(xlsx|excel|spreadsheet)\\b"
+        ]
+      }
+    },
+    {
+      "id": "pptx-generator",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Generate polished PowerPoint (.pptx) slide decks",
+      "triggers": {
+        "keywords": ["pptx", "powerpoint", "بوربوينت", "عرض تقديمي"],
+        "intent_patterns": [
+          "(اعمل|جهز|صمم)[^\n]{0,140}?(عرض تقديمي|شرائح|بوربوينت|pptx|برزنتيشن)",
+          "\\b(create|generate|build)\\b[^\n]{0,140}?\\b(pptx|powerpoint|slide deck|presentation)\\b"
+        ]
+      }
+    },
+    {
+      "id": "playwright",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Automated browser E2E testing and live DOM/network verification with Playwright",
+      "triggers": {
+        "keywords": ["playwright", "e2e test", "اختبار متصفح"],
+        "intent_patterns": [
+          "(اكتب|اعمل|شغل)[^\n]{0,140}?(اختبار|تست)[^\n]{0,140}?(متصفح|e2e|playwright)",
+          "\\b(write|run|add)\\b[^\n]{0,140}?\\b(playwright|e2e)\\b[^\n]{0,140}?\\btest\\b"
+        ]
+      }
+    },
+    {
+      "id": "fix-merge-conflicts",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Safely resolve Git merge/rebase conflicts while preserving both sides' intent",
+      "triggers": {
+        "keywords": ["merge conflict", "rebase conflict", "تعارض جيت"],
+        "intent_patterns": [
+          "(حل|صلح)[^\n]{0,140}?(تعارض|كونفلكت)[^\n]{0,140}?(جيت|ميرج|برنش)",
+          "\\b(resolve|fix)\\b[^\n]{0,140}?\\b(merge|rebase)\\b[^\n]{0,140}?\\bconflict\\b"
+        ]
+      }
+    },
+    {
+      "id": "biomolecular-structure-viewer",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Load and interactively inspect 3D protein, AlphaFold, and crystal structures",
+      "triggers": {
+        "keywords": ["alphafold", "pdb structure", "تركيب بروتين"],
+        "intent_patterns": [
+          "(اعرض|افحص|حمل)[^\n]{0,140}?(بروتين|تركيب جزيئي|pdb|alphafold)",
+          "\\b(visualize|view|inspect|load)\\b[^\n]{0,140}?\\b(protein|alphafold|pdb|crystal structure)\\b"
+        ]
+      }
+    },
+    {
+      "id": "test-driven-development",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Write failing unit or integration tests first before implementing production code (TDD)",
+      "triggers": {
+        "keywords": ["tdd", "test-driven", "test driven", "failing test first"],
+        "intent_patterns": [
+          "\\b(write|add|create)\\b[^\n]{0,80}?\\b(unit|integration|failing)?\\s*tests?\\s+(first|before)\\b",
+          "\\b(tdd|test[- ]driven)\\b"
+        ]
+      }
+    },
+    {
+      "id": "context-engineering",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "requireActionable": true,
+      "reason": "Optimize agent context setup, token budget management, and prompt efficiency",
+      "triggers": {
+        "keywords": ["context-engineering", "context engineering", "context budget", "token budget"],
+        "intent_patterns": [
+          "(?:\\bagent\\b|ايجنت|اجنت|\\bcontext\\b)[^\n]{0,80}?(?:\\btokens?\\b|توكنز|توكن|\\bbudget\\b)[^\n]{0,60}?(?:\\b(?:less|fewer|reduce|save|optimize)\\b|اقل|تقليل|توفير)",
+          "(?:\\bagent\\b|ايجنت|اجنت|\\bcontext\\b)[^\n]{0,60}?(?:\\b(?:less|fewer|reduce|save|optimize)\\b|اقل|تقليل|توفير)[^\n]{0,60}?(?:\\btokens?\\b|توكنز|توكن|\\bbudget\\b)",
+          "(?:\\btokens?\\b|توكنز|توكن|\\bbudget\\b)[^\n]{0,60}?(?:\\b(?:less|fewer|reduce|save|optimize)\\b|اقل|تقليل|توفير)[^\n]{0,80}?(?:\\bagent\\b|ايجنت|اجنت|\\bcontext\\b)"
+        ]
+      }
+    }
+  ]
+}

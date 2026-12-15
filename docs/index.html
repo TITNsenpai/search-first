@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>search-first: cut your AI agent's skill token bill</title>
+<meta name="description" content="Audit and optimize the skills your AI coding agent loads on every turn. Reversible, local, zero dependencies.">
+<style>
+  :root { --bg:#0e1116; --fg:#e8ecf1; --muted:#9aa5b1; --accent:#5eead4; --card:#171c24; --line:#273041; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 56px 20px 80px; }
+  h1 { font-size: clamp(2rem, 5vw, 2.8rem); line-height:1.15; margin:0 0 16px; }
+  h2 { font-size:1.3rem; margin:44px 0 12px; }
+  p { color:var(--muted); margin:0 0 14px; }
+  a { color:var(--accent); }
+  .lead { font-size:1.15rem; color:var(--fg); }
+  .nums { display:grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap:12px; margin:24px 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .card b { display:block; font-size:1.5rem; color:var(--accent); }
+  .card span { color:var(--muted); font-size:.9rem; }
+  pre { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; overflow:auto; font-size:.9rem; }
+  code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  ul { color:var(--muted); padding-left:20px; }
+  li { margin:6px 0; }
+  .note { font-size:.9rem; border-left:3px solid var(--line); padding-left:12px; }
+  footer { margin-top:56px; font-size:.85rem; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Your AI agent re-reads every skill on every turn. Stop paying for that.</h1>
+  <p class="lead">search-first measures the token cost of your agent's skills, shows what it would change, and applies it only after you say yes. Everything is reversible with one command.</p>
+
+  <div class="nums">
+    <div class="card"><b>171,743 → 13,945</b><span>skill catalog tokens on the author's library (measured)</span></div>
+    <div class="card"><b>1,000+ → 0</b><span>skills previously excluded by Antigravity's 20,000-token cap</span></div>
+    <div class="card"><b>94.2%</b><span>Top-3 routing on a 52-prompt, 9-language set</span></div>
+  </div>
+  <p class="note">Measured on one Windows 11 machine. The 94.2% set is no longer fully held out. Your numbers will differ; the tool reports yours.</p>
+
+  <h2>How it works</h2>
+  <ul>
+    <li><b>Measure:</b> <code>search-first roi</code> reports tokens per turn and an estimated monthly cost with stated assumptions.</li>
+    <li><b>Preview:</b> <code>vault optimize</code> and <code>merge</code> change nothing until you add <code>--yes</code>.</li>
+    <li><b>Undo:</b> <code>search-first undo --yes</code> restores merged and vaulted skills byte for byte.</li>
+    <li><b>Route:</b> a sub-10 ms matcher picks the right skill, plugin or MCP tool, including for Arabic and Franco-Arab prompts.</li>
+  </ul>
+
+  <h2>Try it</h2>
+<pre><code>git clone https://github.com/TITNsenpai/search-first.git
+cd search-first
+npm run up
+node bin/search-first.mjs roi</code></pre>
+
+  <h2>Want it done for you?</h2>
+  <p>I run a 48-hour agent setup audit: measure, preview, apply with your approval, before/after report. Contact: <a href="https://github.com/TITNsenpai/search-first/issues">open an issue on GitHub</a>.</p>
+
+  <footer>MIT licensed. Local only, no data leaves your machine. Tested on Windows so far; Linux and macOS CI pending.</footer>
+</main>
+</body>
+</html>

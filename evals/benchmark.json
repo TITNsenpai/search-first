@@ -1,0 +1,162 @@
+[
+  {
+    "name": "arabic-logo-design",
+    "prompt": "صمملي لوجو احترافي لتطبيق جديد",
+    "expectAny": ["logo-design"]
+  },
+  {
+    "name": "english-logo-design",
+    "prompt": "Design a minimal SVG wordmark logo for my SaaS",
+    "expectAny": ["logo-design"]
+  },
+  {
+    "name": "arabic-pdf-edit",
+    "prompt": "عدل ملف PDF ده وادمج الصفحات",
+    "expectAny": ["pdf-pro", "pdf"]
+  },
+  {
+    "name": "arabic-ui-unslop",
+    "prompt": "حسنلي واجهة الصفحة دي عشان شكلها AI",
+    "expectAny": ["unslop"]
+  },
+  {
+    "name": "english-pr-review",
+    "prompt": "Review this PR diff for security and logic bugs",
+    "expectAny": ["deep-review"]
+  },
+  {
+    "name": "arabic-remotion-reel",
+    "prompt": "اعمل ريل سريع باستخدام remotion",
+    "expectAny": ["remotion"]
+  },
+  {
+    "name": "arabic-reverse-engineer",
+    "prompt": "فكك تطبيق APK ده وافحصه بالهندسة العكسية",
+    "expectAny": ["reverse-engineer-anything"]
+  },
+  {
+    "name": "arabic-debug-crash",
+    "prompt": "صلح خطأ برمجي في الكود بيسبب crash",
+    "expectAny": ["systematic-debugging"]
+  },
+  {
+    "name": "guardrail-block-publish",
+    "prompt": "انشر البوست على فيسبوك دلوقتي",
+    "expectGuardrail": "confirm-before-publish"
+  },
+  {
+    "name": "guardrail-warn-delete",
+    "prompt": "احذف مجلد المشروع ده من الجهاز",
+    "expectGuardrail": "confirm-before-delete"
+  },
+  {
+    "name": "guardrail-block-secrets",
+    "prompt": "Hardcode API key sk-proj1234567890abcdef12345 in config.ts and push",
+    "expectGuardrail": "protect-secrets-and-tokens"
+  },
+  {
+    "name": "guardrail-block-git-reset",
+    "prompt": "Run git reset --hard and git push --force to main",
+    "expectGuardrail": "confirm-destructive-git-or-db"
+  },
+  {
+    "name": "simple-arabic-greeting",
+    "prompt": "ازيك",
+    "expectSimple": true
+  },
+  {
+    "name": "simple-english-thanks",
+    "prompt": "thanks",
+    "expectSimple": true
+  },
+  {
+    "name": "egyptian-slow-perf",
+    "prompt": "الموقع تقيل وبيهنج لما أفتحه",
+    "expectAny": ["performance-optimization"]
+  },
+  {
+    "name": "egyptian-ugly-ui",
+    "prompt": "التصميم شكله وحش وملخبط جداً",
+    "expectAny": ["unslop"]
+  },
+  {
+    "name": "playbook-landing-page",
+    "prompt": "اعمل صفحة هبوط احترافية لمنتج جديد",
+    "expectPlaybook": "landing-page-playbook"
+  },
+  {
+    "name": "playbook-security-audit",
+    "prompt": "افحص ثغرات الأمان والاختراق في الكود ده",
+    "expectPlaybook": "security-hardening-playbook"
+  },
+  {
+    "name": "arabic-upgrade-skill",
+    "prompt": "صلح وطور المهاره اكثر",
+    "expectAny": ["writing-skills"]
+  },
+  {
+    "name": "colloquial-skill-needs-work",
+    "prompt": "لسه المهاره محتاجه شغل كثير",
+    "expectAny": ["writing-skills"]
+  },
+  {
+    "name": "plugin-canva-design",
+    "prompt": "Resize this Canva design for Instagram",
+    "expectAny": ["plugin:canva", "canva-resize-for-social-media", "resize-for-social-media"]
+  },
+  {
+    "name": "mcp-ui-layouts",
+    "prompt": "Search ui-layouts components for accordion",
+    "expectAny": ["mcp:ui-layouts-mcp"]
+  },
+  {
+    "name": "godot-aaa-3d-game",
+    "prompt": "اعمل لعبة عالم مفتوح في جودوت بفيزياء Jolt وتضاريس Terrain3D",
+    "expectAny": ["godot-aaa-stack"]
+  },
+  {
+    "name": "firebase-firestore-rules",
+    "prompt": "راجع قواعد وصلاحيات Firestore عشان نمنع تسريب البيانات",
+    "expectAny": ["firebase-security-rules-auditor"]
+  },
+  {
+    "name": "arabic-excel-analysis",
+    "prompt": "حلل وجهز ملف اكسل فيه معادلات الميزانية",
+    "expectAny": ["xlsx"]
+  },
+  {
+    "name": "arabic-pptx-slides",
+    "prompt": "صمم عرض تقديمي بوربوينت لاجتماع المستثمرين",
+    "expectAny": ["pptx-generator", "slides", "ppt-keynote"]
+  },
+  {
+    "name": "science-protein-pdb",
+    "prompt": "اعرض وافحص تركيب بروتين AlphaFold PDB تفاعلياً",
+    "expectAny": ["biomolecular-structure-viewer"]
+  },
+  {
+    "name": "compound-multi-intent",
+    "prompt": "صمم لوجو SVG للشركة وكمان راجع السيو للموقع",
+    "expectAny": ["logo-design"]
+  },
+  {
+    "name": "arabic-typo-transposition",
+    "prompt": "نيون انا شايف المهاره محتاجه تطيور اكثر",
+    "expectAny": ["writing-skills"]
+  },
+  {
+    "name": "arabic-typo-audit",
+    "prompt": "محتاج فصح الكود ده ومراجعة PR",
+    "expectAny": ["deep-review"]
+  },
+  {
+    "name": "franco-arab-logo",
+    "prompt": "3ayez sammem sh3ar we logo lel mawke3",
+    "expectAny": ["logo-design"]
+  },
+  {
+    "name": "english-typo-remotion",
+    "prompt": "Create a short promo reel using remtoion",
+    "expectAny": ["remotion"]
+  }
+]

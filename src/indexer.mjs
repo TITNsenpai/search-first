@@ -1,0 +1,808 @@
+/**
+ * Ultra-Compact Macro-Compressed Inverted-Index Builder & Deduplicator (v13.3.0).
+ *
+ * Major v13.3 upgrades:
+ *   1. UTF-8 BOM-safe YAML frontmatter parser + indented multi-line plain YAML descriptions + tags/categories extraction.
+ *   2. Vault-Slimmed Description Recovery: reads `vault-manifest.json` `originalFrontmatters`
+ *      across agent vault roots ONLY for `textForIndex` / `tokens` / `concepts`, keeping
+ *      `doc.description` compact <= 92 chars.
+ *   3. Richer Bounded Body & Full-File Heading Extraction: scans up to 2400 non-code, non-comment
+ *      chars of `SKILL.md` plus all H1-H3 headings across the full non-code document (up to 16
+ *      surface keywords, 14 with recovered description) without stem-emission crowding.
+ *   4. Clean `idTokens` & plugin category/folder tokens: excludes generic ecosystem words (`plugin`,
+ *      `mcp`, `skill`, `skills`, `server`) from single-word ID matching while keeping full hyphenated
+ *      IDs searchable and indexing surface + algorithmic stem postings.
+ *
+ * Zero external dependencies.
+ */
+
+import fs from "fs";
+import path from "path";
+import os from "os";
+import { normalizeText, tokenize, tokenizeStructured } from "./normalize.mjs";
+import { computeConceptProfile, computeLatinSimHash } from "./semantic.mjs";
+import {
+  sanitizeSkillId,
+  sanitizeUntrustedSkillText,
+  sanitizeMcpConfigSummary,
+  resolveSafeSkillPath
+} from "./security.mjs";
+
+export const GENERIC_ID_TOKENS = new Set(["plugin", "mcp", "skill", "skills", "server"]);
+
+const BODY_EXTRACTION_STOP = new Set([
+  "skill", "skills", "plugin", "plugins", "mcp", "server", "servers",
+  "when", "use", "used", "using", "activate", "activates", "question", "questions",
+  "ask", "asks", "prerequisite", "prerequisites", "overview", "core", "rule", "rules",
+  "step", "steps", "always", "never", "must", "prefer", "avoid", "note", "notes",
+  "important", "section", "read", "follow", "instruction", "instructions", "output",
+  "file", "files", "directory", "workspace", "root", "ensure", "installed", "path",
+  "user", "users", "notification", "notify", "check", "terms", "license", "licenses",
+  "required", "background", "general", "workflow", "guide", "guidelines", "detail", "details"
+]);
+
+export const PATH_MACROS = [
+  ["~/.gemini/config/skills/", "~/$g/"],
+  ["~/.gemini/config/skill-vault/", "~/$v/"],
+  ["~/.gemini/config/plugins/", "~/$p/"],
+  ["~/.claude/skills/", "~/$c/"],
+  ["~/.agents/skills/", "~/$a/"],
+  ["~/.cursor/skills/", "~/$u/"],
+  ["~/.gemini/antigravity/mcp/", "~/$m/"]
+];
+
+export function encodeHomePath(filePath, homeDir = os.homedir()) {
+  if (!filePath) return "";
+  const normFile = filePath.replace(/\\/g, "/");
+  const normHome = homeDir.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (normHome && normFile.toLowerCase().startsWith(normHome.toLowerCase() + "/")) {
+    return "~" + normFile.slice(normHome.length);
+  }
+  return normFile;
+}
+
+export function encodeCompactPath(filePath, homeDir = os.homedir(), { isSkill = false } = {}) {
+  let encoded = encodeHomePath(filePath, homeDir);
+  if (!encoded) return "";
+  let matchedSkillMacro = false;
+  for (const [prefix, macro] of PATH_MACROS) {
+    if (encoded.startsWith(prefix)) {
+      encoded = macro + encoded.slice(prefix.length);
+      if (macro !== "~/$m/") matchedSkillMacro = true;
+      break;
+    }
+  }
+  if (isSkill && matchedSkillMacro && encoded.endsWith("/SKILL.md")) {
+    encoded = encoded.slice(0, -9);
+  }
+  return encoded;
+}
+
+export function compactSummary(desc, maxChars = 92) {
+  if (!desc) return "";
+  const oneLine = String(desc).replace(/\s+/g, " ").trim();
+  if (oneLine.length <= maxChars) return oneLine;
+  const firstDot = oneLine.indexOf(". ");
+  if (firstDot >= 40 && firstDot <= maxChars) {
+    return oneLine.slice(0, firstDot + 1);
+  }
+  return oneLine.slice(0, maxChars - 1).replace(/\s+\S*$/, "") + "…";
+}
+
+function fingerprintDesc(baseName, description) {
+  const normDesc = normalizeText(description).slice(0, 140);
+  if (normDesc.length < 30) return "";
+  return `${normalizeText(baseName)}::${normDesc}`;
+}
+
+export function parseFrontmatter(content) {
+  const match = String(content || "").match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/);
+  if (!match) return { name: "", description: "", tags: [] };
+  const block = match[1];
+  const nameMatch = block.match(/^name:\s*["']?([^"'\r\n]+)["']?/m);
+  let desc = "";
+  const descLine = block.match(/^description:\s*(.*)$/m);
+  if (descLine) {
+    const val = descLine[1].trim();
+    const isFoldedOrLiteral = val === ">" || val === ">-" || val === "|" || val === "|-";
+    const isQuoted =
+      (val.startsWith('"') && val.endsWith('"') && val.length >= 2) ||
+      (val.startsWith("'") && val.endsWith("'") && val.length >= 2);
+    if (isFoldedOrLiteral || val === "") {
+      const start = descLine.index + descLine[0].length;
+      const rest = block.slice(start).split(/\r?\n/);
+      const collected = [];
+      for (const line of rest) {
+        if (!line.trim()) continue;
+        if (/^\s+/.test(line)) collected.push(line.trim());
+        else break;
+      }
+      desc = collected.join(" ");
+    } else if (!isQuoted) {
+      const start = descLine.index + descLine[0].length;
+      const rest = block.slice(start).split(/\r?\n/);
+      const collected = [val];
+      for (const line of rest) {
+        if (!line.trim()) continue;
+        if (/^\s+/.test(line)) collected.push(line.trim());
+        else break;
+      }
+      desc = collected.join(" ");
+    } else {
+      desc = val.replace(/^["']|["']$/g, "").replace(/\\"/g, '"');
+    }
+  }
+
+  const tags = [];
+  const seenTags = new Set();
+  const pushTag = (rawTag) => {
+    const cleaned = String(rawTag || "").trim().replace(/^["']|["']$/g, "").trim();
+    if (!cleaned || seenTags.has(cleaned.toLowerCase())) return;
+    seenTags.add(cleaned.toLowerCase());
+    tags.push(cleaned);
+  };
+  const lines = block.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const tm = lines[i].match(/^([ \t]*)(?:tags|categories|category):\s*(.*)$/i);
+    if (!tm) continue;
+    const baseIndent = tm[1].length;
+    const inlineVal = tm[2].trim();
+    if (inlineVal) {
+      const unwrapped =
+        inlineVal.startsWith("[") && inlineVal.endsWith("]")
+          ? inlineVal.slice(1, -1)
+          : inlineVal;
+      for (const part of unwrapped.split(",")) {
+        pushTag(part);
+      }
+    } else {
+      while (i + 1 < lines.length) {
+        const nextLine = lines[i + 1];
+        if (!nextLine.trim()) {
+          i++;
+          continue;
+        }
+        const itemMatch = nextLine.match(/^([ \t]+)-\s+(.+)$/);
+        if (itemMatch && itemMatch[1].length >= baseIndent) {
+          pushTag(itemMatch[2]);
+          i++;
+        } else {
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    name: nameMatch ? nameMatch[1].trim() : "",
+    description: desc.trim(),
+    tags
+  };
+}
+
+/**
+ * Extracts clean ID tokens for matching, excluding generic ecosystem suffixes
+ * (`plugin`, `mcp`, `skill`, `skills`, `server`) while preserving the full
+ * hyphenated ID (e.g. `context7-mcp`, `mcp-builder`, `skill-creator`) for explicit lookups.
+ */
+export function extractCleanIdTokens(id) {
+  const clean = String(id || "").replace(/^(plugin|mcp):/, "").toLowerCase();
+  const rawParts = clean.split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
+  const filtered = [];
+  const seen = new Set();
+  if (clean.includes("-") && rawParts.some((p) => GENERIC_ID_TOKENS.has(p))) {
+    seen.add(clean);
+    filtered.push(clean);
+  }
+  for (const p of rawParts) {
+    if (GENERIC_ID_TOKENS.has(p) || seen.has(p)) continue;
+    seen.add(p);
+    filtered.push(p);
+  }
+  return filtered;
+}
+
+function normalizeLookupKey(filePath) {
+  const norm = String(filePath || "").replace(/\\/g, "/");
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function loadVaultOriginalFrontmatters(homeDir, extraDirs = []) {
+  const map = new Map();
+  const manifestCandidates = [
+    path.join(homeDir, ".gemini", "config", "skill-vault", "vault-manifest.json"),
+    path.join(homeDir, ".claude", "skill-vault", "vault-manifest.json"),
+    path.join(homeDir, ".cursor", "skill-vault", "vault-manifest.json")
+  ];
+  for (const dir of extraDirs) {
+    if (!dir) continue;
+    manifestCandidates.push(
+      path.join(dir, "vault-manifest.json"),
+      path.join(dir, "skill-vault", "vault-manifest.json"),
+      path.join(path.dirname(dir), "skill-vault", "vault-manifest.json")
+    );
+  }
+
+  const visited = new Set();
+  for (const mPath of manifestCandidates) {
+    const normM = normalizeLookupKey(mPath);
+    if (visited.has(normM)) continue;
+    visited.add(normM);
+    try {
+      if (!fs.existsSync(mPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(mPath, "utf8"));
+      const origMap = parsed?.originalFrontmatters;
+      if (!origMap || typeof origMap !== "object") continue;
+      for (const [rawKey, origFm] of Object.entries(origMap)) {
+        if (typeof origFm !== "string" || !origFm) continue;
+        map.set(normalizeLookupKey(rawKey), origFm);
+        if (rawKey.startsWith("~/") || rawKey.startsWith("~\\")) {
+          const expanded = path.join(homeDir, rawKey.slice(2));
+          map.set(normalizeLookupKey(expanded), origFm);
+        }
+      }
+    } catch {
+      // ignore malformed vault manifest
+    }
+  }
+  return map;
+}
+
+/**
+ * Bounded body keyword extractor: scans up to `maxChars` (default 2400) non-code,
+ * non-comment characters of `SKILL.md` for H1-H3 headings, intro overview lines,
+ * and When-to-Use/overview bullets, PLUS H1-H3 headings across the full non-code
+ * document, returning up to `maxKeywords` (16) unique surface non-boilerplate tokens
+ * not already covered by `existingTokens`.
+ */
+export function extractBodyKeywords(
+  rawContent,
+  { maxChars = 2400, maxKeywords = 16, existingTokens = new Set() } = {}
+) {
+  if (!rawContent) return [];
+  const body = String(rawContent)
+    .replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/```[\s\S]*?```/g, " ")
+    .trim();
+  if (!body) return [];
+
+  const window = body.slice(0, maxChars);
+  const lines = window.split(/\r?\n/);
+  const snippets = [];
+  let inWhenOrOverview = true; // Capture top intro paragraph + H1 before first unrelated section
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^\|[\s:-]+\|/.test(trimmed) || /^\|.*\|$/.test(trimmed)) continue;
+
+    const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const headingText = hMatch[2].replace(/[*_`]/g, "").trim();
+      snippets.push(headingText);
+      if (level >= 2) {
+        inWhenOrOverview = /^(overview|summary|when to use|what it does|capabilities|features|purpose|about|usage)/i.test(headingText);
+      }
+      continue;
+    }
+
+    const isBullet = /^(?:[-*•]\s+|\d+\.\s+)/.test(trimmed);
+    if (inWhenOrOverview || isBullet) {
+      const cleaned = trimmed
+        .replace(/^(?:[-*•]\s+|\d+\.\s+)/, "")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/https?:\/\/\S+/g, " ")
+        .replace(/[*_`]/g, " ");
+      if (cleaned.length >= 6) snippets.push(cleaned);
+    }
+  }
+
+  // Extract deeper H1-H3 headings beyond `maxChars` without scanning huge prose/code bodies
+  // Prioritize H1-H2 section headings before H3 subheadings so major later sections are always captured.
+  const tail = body.slice(maxChars);
+  const deepH12 = [];
+  const deepH3 = [];
+  if (tail) {
+    for (const hm of tail.matchAll(/^(#{1,3})\s+(.+)$/gm)) {
+      const headingText = hm[2].replace(/[*_`]/g, "").trim();
+      if (!headingText) continue;
+      if (hm[1].length <= 2) deepH12.push(headingText);
+      else deepH3.push(headingText);
+    }
+  }
+  const deepHeadingSnippets = [...deepH12, ...deepH3];
+
+  if (snippets.length === 0 && deepHeadingSnippets.length === 0) return [];
+
+  const extractSurface = (text, budget, limit) => {
+    if (!text) return [];
+    const safeText = sanitizeUntrustedSkillText(text, { maxChars: budget });
+    const structured = tokenizeStructured(safeText, { forIndex: true });
+    const picked = [];
+    const localSeen = new Set();
+    for (const item of structured) {
+      // Keep surface words & direct hyphenated parts primary so stems never crowd out distinct keywords
+      if (item.kind !== "surface" && item.weight !== 0.9) continue;
+      const tok = item.term;
+      if (tok.length < 3 || /^\d+$/.test(tok) || tok.includes("-")) continue;
+      if (BODY_EXTRACTION_STOP.has(tok) || GENERIC_ID_TOKENS.has(tok)) continue;
+      if (existingTokens.has(tok) || localSeen.has(tok)) continue;
+      localSeen.add(tok);
+      picked.push(tok);
+      if (picked.length >= limit) break;
+    }
+    return picked;
+  };
+
+  const windowKws = extractSurface(snippets.join(" "), maxChars, maxKeywords);
+  const deepKws = extractSurface(deepHeadingSnippets.join(" "), 1600, maxKeywords);
+
+  if (deepKws.length === 0) return windowKws.slice(0, maxKeywords);
+
+  const deepReserve = Math.min(deepKws.length, Math.max(4, Math.floor(maxKeywords * 0.35)));
+  const windowPrimary = Math.max(0, maxKeywords - deepReserve);
+  const out = [];
+  const seen = new Set();
+
+  for (const tok of windowKws.slice(0, windowPrimary)) {
+    if (!seen.has(tok)) {
+      seen.add(tok);
+      out.push(tok);
+    }
+  }
+  for (const tok of deepKws) {
+    if (out.length >= maxKeywords) break;
+    if (!seen.has(tok)) {
+      seen.add(tok);
+      out.push(tok);
+    }
+  }
+  for (const tok of windowKws.slice(windowPrimary)) {
+    if (out.length >= maxKeywords) break;
+    if (!seen.has(tok)) {
+      seen.add(tok);
+      out.push(tok);
+    }
+  }
+  return out;
+}
+
+export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { includeWorkspace = false } = {}) {
+  const roots = [
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "config", "skills") },
+    { kind: "skill", scope: "vault", dir: path.join(homeDir, ".gemini", "config", "skill-vault") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".claude", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".agents", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".cursor", "skills") }
+  ];
+  if (includeWorkspace && cwd) {
+    roots.push({ kind: "skill", scope: "workspace", dir: path.join(cwd, ".agents", "skills") });
+  }
+  return roots;
+}
+
+export function computeSkillQualityScore(rawContent, fm, skillDir) {
+  let score = 4;
+  const body = String(rawContent || "")
+    .replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")
+    .trim();
+  if (body.length < 180) return 2; // tiny stub penalty
+
+  const headings = (body.match(/^#{2,3}\s+/gm) || []).length;
+  const bullets = (body.match(/^(?:[-*•]\s+|\d+\.\s+)/gm) || []).length;
+  if (headings >= 3 || bullets >= 5) score += 2;
+  else if (headings >= 1 || bullets >= 2) score += 1;
+
+  if (/```[\s\S]{20,}?```/.test(body)) score += 1;
+  if (/\b(MUST|ALWAYS|NEVER|CRITICAL|Verify|Checklist|Pitfall|Gotcha)\b/i.test(body)) score += 1;
+  if (fm.description && fm.description.length >= 25 && fm.description.length <= 240) score += 1;
+
+  try {
+    if (
+      skillDir &&
+      (fs.existsSync(path.join(skillDir, "references")) ||
+        fs.existsSync(path.join(skillDir, "scripts")) ||
+        fs.existsSync(path.join(skillDir, "assets")))
+    ) {
+      score += 1;
+    }
+  } catch {
+    // ignore
+  }
+  return Math.max(1, Math.min(10, score));
+}
+
+function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "", vaultOriginals = null, pluginMetaText = "") {
+  if (!fs.existsSync(dirPath)) return [];
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const addedNames = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const candidateFile = path.join(dirPath, entry.name, "SKILL.md");
+    // Enforce realpath containment so symlinked SKILL.md files cannot read outside dirPath!
+    const safeFile = resolveSafeSkillPath(candidateFile, [dirPath]);
+    if (!safeFile) continue;
+    try {
+      const raw = fs.readFileSync(safeFile, "utf8");
+      const fm = parseFrontmatter(raw.slice(0, 4096));
+      const baseName = sanitizeSkillId(fm.name || entry.name, entry.name);
+      if (!baseName) continue;
+      const description = sanitizeUntrustedSkillText(fm.description || "", { maxChars: 300 });
+
+      // Recover full original frontmatter description & tags from vault-manifest.json for indexing ONLY
+      let recoveredDescription = "";
+      let recoveredTags = [];
+      if (vaultOriginals && vaultOriginals.size > 0) {
+        const origRaw =
+          vaultOriginals.get(normalizeLookupKey(encodeHomePath(candidateFile, homeDir))) ||
+          vaultOriginals.get(normalizeLookupKey(candidateFile)) ||
+          vaultOriginals.get(normalizeLookupKey(safeFile));
+        if (origRaw) {
+          const origFm = parseFrontmatter(origRaw);
+          if (origFm.description) {
+            recoveredDescription = sanitizeUntrustedSkillText(origFm.description, { maxChars: 450 });
+          }
+          if (Array.isArray(origFm.tags) && origFm.tags.length > 0) {
+            recoveredTags = origFm.tags;
+          }
+        }
+      }
+      const indexDescription =
+        recoveredDescription && recoveredDescription.length > description.length ? recoveredDescription : description;
+
+      const fp = fingerprintDesc(baseName, description);
+      if (fp && seenFingerprints.has(fp)) {
+        addedNames.push(baseName);
+        continue;
+      }
+
+      let id = baseName;
+      if (seen.has(id)) {
+        if (scope === "workspace") id = `workspace:${baseName}`;
+        else if (prefix) id = `${prefix}:${baseName}`;
+        if (seen.has(id)) continue;
+      }
+      if (fp) seenFingerprints.add(fp);
+      addedNames.push(baseName);
+
+      const quality = computeSkillQualityScore(raw, fm, path.join(dirPath, entry.name));
+      const combinedTags = [...new Set([...(fm.tags || []), ...recoveredTags])]
+        .map((t) => sanitizeUntrustedSkillText(t, { maxChars: 60 }))
+        .filter(Boolean)
+        .slice(0, 20);
+      const tagText = combinedTags.length > 0 ? combinedTags.join(" ").replace(/[_-]+/g, " ") : "";
+      const pluginFolderTokens =
+        scope === "plugin" && prefix
+          ? `${prefix.replace(/[_-]+/g, " ")} ${entry.name.replace(/[_-]+/g, " ")} ${pluginMetaText}`.trim()
+          : prefix;
+      const baseIndexText = `${id} ${baseName} ${pluginFolderTokens} ${tagText} ${indexDescription}`.replace(/\s+/g, " ").trim();
+      const existingBaseSet = new Set(tokenize(baseIndexText, { forIndex: true }));
+      const bodyKeywords = extractBodyKeywords(raw, {
+        maxChars: 2400,
+        maxKeywords: recoveredDescription ? 14 : 16,
+        existingTokens: existingBaseSet
+      });
+      const textForIndex = bodyKeywords.length > 0 ? `${baseIndexText} ${bodyKeywords.join(" ")}` : baseIndexText;
+
+      const cleanIdTokens = extractCleanIdTokens(id);
+      const rawIdParts = id.replace(/^(plugin|mcp):/, "").toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
+      const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
+
+      seen.set(id, {
+        id,
+        kind: "skill",
+        vendor: prefix || "",
+        quality,
+        workspaceOrigin: scope === "workspace",
+        idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
+        description: compactSummary(description, 92),
+        path: scope === "workspace" ? `.agents/skills/${entry.name}/SKILL.md` : encodeCompactPath(candidateFile, homeDir, { isSkill: true }),
+        tokens: tokenize(textForIndex, { forIndex: true }),
+        concepts: computeConceptProfile(textForIndex),
+        simhash: computeLatinSimHash(`${id} ${indexDescription.slice(0, 120)}`)
+      });
+    } catch {
+      // skip unreadable
+    }
+  }
+  return addedNames;
+}
+
+/**
+ * Ephemeral in-memory overlay scanner for `<cwd>/.agents/skills/`:
+ * Never writes to global `skill-index.json`, blocks symlink escapes outside `<cwd>/.agents/skills/`,
+ * and prefixes ID collisions with `workspace:` so cloned repos cannot hijack global security skills!
+ */
+export function scanWorkspaceOverlay(cwd = process.cwd(), { globalIds = new Set() } = {}) {
+  const wsDir = cwd ? path.join(cwd, ".agents", "skills") : "";
+  if (!wsDir || !fs.existsSync(wsDir)) return [];
+  const dummySeen = new Map();
+  for (const gid of globalIds) dummySeen.set(gid, true);
+  addSkillDir(wsDir, "workspace", dummySeen, new Set(), os.homedir(), "workspace", null);
+  const overlay = [];
+  for (const [, val] of dummySeen.entries()) {
+    if (val && typeof val === "object" && val.workspaceOrigin) {
+      overlay.push(val);
+    }
+  }
+  return overlay;
+}
+
+export function scanCapabilities({
+  homeDir = os.homedir(),
+  cwd = process.cwd(),
+  extraDirs = [],
+  includeWorkspace = false
+} = {}) {
+  const seen = new Map();
+  const seenFingerprints = new Set();
+  const vaultOriginals = loadVaultOriginalFrontmatters(homeDir, extraDirs);
+  const roots = [
+    ...extraDirs.map((dir) => ({ kind: "skill", scope: "custom", dir })),
+    ...defaultScanRoots(homeDir, cwd, { includeWorkspace })
+  ];
+
+  // 1. Standalone Skills
+  for (const root of roots) {
+    addSkillDir(root.dir, root.scope, seen, seenFingerprints, homeDir, "", vaultOriginals);
+  }
+
+  // 2. Installed Plugins (`~/.gemini/config/plugins/<plugin>/`)
+  const pluginsRoot = path.join(homeDir, ".gemini", "config", "plugins");
+  if (fs.existsSync(pluginsRoot)) {
+    try {
+      for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        const pDir = path.join(pluginsRoot, entry.name);
+        const manifestCandidates = [
+          path.join(pDir, "plugin.json"),
+          path.join(pDir, ".claude-plugin", "plugin.json")
+        ];
+        const manifestPath = manifestCandidates.find((p) => fs.existsSync(p)) || manifestCandidates[0];
+        let manifest = null;
+        let pluginMetaText = "";
+        if (fs.existsSync(manifestPath)) {
+          try {
+            manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+            const cats = [
+              manifest.category || "",
+              ...(Array.isArray(manifest.categories) ? manifest.categories : []),
+              ...(Array.isArray(manifest.keywords) ? manifest.keywords.slice(0, 8) : [])
+            ].filter(Boolean);
+            pluginMetaText = sanitizeUntrustedSkillText(cats.join(" "), { maxChars: 120 }).replace(/[_-]+/g, " ");
+          } catch {
+            manifest = null;
+          }
+        }
+        const bundledSkills = addSkillDir(
+          path.join(pDir, "skills"),
+          "plugin",
+          seen,
+          seenFingerprints,
+          homeDir,
+          entry.name,
+          vaultOriginals,
+          pluginMetaText
+        );
+
+        if (manifest) {
+          try {
+            const pName = manifest.name || entry.name;
+            const pluginId = `plugin:${pName}`;
+            if (!seen.has(pluginId)) {
+              const kw = Array.isArray(manifest.keywords) ? manifest.keywords.join(" ") : "";
+              const prompts = Array.isArray(manifest.suggestedPrompts)
+                ? manifest.suggestedPrompts.slice(0, 3).join(" ")
+                : "";
+              const baseDesc = manifest.description || `Plugin ${manifest.displayName || pName}`;
+              const textForIndex = `${pName} ${pName} ${manifest.displayName || ""} ${baseDesc} ${kw} ${prompts} ${bundledSkills.join(" ")}`;
+              const cleanIdTokens = extractCleanIdTokens(pluginId);
+              const rawIdParts = pName.toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
+              const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
+
+              seen.set(pluginId, {
+                id: pluginId,
+                kind: "plugin",
+                vendor: "",
+                idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
+                description: compactSummary(baseDesc, 92),
+                path: encodeCompactPath(manifestPath, homeDir),
+                tokens: tokenize(textForIndex, { forIndex: true }),
+                concepts: computeConceptProfile(textForIndex),
+                simhash: computeLatinSimHash(`${pName} ${kw} ${baseDesc.slice(0, 100)}`)
+              });
+            }
+          } catch {
+            // ignore malformed plugin.json
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 3. Real Antigravity MCP Tool Schemas (`~/.gemini/antigravity/mcp/<server>/<tool>.json`)
+  const agMcpRoot = path.join(homeDir, ".gemini", "antigravity", "mcp");
+  if (fs.existsSync(agMcpRoot)) {
+    try {
+      for (const sEntry of fs.readdirSync(agMcpRoot, { withFileTypes: true })) {
+        if (!sEntry.isDirectory()) continue;
+        const serverName = sEntry.name;
+        const mcpId = `mcp:${serverName}`;
+        if (seen.has(mcpId)) continue;
+
+        const serverDir = path.join(agMcpRoot, serverName);
+        const toolFiles = fs
+          .readdirSync(serverDir)
+          .filter((f) => f.endsWith(".json"))
+          .slice(0, 30);
+
+        const toolNames = [];
+        const toolSnippets = [];
+        for (const tf of toolFiles) {
+          try {
+            const schema = JSON.parse(fs.readFileSync(path.join(serverDir, tf), "utf8"));
+            const tName = schema.name || tf.replace(/\.json$/, "");
+            toolNames.push(tName);
+            if (schema.description) toolSnippets.push(schema.description.slice(0, 80));
+          } catch {
+            toolNames.push(tf.replace(/\.json$/, ""));
+          }
+        }
+        if (toolNames.length === 0) continue;
+
+        const summary = `Tools: ${toolNames.slice(0, 6).join(", ")}${toolNames.length > 6 ? "…" : ""}`;
+        const textForIndex = `${serverName.replace(/_/g, " ")} ${toolNames.join(" ").replace(/_/g, " ")} ${toolSnippets.slice(0, 6).join(" ")}`;
+        const cleanIdTokens = extractCleanIdTokens(mcpId);
+        const rawIdParts = serverName.toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
+        const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
+
+        seen.set(mcpId, {
+          id: mcpId,
+          kind: "mcp",
+          vendor: "",
+          idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
+          description: compactSummary(summary, 92),
+          path: encodeCompactPath(serverDir, homeDir),
+          tokens: tokenize(textForIndex, { forIndex: true }),
+          concepts: computeConceptProfile(textForIndex),
+          simhash: computeLatinSimHash(`${serverName} ${toolNames.slice(0, 6).join(" ")}`)
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 4. Fallback global mcp_config.json
+  const mcpConfigPath = path.join(homeDir, ".gemini", "config", "mcp_config.json");
+  if (fs.existsSync(mcpConfigPath)) {
+    try {
+      const mcp = JSON.parse(fs.readFileSync(mcpConfigPath, "utf8"));
+      for (const [serverId, cfg] of Object.entries(mcp.mcpServers || {})) {
+        const mcpId = `mcp:${serverId}`;
+        if (seen.has(mcpId) || seen.has(serverId)) continue;
+        const desc = sanitizeMcpConfigSummary(cfg);
+        const textForIndex = `${serverId} ${serverId} ${desc}`;
+        const cleanIdTokens = extractCleanIdTokens(mcpId);
+        const rawIdParts = serverId.toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
+        const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
+
+        seen.set(mcpId, {
+          id: mcpId,
+          kind: "mcp",
+          vendor: "",
+          idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
+          description: compactSummary(desc, 92),
+          path: encodeCompactPath(mcpConfigPath, homeDir),
+          tokens: tokenize(textForIndex, { forIndex: true }),
+          concepts: computeConceptProfile(textForIndex),
+          simhash: computeLatinSimHash(serverId)
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const rawDocs = [...seen.values()];
+  const N = rawDocs.length || 1;
+  const postings = Object.create(null);
+  const countsByKind = {};
+  let totalLen = 0;
+
+  const docs = rawDocs.map((d, docIdx) => {
+    const kind = d.kind || "skill";
+    countsByKind[kind] = (countsByKind[kind] || 0) + 1;
+    totalLen += d.tokens.length;
+
+    const tf = Object.create(null);
+    for (const t of d.tokens) {
+      tf[t] = (tf[t] || 0) + 1;
+    }
+    for (const [term, count] of Object.entries(tf)) {
+      // Skip pure-digit tokens (e.g. "100", "2024", "64") that carry zero routing signal & bloat postings;
+      // alphanumeric tech tokens like "3d", "o3", "v2", "a4", "wcag2" are preserved!
+      if (/^\d+$/.test(term)) continue;
+      let list = postings[term];
+      if (!list) {
+        list = [];
+        postings[term] = list;
+      }
+      list.push(docIdx, count);
+    }
+
+    const rec = {
+      id: d.id,
+      path: d.path,
+      description: d.description,
+      len: d.tokens.length
+    };
+    if (kind !== "skill") rec.kind = kind;
+    if (d.vendor) rec.vendor = d.vendor;
+    if (Array.isArray(d.idTokens)) rec.idTokens = d.idTokens;
+    if (typeof d.quality === "number" && d.quality !== 6) rec.q = d.quality;
+    if (d.concepts && d.concepts.length > 0) {
+      rec.concepts = d.concepts.map(([cid, w]) => [cid, Number(w.toFixed(2))]);
+    }
+    if (d.simhash) rec.simhash = d.simhash;
+    return rec;
+  });
+
+  return {
+    version: "13.3.0",
+    generatedAt: new Date().toISOString(),
+    docCount: docs.length,
+    countsByKind,
+    avgDocLen: Number((totalLen / N).toFixed(2)),
+    postings,
+    docs
+  };
+}
+
+/**
+ * Generates a tiny (~28 KB) `id -> compactPath` lookup map for the v13.0 Two-Tier Fast Path
+ * so dominant rule matches never need to `JSON.parse` the full `skill-index.json`!
+ */
+export function buildFastPathMap(index, { homeDir = os.homedir() } = {}) {
+  const paths = Object.create(null);
+  for (const d of index?.docs || []) {
+    if (d.id && d.path) paths[d.id] = d.path;
+  }
+  // Map merged sub-skills inside `*-suite/references/<slug>/SKILL.md` so rules keep instant Fast-Path hydration!
+  for (const rootDir of [
+    path.join(homeDir, ".gemini", "config", "skills"),
+    path.join(homeDir, ".gemini", "config", "skill-vault")
+  ]) {
+    if (!fs.existsSync(rootDir)) continue;
+    try {
+      for (const e of fs.readdirSync(rootDir, { withFileTypes: true })) {
+        if (!e.isDirectory() || !e.name.endsWith("-suite")) continue;
+        const refsDir = path.join(rootDir, e.name, "references");
+        if (!fs.existsSync(refsDir)) continue;
+        for (const sub of fs.readdirSync(refsDir, { withFileTypes: true })) {
+          if (!sub.isDirectory() || paths[sub.name]) continue;
+          const refSkill = path.join(refsDir, sub.name, "SKILL.md");
+          if (fs.existsSync(refSkill)) {
+            paths[sub.name] = encodeHomePath(refSkill, homeDir);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    version: index?.version || "13.3.0",
+    docCount: index?.docCount || 0,
+    paths
+  };
+}
