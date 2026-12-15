@@ -2,6 +2,7 @@
 
 Routes each prompt to the right AI-agent skill, plugin or MCP server, and cuts the token cost of carrying hundreds of skills.
 
+[![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#)
 [![Node.js >=18](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](#)
@@ -111,9 +112,9 @@ Token counts are measured from files on disk. Dollars are an estimate; prompt ca
 - Dollar figures are estimates.
 - Not yet published to npm.
 
-## Security and privacy
+## Contributing & Security
 
-See [SECURITY.md](./SECURITY.md). Local only, no telemetry upload, secrets are redacted before anything is stored, workspace skills are untrusted until you pin them.
+Contributions are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md). For security details and local privacy guarantees, see [SECURITY.md](./SECURITY.md).
 
 ## License
 

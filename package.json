@@ -4,6 +4,15 @@
   "description": "Auto-Skill Merger (Super-Skills), Sub-10ms 2-Tier Fast Path, Zero-Trust L2 Skill Vault, Arabic Typo & Franco-Arab Orchestrator, Universal 7-Tool MCP Server & Closed-Loop Analytics",
   "type": "module",
   "license": "MIT",
+  "author": "TITNsenpai",
+  "homepage": "https://github.com/TITNsenpai/search-first#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TITNsenpai/search-first.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TITNsenpai/search-first/issues"
+  },
   "bin": {
     "search-first": "./bin/search-first.mjs"
   },

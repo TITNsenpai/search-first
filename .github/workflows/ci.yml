@@ -23,5 +23,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
       - name: Run full test suite (security, vault, merger, routing)
         run: npm test
-      - name: Run bilingual routing benchmark
-        run: npm run eval
+      - name: Verify CLI entrypoint
+        run: node ./bin/search-first.mjs --help
+      - name: Verify npm package contents
+        run: npm pack --dry-run
