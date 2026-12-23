@@ -1,0 +1,43 @@
+{
+  "title": "search-first",
+  "repoLabel": "SEARCH-FIRST // MCP ROUTER",
+  "repoUrl": "https://github.com/TITNsenpai/search-first.git",
+  "subtitle": "Zero-dependency MCP + hook router, L2 skill vault & auto-merger for AI coding agents",
+  "version": "v13.3.0 · MIT",
+  "mark": "0 DEPS",
+  "markIcon": "mcp",
+  "outDir": "assets/readme",
+  "badges": ["v13.3.0", "MIT License", "0 Dependencies", "Node >= 18", "86 Tests Pass"],
+  "actions": [
+    { "id": "install", "kicker": "START", "label": "Quick Install", "icon": "terminal", "url": "#install" },
+    { "id": "arch", "kicker": "SYSTEM", "label": "Architecture", "icon": "graph", "url": "#architecture" },
+    { "id": "bench", "kicker": "PROOF", "label": "Benchmarks", "icon": "chart", "url": "#measured-results" },
+    { "id": "license", "kicker": "LEGAL", "label": "MIT License", "icon": "shield", "url": "./LICENSE" }
+  ],
+  "pipeline": {
+    "header": "ROUTING_GRAPH // DUAL MCP + HOOK WORKFLOW",
+    "nodes": [
+      { "kicker": "01 PROMPT", "title": "Task / Chat", "sub": "EN / AR / Franco" },
+      { "kicker": "02 HOOK", "title": "Fast Router", "sub": "BM25 + Frames" },
+      { "kicker": "03 VAULT", "title": "L2 Catalog", "sub": "On-Demand Load" },
+      { "kicker": "04 MCP", "title": "7-Tool Server", "sub": "search_capabilities" },
+      { "kicker": "05 SAFETY", "title": "Reversible", "sub": "undo --yes" }
+    ]
+  },
+  "metricsHeader": "MEASURED_RESULTS // WINDOWS 11 SNAPSHOT",
+  "metrics": [
+    { "value": "0", "label": "npm Dependencies" },
+    { "value": "86/86", "label": "Tests Passing" },
+    { "value": "84.0%", "label": "Holdout v2 (42/50)" },
+    { "value": "11-14ms", "label": "Warm Router Avg" }
+  ],
+  "support": [
+    { "method": "Vodafone Cash", "network": "Egypt", "details": "01023662469" },
+    { "method": "InstaPay", "network": "Egypt", "details": "ipn.eg/S/titn.mw1/instapay/261qia", "url": "https://ipn.eg/S/titn.mw1/instapay/261qia" },
+    { "method": "USDT", "network": "BEP20", "details": "0xc06a83bdc96a836441de5bd10a61937e120c2e6e" },
+    { "method": "ETH", "network": "Ethereum", "details": "0xc06a83bdc96a836441de5bd10a61937e120c2e6e" },
+    { "method": "BTC", "network": "Bitcoin", "details": "bc1pmzuefw2z5jx9xmmnu696tmtfr4nu9yvvedsvtasfd78wj35m3r8sg8f3ds" }
+  ],
+  "footerLeft": "$ git clone https://github.com/TITNsenpai/search-first.git",
+  "footerRight": "v13.3.0 · 0 Deps · Local-Only"
+}
