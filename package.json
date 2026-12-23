@@ -14,7 +14,7 @@
     "url": "https://github.com/TITNsenpai/search-first/issues"
   },
   "bin": {
-    "search-first": "./bin/search-first.mjs"
+    "search-first": "bin/search-first.mjs"
   },
   "files": [
     "bin/",

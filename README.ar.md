@@ -51,11 +51,18 @@
 | **حواجز أمان (Guardrails)** | بتنبّه أو توقف قبل النشر، المسح، `git reset --hard`، أو لصق أي أسرار/مفاتيح. |
 | **تقرير العائد (ROI)** | أمر `search-first roi` بيقيس التوكنز قبل وبعد وتقدير التوفير الشهري. |
 
+[![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
+
 ## التثبيت السريع
 
 </div>
 
 ```bash
+# الأسرع عبر npx (بدون dependencies)
+npx search-first-agent up
+
+# أو من المصدر مباشرة
 git clone https://github.com/TITNsenpai/search-first.git
 cd search-first
 npm run up        # تثبيت الـ hooks وبناء الفهرس وتشغيل الفحص
@@ -97,7 +104,7 @@ search-first undo --yes              # استرجاع كامل بالبايت و
 - **Antigravity:** تم التحقق من `PreInvocation` hook والقواعد العالمية وسيرفر MCP (7 أدوات) عبر JSON-RPC. شات الـ GUI التفاعلي لم يُختبر آليًا.
 - **Claude Code:** تم التحقق من hook وتثبيت المهارة و`mcp list` (`Connected`). تنفيذ `claude.exe -p` توقف بسبب hook قديم في إعدادات الجهاز.
 - **Cursor, Windsurf, Gemini CLI, Codex, Cline, Roo Code, OpenCode:** مربوطة عبر MCP وملفات القواعد ومغطاة باختبارات المثبّت (غير مجرّبة حيًا داخل كل منتج).
-- غير منشورة على `npm` بعد؛ **CI ناجح `9/9`** على Linux وmacOS وWindows (Node `18`/`20`/`22`)، والتجربة التفاعلية على Windows 11 مع Node `v25.2.1`.
+- منشورة على `npm` باسم [`search-first-agent`](https://www.npmjs.com/package/search-first-agent)؛ **CI ناجح `9/9`** على Linux وmacOS وWindows (Node `18`/`20`/`22`)، والتجربة التفاعلية على Windows 11 مع Node `v25.2.1`.
 - بعد أي تحديث، اعمل Reload للـ IDE / MCP server عشان العملية الشغالة في الذاكرة تحمّل `v14.0.0`.
 
 ## المساهمة والأمان والترخيص

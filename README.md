@@ -18,6 +18,7 @@
 Routes each prompt to the right AI-agent skill, plugin or MCP server, and cuts the token cost of carrying hundreds of skills.
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
 
 <p align="center" id="architecture">
   <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/pipeline-light.svg"><img src="assets/readme/pipeline-dark.svg" alt="search-first dual MCP and hook routing architecture" width="100%"></picture>
@@ -50,6 +51,10 @@ Install a few hundred `SKILL.md` files and your agent pays for them on every tur
 ## Install
 
 ```bash
+# Quickest (npm / npx, zero dependencies)
+npx search-first-agent up
+
+# Or from source
 git clone https://github.com/TITNsenpai/search-first.git
 cd search-first
 npm run up        # install hooks for detected agents, build the index, run diagnostics
@@ -132,7 +137,7 @@ Token counts are measured from files on disk. Dollars are an estimate; prompt ca
 - `SEARCH_FIRST_MODE=legacy` uses lexical plus structured semantic frames; non-cognate foreign adjectives (for example Spanish `"lento"`) rely on the model translating keywords into English for `search_capabilities`.
 - Antigravity IDE GUI interactive chat and `claude.exe -p` end-to-end model turns remain untested in automation (see Supported agents).
 - Dollar figures are estimates.
-- Not yet published to npm.
+- Published on npm as [`search-first-agent`](https://www.npmjs.com/package/search-first-agent).
 
 ## Contributing & Security
 
