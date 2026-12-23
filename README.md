@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v13.3.0)
+# search-first (v14.0.0)
 
 Routes each prompt to the right AI-agent skill, plugin or MCP server, and cuts the token cost of carrying hundreds of skills.
 
@@ -24,7 +24,7 @@ Routes each prompt to the right AI-agent skill, plugin or MCP server, and cuts t
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 86/86 tests passing, 84.0% holdout v2, 11-14ms warm router avg" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 89/89 tests passing, 92.0% holdout v2, 8-10ms warm router avg" width="100%"></picture>
 </p>
 
 ## The problem
@@ -40,7 +40,8 @@ Install a few hundred `SKILL.md` files and your agent pays for them on every tur
 
 | Feature | What you get |
 |---|---|
-| **Router & MCP Discovery** | Dual **MCP + Hook** workflow: on tasks, the standing rule directs the model to call `search_capabilities` (with 5–12 English keywords/synonyms) + `get_skill_instructions`, while fast local hooks inject `[SF]` routing hints (BM25 + semantic frames across English, Arabic, Franco-Arab, and other languages). Plain conversation, opinions, and general questions skip lookup (`0` hook tokens). |
+| **Model-First 3-Tier Router** | Hooks default to **Model-First** (`~34 tok` / `134`-char nudge, zero `skill-index.json` parsing): **T0** chat answers directly; **T1** specific tasks call `search_capabilities → get_skill_instructions (1–2)`; **T2** broad builds **Scout** installed tools + `search_marketplace`, call **`ask_question` in the same turn**, **Re-check & Prune** unused picks, then load only the final 1–3 skills. Set `SEARCH_FIRST_MODE=legacy` to opt back into v13.3 heuristic BM25 hook injection. |
+| **Balanced 3-Lane MCP** | `search_capabilities` runs pure-English BM25 (Arabic fallback only when 0 ASCII words exist), surfaces balanced `skills`, `plugins`, and `mcps` lanes with corpus-scaled thresholds (`minScore: 5.5` for `N>=50`, `2.0` small, `minMatchedSlots: 2`), and returns a `nextStep` Scout-before-Load reminder. `get_skill_instructions` tracks `verifiedSkillReads`. |
 | **Vault** | Moves rarely used skills out of the catalog and shortens descriptions. They stay searchable and are loaded on demand. |
 | **Merge** | Combines overlapping skills into one `*-suite` skill; originals are kept under `references/`. |
 | **Guardrails** | Warns or blocks before publishing, deleting, force-resetting git, or pasting secrets. |
@@ -77,15 +78,16 @@ Numbers below come from runs on the author's Windows 11 machine. They are a snap
 
 | Metric | Result | How measured |
 |---|---|---|
-| Skill catalog size | `~17,897 / 20,000` tokens (`89.5%`, `0` excluded, `870` vaulted; `1,145` capabilities indexed) | `npm run doctor` (`customization-budget`, `bm25-index`) |
-| Routing accuracy, tuned set | `32/32` (`100.0%`), Top-1 `24/24` (`100.0%`), `0` FP | `npm run eval` (written alongside the code, so optimistic) |
-| Routing accuracy, prior held-out set | `52/52` (`100.0%`), Top-1 `42/47` (`89.4%`), `0` FP | `npm run eval:holdout` |
-| Routing accuracy, isolated held-out v2 | `42/50` (`84.0%`), Top-1 `30/36` (`83.3%`), `2` FP | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
-| Warm in-process router latency | `10.75–14.10 ms` avg (`p95 43.12–56.02 ms`) | `eval`, `eval:holdout`, `evals/holdout_v2.json` |
-| Windows cold hook latency | `129–389 ms` wall time (`~101.66 ms` Node.js spawn floor; `37–57 ms` in-hook execution on matched Tier-1/Tier-2 turns) | `SEARCH_FIRST_STATELESS=1` sequential hook benchmark (`N=10` per case) |
-| Tests | `86` passing (`0` fail) | `npm test` |
+| Skill catalog size | `~15,608 / 20,000` tokens (`78%`, `0` excluded, `896` vaulted; `1,144` capabilities indexed) | `npm run doctor` (`customization-budget`, `bm25-index`) |
+| Routing accuracy, tuned set (`legacy` BM25) | `32/32` (`100.0%`), Top-1 `23/24` (`95.8%`), `0` FP | `npm run eval` (written alongside the code, so optimistic) |
+| Routing accuracy, prior held-out set (`legacy` BM25) | `52/52` (`100.0%`), Top-1 `38/47` (`80.9%`), `0` FP | `npm run eval:holdout` |
+| Routing accuracy, isolated held-out v2 (`legacy` BM25) | `46/50` (`92.0%`), Top-1 `31/36` (`86.1%`), `1` FP | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
+| Warm in-process router latency | `7.65–10.01 ms` avg (`p95 30.62–37.74 ms`) | `eval`, `eval:holdout`, `evals/holdout_v2.json` |
+| Windows cold hook latency (`model-first` vs `legacy`) | `87.7–96.8 ms` wall time vs `202–232 ms` in `legacy` (incl. Node.js spawn) | `SEARCH_FIRST_STATELESS=1` hook benchmark |
+| Model-First hook nudge size | `134` chars (`~34` tok) on task turns; `0` tok on greetings & Steps `2..N` | Live `search_first_pre_invocation.mjs` probe |
+| Tests & CI | `89/89` passing (`0` fail) · **9/9 CI jobs green** | `npm test` · GitHub Actions run `#51270041619` (`ubuntu`/`windows`/`macos` × Node `18`/`20`/`22`) |
 
-About the benchmark sets: `evals/holdout.json` drove earlier fixes in v13.2 and is no longer held out (`52/52`). `evals/holdout_v2.json` is an untouched isolated held-out set (`42/50`, `84.0%`, `2` FP) kept separate from tuning.
+About the benchmark sets: `evals/holdout.json` drove earlier fixes in v13.2 and is no longer held out (`52/52`). `evals/holdout_v2.json` measures the `legacy` BM25 engine (`46/50`, `92.0%`, `1` FP).
 
 ## ROI report
 
@@ -125,9 +127,9 @@ Token counts are measured from files on disk. Dollars are an estimate; prompt ca
 
 ## Known limits
 
-- Only exercised on Windows 11 with Node `v25.2.1`. CI is configured for Linux, macOS, and Windows on Node 18, 20, and 22, and has not been verified here.
-- Windows cold hook wall time is `129–389 ms` because bare `node.exe` process creation alone averages `~101.66 ms` on Windows (in-hook execution is `37–57 ms` on matched turns; warm in-process evaluation averages `10.75–14.10 ms`).
-- Hook routing is lexical plus structured semantic frames; non-cognate foreign adjectives (for example Spanish `"lento"`, which shares no morphological or consonant root with `"slow"`/`"performance"`) rely on the model translating keywords into English for `search_capabilities` per the standing rule.
+- Automated CI passes **9/9** across `ubuntu-latest`, `windows-latest`, and `macos-latest` on Node `18`, `20`, and `22` (run `#51270041619`); interactive desktop runs were exercised on Windows 11 with Node `v25.2.1`.
+- In `Model-First` mode, hooks remind the model (`~34 tok`) and enforce deterministic guardrails (`BLOCK`/`WARN`), rather than hard-locking UI tool calls; reload your IDE/MCP server after upgrading so the resident MCP process loads `v14.0.0`.
+- `SEARCH_FIRST_MODE=legacy` uses lexical plus structured semantic frames; non-cognate foreign adjectives (for example Spanish `"lento"`) rely on the model translating keywords into English for `search_capabilities`.
 - Antigravity IDE GUI interactive chat and `claude.exe -p` end-to-end model turns remain untested in automation (see Supported agents).
 - Dollar figures are estimates.
 - Not yet published to npm.
