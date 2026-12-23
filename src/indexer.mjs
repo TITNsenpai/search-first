@@ -257,7 +257,7 @@ function loadVaultOriginalFrontmatters(homeDir, extraDirs = []) {
  */
 export function extractBodyKeywords(
   rawContent,
-  { maxChars = 2400, maxKeywords = 16, existingTokens = new Set() } = {}
+  { maxChars = 1400, maxKeywords = 8, existingTokens = new Set() } = {}
 ) {
   if (!rawContent) return [];
   const body = String(rawContent)
@@ -485,8 +485,8 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
       const baseIndexText = `${id} ${baseName} ${pluginFolderTokens} ${tagText} ${indexDescription}`.replace(/\s+/g, " ").trim();
       const existingBaseSet = new Set(tokenize(baseIndexText, { forIndex: true }));
       const bodyKeywords = extractBodyKeywords(raw, {
-        maxChars: 2400,
-        maxKeywords: recoveredDescription ? 14 : 16,
+        maxChars: 1400,
+        maxKeywords: recoveredDescription ? 6 : 8,
         existingTokens: existingBaseSet
       });
       const textForIndex = bodyKeywords.length > 0 ? `${baseIndexText} ${bodyKeywords.join(" ")}` : baseIndexText;

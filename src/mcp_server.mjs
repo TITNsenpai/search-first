@@ -33,7 +33,7 @@ import { detectWorkspaceContext } from "./context.mjs";
 import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillPenalty, recordSkillUsage } from "./memory.mjs";
 import { resolveSkillFile, extractSkillCore, decodeCompactPath } from "./recall.mjs";
 import { auditAllSkills } from "./auditor.mjs";
-import { recordModelSearch } from "./telemetry.mjs";
+import { recordModelSearch, recordVerifiedSkillOpen } from "./telemetry.mjs";
 import { analyzeCustomizationBudget } from "./vault.mjs";
 import { detectSimilarSkillClusters } from "./consolidator.mjs";
 import { MAX_MCP_MESSAGE_BYTES, writeAtomicSecure, isWorkspaceTrusted } from "./security.mjs";
@@ -118,7 +118,7 @@ const TOOLS = [
   {
     name: "search_capabilities",
     description:
-      "Find the installed skill, plugin or MCP server that fits the user's TASK. Call this once at the start of any task request (not for chit-chat or general questions). Send 5-12 English keywords and synonyms describing the task and domain (translate from the user's language), e.g. 'android mobile app kotlin flutter restaurant menu ordering'. Returns ranked candidates (including vaulted skills); then read the best one with get_skill_instructions.",
+      "SCOUT installed skills, plugins, and MCP servers for a task (do NOT load full SKILL.md yet if the request is broad/ambiguous). Send 5-12 English keywords and synonyms (translate from the user's language). For broad/team-sized builds, also check search_marketplace for missing tools, ask 2-4 high-impact scoping questions, prune unused picks (re-search if answers add needs), THEN call get_skill_instructions on only the final 1-3 skills.",
     inputSchema: {
       type: "object",
       properties: {
@@ -173,13 +173,19 @@ function getRankDocVectors(idx) {
  * so it should send English keywords/synonyms). Unlike the hook there is no abstention here:
  * the model is the judge, so we return the best-ranked candidates for any non-empty overlap.
  */
-export function rankCapabilities(query, idx, { kind = null, limit = 8 } = {}) {
+export function rankCapabilities(
+  query,
+  idx,
+  { kind = null, limit = 8, allowNgramFallback = true, minScore = 0, minMatchedSlots = 1 } = {}
+) {
   const docs = idx?.docs || [];
   const q = String(query || "").trim();
   if (!q) return docs.filter((d) => !kind || (d.kind || "skill") === kind).slice(0, limit);
   if (docs.length === 0) return [];
 
-  const structured = tokenizeStructured(q, { expandArabic: true, knownPostings: idx?.postings });
+  // Pure-English BM25 when the model sends English keywords; Arabic fallback only if 0 ASCII words exist.
+  const hasAsciiWords = /[a-zA-Z]{2,}/.test(q);
+  const structured = tokenizeStructured(q, { expandArabic: !hasAsciiWords, knownPostings: idx?.postings });
   if (structured.length === 0) return [];
 
   // Group structured tokens by srcIdx, then deduplicate into canonical query slots
@@ -327,13 +333,16 @@ export function rankCapabilities(query, idx, { kind = null, limit = 8 } = {}) {
     }
 
     const total = bm25Score * coordFactor + idBoost + qualityAdj + semBonus;
-    scored.push({ d, sc: total });
+    const reqSlots = numSlots >= minMatchedSlots ? minMatchedSlots : 1;
+    if (total >= minScore && (matchedSlots >= reqSlots || fullIdHit)) {
+      scored.push({ d, sc: total });
+    }
   }
 
   scored.sort((a, b) => b.sc - a.sc || a.d.id.localeCompare(b.d.id));
   const results = scored.slice(0, limit).map(({ d }) => d);
 
-  if (results.length < limit) {
+  if (allowNgramFallback && results.length < limit) {
     const qVec = computeCharNgramVector(q);
     if (qVec.size > 0) {
       const docVecs = getRankDocVectors(idx);
@@ -460,6 +469,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       }
       const text = fs.readFileSync(file, "utf8").slice(0, maxChars);
       recordSkillUsage(usagePath, skillId);
+      recordVerifiedSkillOpen(path.join(hookDir, "telemetry.json"), skillId);
       return {
         content: [{ type: "text", text }]
       };
@@ -517,14 +527,50 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const kindFilter = args.kind && args.kind !== "all" ? args.kind : null;
       const lim = Math.min(25, Math.max(1, Number(args.limit) || 8));
       const idx = getOrBuildIndex(defaultCwd);
-      const matches = rankCapabilities(args.query, idx, { kind: kindFilter, limit: lim }).map((d) => ({
+      const compact = (d) => ({
         id: d.id,
         kind: d.kind || "skill",
         path: d.path ? decodeCompactPath(d.path) : null,
         description: String(d.description || "").slice(0, 140)
-      }));
+      });
+      let merged;
+      if (kindFilter) {
+        merged = rankCapabilities(args.query, idx, { kind: kindFilter, limit: lim });
+      } else {
+        const bonusMinScore = (idx?.docCount || idx?.docs?.length || 0) >= 50 ? 5.5 : 2.0;
+        const topAll = rankCapabilities(args.query, idx, { kind: null, limit: lim });
+        const topPlugins = rankCapabilities(args.query, idx, {
+          kind: "plugin",
+          limit: 2,
+          allowNgramFallback: false,
+          minScore: bonusMinScore,
+          minMatchedSlots: 2
+        });
+        const topMcps = rankCapabilities(args.query, idx, {
+          kind: "mcp",
+          limit: 2,
+          allowNgramFallback: false,
+          minScore: bonusMinScore,
+          minMatchedSlots: 2
+        });
+        const seen = new Set();
+        merged = [];
+        for (const d of [...topAll, ...topPlugins, ...topMcps]) {
+          if (!d || seen.has(d.id)) continue;
+          seen.add(d.id);
+          merged.push(d);
+        }
+      }
+      const matches = merged.map(compact);
+      const lanes = {
+        skills: matches.filter((m) => m.kind === "skill").map((m) => m.id),
+        plugins: matches.filter((m) => m.kind === "plugin").map((m) => m.id),
+        mcps: matches.filter((m) => m.kind === "mcp").map((m) => m.id)
+      };
+      const nextStep =
+        "Broad task? Do NOT load SKILL.md yet. Call ask_question RIGHT NOW in this turn (2-4 high-impact Qs with Recommended defaults; if no ask_question tool exists, list numbered options inline). After user answers, prune unused picks (+re-search if needed), THEN call get_skill_instructions on final 1-3 only. Specific task? Load 1-2 now.";
       recordModelSearch(path.join(hookDir, "telemetry.json"), { hadResults: matches.length > 0 });
-      return { content: [{ type: "text", text: JSON.stringify({ count: matches.length, matches }) }] };
+      return { content: [{ type: "text", text: JSON.stringify({ count: matches.length, matches, lanes, nextStep }) }] };
     }
 
     if (name === "customization_budget") {
@@ -584,7 +630,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         result: {
           protocolVersion: clientVersion,
           capabilities: { tools: {} },
-          serverInfo: { name: "search-first", version: "13.3.0" }
+          serverInfo: { name: "search-first", version: "14.0.0" }
         }
       };
     }

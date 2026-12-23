@@ -420,6 +420,7 @@ function bm25Search(queryTokensOrStructured, index, limit = 9, { intent = null }
   const uniqueEntries = [...dedupedMap.values()];
   if (uniqueEntries.length === 0) return [];
 
+  const distinctQuerySrcCount = new Set(uniqueEntries.map((e) => e.srcIdx)).size;
   const isLowIntent = Boolean(intent && !intent.hasConcreteTechAnchor && !intent.hasImperativeTask);
   const queryNonFuzzySet = new Set();
   const querySurfaceStemSet = new Set();
@@ -505,12 +506,14 @@ function bm25Search(queryTokensOrStructured, index, limit = 9, { intent = null }
           fuzzyFactor = 0.85;
           hitTerm = fuzzyTerm;
           usedFuzzyPosting = true;
-        } else if (ARABIC_CHAR_RE.test(q)) {
+        } else if (ARABIC_CHAR_RE.test(q) && !isNonActionable) {
           const skMatches = matchConsonantSkeleton(q, postings);
           if (skMatches.length > 0 && postings[skMatches[0]]) {
+            const skLen = projectArabicToLatinSkeleton(q).length;
             plist = postings[skMatches[0]];
-            fuzzyFactor = 0.85;
+            fuzzyFactor = skLen >= 4 ? 0.85 : 0.72;
             hitTerm = skMatches[0];
+            if (skLen < 4 && skMatches[0].length < 7) usedFuzzyPosting = true;
           }
         }
       }
@@ -686,11 +689,17 @@ function bm25Search(queryTokensOrStructured, index, limit = 9, { intent = null }
       }
     }
 
-    // Rare-ID bonus ONLY for non-ambiguous, non-fuzzy rare terms
+    const matchedNonGenericIdCount = nonGenericIdParts.filter((p) => queryNonFuzzySet.has(p)).length;
+    const isNarrowOrCorroborated = distinctSourceHits >= 2 || distinctQuerySrcCount <= 4;
+
+    // Rare-ID bonus ONLY for non-ambiguous, non-fuzzy rare terms.
+    // For compound IDs (e.g. hotel-booking, restaurant-reservations, design-token-audit), a single
+    // matched token only earns rareIdHit if the query is narrow/corroborated (<= 4 terms or >= 2 hits)
+    // OR the matched token is a high-uniqueness brand/proper noun (df <= 3 && len >= 6).
     let rareIdHit = false;
-    if (hasMultiTokenIdMatch && nonGenericIdParts.some((t) => !COMMON_AMBIGUOUS_NOUNS.has(t) && (dfByTerm.get(t) ?? 99) <= 10)) {
+    if (hasMultiTokenIdMatch) {
       rareIdHit = true;
-    } else {
+    } else if (nonGenericIdParts.length <= 1) {
       for (const t of idTokens) {
         if (
           !ACTION_VERBS.has(t) &&
@@ -704,8 +713,35 @@ function bm25Search(queryTokensOrStructured, index, limit = 9, { intent = null }
           break;
         }
       }
+    } else if (isNarrowOrCorroborated) {
+      for (const t of nonGenericIdParts) {
+        if (
+          !ACTION_VERBS.has(t) &&
+          !COMMON_AMBIGUOUS_NOUNS.has(t) &&
+          queryNonFuzzySet.has(t) &&
+          (dfByTerm.get(t) ?? 99) <= 10 &&
+          t.length >= 5
+        ) {
+          rareIdHit = true;
+          break;
+        }
+      }
     }
 
+    // Compound Partial-ID Collision Penalty: penalize multi-word skills that only matched ONE
+    // token in a longer multi-word query (e.g. "hotel-booking" on "dental clinic booking appointment web app").
+    const partialIdMismatchPenalty =
+      N >= 50 &&
+      !hasMultiTokenIdMatch &&
+      nonGenericIdParts.length >= 2 &&
+      matchedNonGenericIdCount === 1 &&
+      distinctSourceHits === 1 &&
+      distinctQuerySrcCount >= 5 &&
+      !rareIdHit
+        ? 4.0
+        : 0;
+
+    const fullIdBonus = hasMultiTokenIdMatch ? 8.0 : 0;
     const hasGroundedIdHit =
       explicitIdMatch || (distinctDomainHits >= 1 && hasAnyIdTokenMatch);
     const exactIdBonus = hasGroundedIdHit ? 2.0 : 0;
@@ -721,7 +757,10 @@ function bm25Search(queryTokensOrStructured, index, limit = 9, { intent = null }
     const qualityBonus = N < 50 ? Math.max(0, rawQDelta) : rawQDelta;
 
     const total = Number(
-      (Math.min(20, rawScore + verbBonus + exactIdBonus + qualityBonus - vendorPenalty) + (rareIdHit ? 6 : 0)).toFixed(3)
+      (
+        Math.min(20, rawScore + verbBonus + exactIdBonus + qualityBonus - vendorPenalty - partialIdMismatchPenalty) +
+        (hasMultiTokenIdMatch ? fullIdBonus : rareIdHit ? 6 : 0)
+      ).toFixed(3)
     );
     const laneMin =
       kind === "mcp" && !explicitIdMatch && N >= 50

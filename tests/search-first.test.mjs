@@ -43,7 +43,7 @@ import {
 } from "../src/memory.mjs";
 import { extractSkillCore, decodeCompactPath, resolveSkillFile } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, clipWords } from "../src/capsule.mjs";
-import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault } from "../src/vault.mjs";
+import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault } from "../src/vault.mjs";
 import { computeRoi } from "../src/roi.mjs";
 import { rankCapabilities } from "../src/mcp_server.mjs";
 import { detectSimilarSkillClusters, mergeSimilarClusters, restoreMergedClusters } from "../src/consolidator.mjs";
@@ -188,7 +188,7 @@ test("installed Antigravity and Claude Code hooks execute standalone with BM25 i
     execFileSync(process.execPath, [agHook], {
       input: JSON.stringify({ lastUserInput: "اعمل عرض تقديمي شرائح" }),
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   const agMsg = agOut.injectSteps?.[0]?.systemMessage?.systemMessage || "";
@@ -200,7 +200,7 @@ test("installed Antigravity and Claude Code hooks execute standalone with BM25 i
     execFileSync(process.execPath, [claudeHook], {
       input: JSON.stringify({ prompt: "publish package to npm now" }),
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   assert.equal(claudeOut.hookSpecificOutput?.hookEventName, "UserPromptSubmit");
@@ -428,7 +428,7 @@ test("v6.0 Per-Prompt Turn Cache prevents multi-step usage-memory inflation", ()
     execFileSync(process.execPath, [agHook], {
       input: payload,
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     });
   }
 
@@ -680,7 +680,7 @@ test("v8.0 Phase 1 -> Phase 2 Multi-Turn Goal Fusion locks in full 4-lane arsena
     execFileSync(process.execPath, [agHook], {
       input: JSON.stringify({ lastUserInput: "عايز ابني موقع" }),
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   const msg1 = turn1.injectSteps[0].systemMessage.systemMessage;
@@ -691,7 +691,7 @@ test("v8.0 Phase 1 -> Phase 2 Multi-Turn Goal Fusion locks in full 4-lane arsena
     execFileSync(process.execPath, [agHook], {
       input: JSON.stringify({ lastUserInput: "تطبيق ويب كامل فيه تسجيل دخول Firebase و Firestore" }),
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   const msg2 = turn2.injectSteps[0].systemMessage.systemMessage;
@@ -724,7 +724,7 @@ test("v9.0 Token-Miser Hook emits 0 tokens on greetings & Steps 2..N, and <= 650
     execFileSync(process.execPath, [agHook], {
       input: taskPayload,
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   assert.equal(step1Out.injectSteps.length, 1);
@@ -742,7 +742,7 @@ test("v9.0 Token-Miser Hook emits 0 tokens on greetings & Steps 2..N, and <= 650
   execFileSync(process.execPath, [agHook], {
     input: taskPayload,
     encoding: "utf8",
-    env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+    env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
   });
 
   // 3. Step 2 & Step 3 of the SAME turn (tool-call loop) -> literally 0 tokens (`injectSteps: []`)!
@@ -750,7 +750,7 @@ test("v9.0 Token-Miser Hook emits 0 tokens on greetings & Steps 2..N, and <= 650
     execFileSync(process.execPath, [agHook], {
       input: taskPayload,
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   assert.deepEqual(step2Out.injectSteps, [], "Repeated tool-call steps within the same turn must emit 0 tokens");
@@ -850,19 +850,19 @@ test("v10.0 Multi-Session 48-Slot Ring Cache prevents parallel chat tabs from ev
   const tabB = JSON.stringify({ conversationId: "tab-B", lastUserInput: "Fix TypeError bug in fullscreen mode" });
 
   // Step 1 on Tab A -> injects once
-  const a1 = JSON.parse(execFileSync(process.execPath, [agHook], { input: tabA, encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome } }));
+  const a1 = JSON.parse(execFileSync(process.execPath, [agHook], { input: tabA, encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" } }));
   assert.equal(a1.injectSteps.length, 1);
 
   // Step 1 on Tab B (interleaved concurrently!) -> injects once on Tab B
-  const b1 = JSON.parse(execFileSync(process.execPath, [agHook], { input: tabB, encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome } }));
+  const b1 = JSON.parse(execFileSync(process.execPath, [agHook], { input: tabB, encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" } }));
   assert.equal(b1.injectSteps.length, 1);
 
   // Step 2 on Tab A (after Tab B ran!) -> MUST STILL HIT RING CACHE AND EMIT 0 TOKENS!
-  const a2 = JSON.parse(execFileSync(process.execPath, [agHook], { input: tabA, encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome } }));
+  const a2 = JSON.parse(execFileSync(process.execPath, [agHook], { input: tabA, encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" } }));
   assert.deepEqual(a2.injectSteps, [], "Parallel Tab B must never evict Tab A's multi-step turn cache");
 
   // Step 2 on Tab B -> MUST ALSO EMIT 0 TOKENS!
-  const b2 = JSON.parse(execFileSync(process.execPath, [agHook], { input: tabB, encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome } }));
+  const b2 = JSON.parse(execFileSync(process.execPath, [agHook], { input: tabB, encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" } }));
   assert.deepEqual(b2.injectSteps, [], "Parallel Tab A must never evict Tab B's multi-step turn cache");
 
   fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -892,7 +892,7 @@ test("v10.0 Session Working-Memory Dedup emits core on Turn 1 and ~14-token acti
     execFileSync(process.execPath, [agHook], {
       input: JSON.stringify({ conversationId: "S1", lastUserInput: "Design a minimal SVG wordmark logo" }),
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   const m1 = t1.injectSteps[0].systemMessage.systemMessage;
@@ -904,7 +904,7 @@ test("v10.0 Session Working-Memory Dedup emits core on Turn 1 and ~14-token acti
     execFileSync(process.execPath, [agHook], {
       input: JSON.stringify({ conversationId: "S1", lastUserInput: "Update the SVG logo colors and icon spacing" }),
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   const m2 = t2.injectSteps[0].systemMessage.systemMessage;
@@ -1525,7 +1525,7 @@ test("v13.0 Two-Tier Fast Path (skill-paths.json) resolves dominant rule without
     execFileSync(process.execPath, [agHook], {
       input: JSON.stringify({ conversationId: "fast-1", lastUserInput: "Design a minimal SVG wordmark logo" }),
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     })
   );
   const msg = out.injectSteps[0]?.systemMessage?.systemMessage || "";
@@ -2069,7 +2069,7 @@ test("v13.2 M4 Hooks, Memory, Consolidator & CLI: Claude hook parity, PostToolUs
     execFileSync(process.execPath, [clUserHook], {
       input: JSON.stringify(payload),
       encoding: "utf8",
-      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome, SEARCH_FIRST_MODE: "legacy" }
     });
 
   assert.equal(runClUser({ session_id: "cl-1", prompt: "thanks" }), "", "Simple turn must emit empty stdout");
@@ -2776,4 +2776,273 @@ test("v13.3 R4 bipartite distinct-concept assignment: Arabic logo+brand ranks lo
   );
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("v13.4 Vault covers ~/.agents/skills collisions + disabled plugins + autoHealActiveVault after plugin update, and restores byte-for-byte", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-v134-"));
+  const agSkills = path.join(fakeHome, ".gemini", "config", "skills");
+  const dotAgents = path.join(fakeHome, ".agents", "skills");
+  const canvaSkillDir = path.join(fakeHome, ".gemini", "config", "plugins", "canva", "skills", "canva-product-ad");
+  const lookerSkillDir = path.join(fakeHome, ".gemini", "config", "plugins", "looker", "skills", "looker-heavy");
+
+  fs.mkdirSync(path.join(agSkills, "godot-aaa-stack"), { recursive: true });
+  fs.mkdirSync(path.join(dotAgents, "rea-analyze"), { recursive: true });
+  fs.mkdirSync(path.join(dotAgents, "rea-xrefs"), { recursive: true });
+  fs.mkdirSync(path.join(dotAgents, "godot-aaa-stack"), { recursive: true });
+  fs.mkdirSync(canvaSkillDir, { recursive: true });
+  fs.mkdirSync(lookerSkillDir, { recursive: true });
+
+  const hotGodot = "---\nname: godot-aaa-stack\ndescription: Build AAA 3D games in Godot 4.\n---\n# Primary Godot\n";
+  const dupGodot = "---\nname: godot-aaa-stack\ndescription: Duplicate secondary Godot skill.\n---\n# Secondary Godot\n";
+  const reaAnalyze = "---\nname: rea-analyze\ndescription: Overview of a binary app.\n---\n# REA Analyze\n";
+  const reaXrefs = "---\nname: rea-xrefs\ndescription: Bounded references to an address.\n---\n# REA Xrefs\n";
+  const canvaV1Desc = "Generate polished product advertisements, banners, and multi-channel social campaigns from a brief with automated brand alignment. ".repeat(7);
+  const canvaV1 = `---\nname: canva-product-ad\ndescription: ${JSON.stringify(canvaV1Desc)}\n---\n# Canva v1\n`;
+  const lookerDesc = "Disabled Looker plugin heavy description. ".repeat(20);
+  const lookerMd = `---\nname: looker-heavy\ndescription: ${JSON.stringify(lookerDesc)}\n---\n# Looker\n`;
+
+  fs.writeFileSync(path.join(agSkills, "godot-aaa-stack", "SKILL.md"), hotGodot, "utf8");
+  fs.writeFileSync(path.join(dotAgents, "godot-aaa-stack", "SKILL.md"), dupGodot, "utf8");
+  fs.writeFileSync(path.join(dotAgents, "rea-analyze", "SKILL.md"), reaAnalyze, "utf8");
+  fs.writeFileSync(path.join(dotAgents, "rea-xrefs", "SKILL.md"), reaXrefs, "utf8");
+  fs.writeFileSync(path.join(canvaSkillDir, "SKILL.md"), canvaV1, "utf8");
+  fs.writeFileSync(path.join(lookerSkillDir, "SKILL.md"), lookerMd, "utf8");
+  fs.writeFileSync(
+    path.join(fakeHome, ".gemini", "config", "config.json"),
+    JSON.stringify({ plugins: { canva: {}, looker: { enabled: false } } }, null, 2),
+    "utf8"
+  );
+
+  // 1. Disabled plugin excluded from active budget; secondaryStandaloneSkills === 3
+  const before = analyzeCustomizationBudget({ homeDir: fakeHome, keepHot: 5 });
+  assert.equal(before.secondaryStandaloneSkills, 3);
+  assert.equal(before.pluginBundledSkills, 1, "Disabled looker plugin must not count toward active plugin skills");
+
+  // 2. optimizeVault moves non-colliding .agents skills to skill-vault/, duplicate godot-aaa-stack to skill-vault-secondary/, and slims canva-product-ad
+  const opt = optimizeVault({ homeDir: fakeHome, keepHot: 5, dryRun: false });
+  assert.equal(opt.movedCount, 3);
+  assert.ok(fs.existsSync(path.join(agSkills, "godot-aaa-stack", "SKILL.md")), "Primary hot godot-aaa-stack must stay untouched");
+  assert.ok(fs.existsSync(path.join(fakeHome, ".gemini", "config", "skill-vault", "rea-analyze", "SKILL.md")));
+  assert.ok(fs.existsSync(path.join(fakeHome, ".gemini", "config", "skill-vault", "rea-xrefs", "SKILL.md")));
+  assert.ok(fs.existsSync(path.join(fakeHome, ".gemini", "config", "skill-vault-secondary", "godot-aaa-stack", "SKILL.md")));
+  assert.equal(fs.existsSync(path.join(dotAgents, "rea-analyze")), false);
+  assert.equal(fs.existsSync(path.join(dotAgents, "godot-aaa-stack")), false);
+  assert.ok(fs.readFileSync(path.join(canvaSkillDir, "SKILL.md"), "utf8").length < canvaV1.length);
+
+  // 3. Simulate upstream plugin update with a NEW v2 long description; autoHealActiveVault must re-slim and refresh manifest backup
+  const canvaV2Desc = "Updated v2 product ad builder with brand templates, resize presets, animation cues, and multilingual campaign exports. ".repeat(8);
+  const canvaV2 = `---\nname: canva-product-ad\ndescription: ${JSON.stringify(canvaV2Desc)}\n---\n# Canva v2\n`;
+  fs.writeFileSync(path.join(canvaSkillDir, "SKILL.md"), canvaV2, "utf8");
+  const healed = autoHealActiveVault({ homeDir: fakeHome, keepHot: 5 });
+  assert.equal(healed.active, true);
+  assert.ok(healed.slimmedCount >= 1);
+  assert.ok(fs.readFileSync(path.join(canvaSkillDir, "SKILL.md"), "utf8").length < canvaV2.length);
+
+  // 4. restoreVault brings back all .agents/skills entries AND canva-product-ad v2 frontmatter byte-for-byte
+  const rest = restoreVault({ homeDir: fakeHome, dryRun: false });
+  assert.equal(rest.skippedCollisions, 0);
+  assert.equal(rest.restoredSkillsCount, 3);
+  assert.equal(fs.readFileSync(path.join(dotAgents, "rea-analyze", "SKILL.md"), "utf8"), reaAnalyze);
+  assert.equal(fs.readFileSync(path.join(dotAgents, "rea-xrefs", "SKILL.md"), "utf8"), reaXrefs);
+  assert.equal(fs.readFileSync(path.join(dotAgents, "godot-aaa-stack", "SKILL.md"), "utf8"), dupGodot);
+  assert.equal(fs.readFileSync(path.join(agSkills, "godot-aaa-stack", "SKILL.md"), "utf8"), hotGodot);
+  assert.equal(fs.readFileSync(path.join(canvaSkillDir, "SKILL.md"), "utf8"), canvaV2);
+  assert.equal(fs.existsSync(path.join(fakeHome, ".gemini", "config", "skill-vault-secondary")), false);
+
+  fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("v14.0 Root-cause fixes: skeleton 4-consonant floor, full multi-word ID boost, partial-ID penalty, punctuated isSimpleTurn & modelSearches telemetry", () => {
+  // 1. Punctuated short chit-chat is caught across punctuation
+  assert.equal(isSimpleTurn("hey, sounds good!"), true);
+  assert.equal(isSimpleTurn("thanks!"), true);
+  assert.equal(isSimpleTurn("تمام، شكرا يا باشا!"), true);
+  assert.equal(isSimpleTurn("fix the crash!"), false);
+
+  // 2. 3-consonant Arabic words NEVER hallucinate English homophones, while 4+ consonant loanwords still resolve
+  const postings = {
+    water: [0, 1],
+    tidal: [1, 1],
+    cavity: [2, 1],
+    supabase: [3, 1],
+    stripe: [4, 1],
+    tailwind: [5, 1]
+  };
+  assert.deepEqual(matchConsonantSkeleton("تعديل", postings), []);
+  assert.deepEqual(matchConsonantSkeleton("وتطيور", postings), []);
+  assert.deepEqual(matchConsonantSkeleton("كفائت", postings), []);
+  assert.ok(matchConsonantSkeleton("سوبابيز", postings).includes("supabase"));
+  assert.ok(matchConsonantSkeleton("سترايب", postings).includes("stripe"));
+  assert.ok(matchConsonantSkeleton("تيلويند", postings).includes("tailwind"));
+
+  // 3. Exact full hyphenated ID ('search first' -> 'search-first') beats partial/noise matches
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sf-v140-"));
+  const skRoot = path.join(tmp, ".gemini", "config", "skills");
+  const mk = (slug, desc) => {
+    const d = path.join(skRoot, slug);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), `---\nname: ${slug}\ndescription: ${JSON.stringify(desc)}\n---\n# ${slug}\n`, "utf8");
+  };
+  mk("search-first", "Use before acting on any non-trivial task to route Skills, Plugins & MCPs.");
+  mk("skill-vfx-suite", "Unified skill-vfx suite merging 4 skills (water-crystal-skill-vfx, fire-smoke-skill-vfx).");
+  mk("hotel-booking", "Hotel Booking — search and book hotel rooms with travel preferences.");
+  mk("restaurant-reservations", "Restaurant Reservations — establish local date, party size, and book tables.");
+  for (let i = 1; i <= 52; i++) {
+    mk(`filler-v14-${i}`, `Search first-class helper workflow number ${i} for generic tasks.`);
+  }
+  const idx = scanCapabilities({ homeDir: tmp, cwd: tmp });
+
+  const sfRes = matchCapabilities("مهاره search first محتاجه تعديل وتطيور حاسس انها بتشتغل بثمن كفائتها", { bm25Index: idx });
+  assert.equal(sfRes.candidates[0]?.id, "search-first", `Expected search-first #1, got ${JSON.stringify(sfRes.candidates.map((c) => c.id))}`);
+  assert.equal(sfRes.candidates.some((c) => c.id === "skill-vfx-suite"), false, "skill-vfx-suite must never match 'وتطيور'");
+
+  // 4. Compound partial-ID guard stops hotel-booking/restaurant-reservations from winning single-token collisions
+  const dentalRes = matchCapabilities("build a dental clinic booking appointment system and patient schedule web app", { bm25Index: idx });
+  assert.equal(dentalRes.candidates[0]?.id === "hotel-booking", false, "hotel-booking must not rank #1 for dental clinic");
+  const restRes = matchCapabilities("build an android mobile app for a restaurant menu and food ordering", { bm25Index: idx });
+  assert.equal(restRes.candidates[0]?.id === "restaurant-reservations", false, "restaurant-reservations must not rank #1 for android food ordering app");
+
+  // 5. buildInsightsReport surfaces modelSearches & modelSearchRatePct
+  const telPath = path.join(tmp, "telemetry.json");
+  fs.writeFileSync(telPath, JSON.stringify({ totalTurns: 100, fastPathRuleHits: 20, modelSearches: 35, modelSearchesEmpty: 4, skills: {} }), "utf8");
+  const rep = buildInsightsReport({ telemetryPath: telPath });
+  assert.equal(rep.routing.modelSearches, 35);
+  assert.equal(rep.routing.modelSearchesEmpty, 4);
+  assert.equal(rep.routing.modelSearchRatePct, 35);
+
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("v14.0 Model-First hooks skip bilingual/index guessing, keep guardrails deterministic, balance 3-lane MCP results, and track verifiedSkillReads", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-mf-"));
+  const skRoot = path.join(fakeHome, ".gemini", "config", "skills");
+  const clRoot = path.join(fakeHome, ".claude");
+  fs.mkdirSync(clRoot, { recursive: true });
+  const mk = (slug, desc, body = "") => {
+    const d = path.join(skRoot, slug);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), `---\nname: ${slug}\ndescription: ${JSON.stringify(desc)}\n---\n# ${slug}\n${body}\n`, "utf8");
+  };
+  mk("workflow-skill-creator", "Distill completed chemistry workflow into a reusable skill.");
+  mk("skill-vfx-suite", "Unified water crystal and fire smoke VFX suite.");
+  mk("android-app-dev", "Build Android mobile apps in Kotlin for restaurant ordering and menus.", "Use Jetpack Compose and Material 3.");
+  for (let i = 1; i <= 10; i++) {
+    mk(`android-helper-${i}`, `Android mobile restaurant menu app helper number ${i}.`);
+  }
+  const plugDir = path.join(fakeHome, ".gemini", "config", "plugins", "firebase");
+  fs.mkdirSync(plugDir, { recursive: true });
+  fs.writeFileSync(path.join(plugDir, "plugin.json"), JSON.stringify({ name: "firebase", description: "Firebase backend for Android and web mobile apps." }), "utf8");
+  fs.writeFileSync(
+    path.join(fakeHome, ".gemini", "config", "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: {
+        "android-docs": { command: "node", args: ["mcp.js"], description: "Android mobile menu API docs" },
+        "generic-viewer": { command: "node", args: ["viewer.js"], description: "Scientific dataset app viewer" }
+      }
+    }),
+    "utf8"
+  );
+
+  installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["antigravity", "claude-code"] });
+  const idx = scanCapabilities({ homeDir: fakeHome, cwd: fakeHome });
+  const agHookDir = path.join(fakeHome, ".gemini", "config", "skills", "search-first", "hook");
+  fs.writeFileSync(path.join(agHookDir, "skill-paths.json"), JSON.stringify(buildFastPathMap(idx)), "utf8");
+  // Deliberately write INVALID JSON into skill-index.json to prove Model-First hook NEVER parses it!
+  fs.writeFileSync(path.join(agHookDir, "skill-index.json"), "{NOT_JSON_MUST_NOT_BE_READ", "utf8");
+
+  const agHook = path.join(fakeHome, ".gemini", "config", "hooks", "search_first_pre_invocation.mjs");
+  const clHook = path.join(fakeHome, ".claude", "hooks", "search_first_user_prompt_submit.mjs");
+
+  const runAg = (payload) =>
+    JSON.parse(
+      execFileSync(process.execPath, [agHook], {
+        input: JSON.stringify(payload),
+        encoding: "utf8",
+        env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+      })
+    );
+  const runCl = (payload) =>
+    execFileSync(process.execPath, [clHook], {
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+    });
+
+  // 1. Punctuated greetings -> 0 tokens on both agents
+  assert.deepEqual(runAg({ conversationId: "mf-1", lastUserInput: "hey, sounds good!" }).injectSteps, []);
+  assert.equal(runCl({ session_id: "mf-1", prompt: "تمام، شكرا يا باشا!" }), "");
+
+  // 2. Meta/conversational Arabic prompt -> crisp Model-First nudge with ZERO wrong guesses
+  const metaOut = runAg({
+    conversationId: "mf-2",
+    lastUserInput: "احنا قلنا انه لو هيقعد يقارن كلمات عربي وانجليزي ببعض مش هنخلص"
+  });
+  const metaMsg = metaOut.injectSteps[0]?.systemMessage?.systemMessage || "";
+  assert.ok(metaMsg.includes("search_capabilities"), `Expected Model-First nudge:\n${metaMsg}`);
+  assert.ok(metaMsg.includes("prune") && metaMsg.includes("call ask_question"), `Expected T2 Scout->call ask_question->Prune workflow:\n${metaMsg}`);
+  assert.ok(metaMsg.length <= 140, `Expected compact nudge <= 140 chars, got ${metaMsg.length}: ${metaMsg}`);
+  assert.equal(metaMsg.includes("workflow-skill-creator"), false, "Must NOT hallucinate workflow-skill-creator");
+  assert.equal(metaMsg.includes("skill-vfx-suite"), false, "Must NOT hallucinate skill-vfx-suite");
+
+  // 3. Steps 2..N ring-cache dedup -> 0 tokens
+  assert.deepEqual(
+    runAg({
+      conversationId: "mf-2",
+      lastUserInput: "احنا قلنا انه لو هيقعد يقارن كلمات عربي وانجليزي ببعض مش هنخلص"
+    }).injectSteps,
+    []
+  );
+
+  // 4. Deterministic safety guardrails still BLOCK raw secrets & npm publish and WARN on delete
+  const secretMsg = runAg({ conversationId: "mf-3", lastUserInput: "Hardcode sk-proj1234567890abcdef12345 and push" }).injectSteps[0]?.systemMessage?.systemMessage || "";
+  assert.ok(secretMsg.includes("level BLOCK"), `Expected BLOCK guardrail on secret:\n${secretMsg}`);
+  const clPubOut = JSON.parse(runCl({ session_id: "mf-3", prompt: "publish package to npm now" }));
+  assert.ok(clPubOut.hookSpecificOutput?.additionalContext.includes("level BLOCK"));
+  const delMsg = runAg({ conversationId: "mf-4", lastUserInput: "delete folder old-backup" }).injectSteps[0]?.systemMessage?.systemMessage || "";
+  assert.ok(delMsg.includes("level WARN"), `Expected WARN guardrail on delete:\n${delMsg}`);
+
+  // 5. Literal installed hyphenated ID surfaced cleanly without index parse
+  const litMsg = runAg({ conversationId: "mf-5", lastUserInput: "fix android-app-dev styling" }).injectSteps[0]?.systemMessage?.systemMessage || "";
+  assert.ok(litMsg.includes("(seen: android-app-dev)"), `Expected literal ID hint:\n${litMsg}`);
+
+  // 6. MCP search_capabilities returns balanced 3-lane results (skills + plugins + mcps)
+  //    and get_skill_instructions increments verifiedSkillReads
+  fs.writeFileSync(path.join(agHookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+  const handleRpc = createMcpHandler({ homeDir: fakeHome, dataDir: agHookDir, defaultCwd: fakeHome });
+  const searchResp = handleRpc({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "search_capabilities",
+      arguments: { query: "android mobile app restaurant menu ordering firebase", limit: 6 }
+    }
+  });
+  const searchBody = JSON.parse(searchResp.result.content[0].text);
+  assert.ok(searchBody.lanes.skills.includes("android-app-dev"), `Expected android-app-dev in skills: ${JSON.stringify(searchBody.lanes)}`);
+  assert.ok(searchBody.lanes.plugins.some((id) => id.includes("firebase")), `Expected firebase plugin lane: ${JSON.stringify(searchBody.lanes)}`);
+  assert.ok(searchBody.lanes.mcps.some((id) => id.includes("android-docs")), `Expected android-docs mcp lane: ${JSON.stringify(searchBody.lanes)}`);
+  assert.equal(searchBody.lanes.mcps.some((id) => id.includes("generic-viewer")), false, `Weak 1-slot MCP must be filtered out: ${JSON.stringify(searchBody.lanes)}`);
+  assert.ok(searchBody.nextStep?.includes("Call ask_question") && searchBody.nextStep?.includes("Do NOT load SKILL.md yet"), `Expected nextStep ask_question + Scout-before-Load hint: ${searchBody.nextStep}`);
+
+  // Deployed standing rule encodes full 3-tier Scout->Clarify->Prune->Load->Feedback cycle
+  const deployedRule = fs.readFileSync(path.join(fakeHome, ".claude", "CLAUDE.md"), "utf8");
+  for (const token of ["search_marketplace", "ask_question", "IN THE SAME TURN", "Re-check & Prune", "record_skill_feedback"]) {
+    assert.ok(deployedRule.includes(token), `Expected '${token}' in deployed standing rule`);
+  }
+
+  const readResp = handleRpc({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "get_skill_instructions", arguments: { skill_id: "android-app-dev" } }
+  });
+  assert.ok(readResp.result.content[0].text.includes("Jetpack Compose"));
+
+  const telAfter = JSON.parse(fs.readFileSync(path.join(agHookDir, "telemetry.json"), "utf8"));
+  assert.ok(telAfter.modelFirstTurns >= 4, `Expected modelFirstTurns >= 4, got ${telAfter.modelFirstTurns}`);
+  assert.equal(telAfter.modelSearches, 1);
+  assert.equal(telAfter.verifiedSkillReads, 1);
+
+  fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });

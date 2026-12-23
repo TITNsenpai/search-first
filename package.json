@@ -1,7 +1,7 @@
 {
   "name": "search-first-agent",
-  "version": "13.3.0",
-  "description": "Auto-Skill Merger (Super-Skills), Sub-10ms 2-Tier Fast Path, Zero-Trust L2 Skill Vault, Arabic Typo & Franco-Arab Orchestrator, Universal 7-Tool MCP Server & Closed-Loop Analytics",
+  "version": "14.0.0",
+  "description": "Model-First 3-Tier Router (Scout -> Ask -> Prune -> Load), Balanced 3-Lane MCP, Zero-Trust L2 Skill Vault, Auto-Skill Merger & Deterministic Safety Guardrails",
   "type": "module",
   "license": "MIT",
   "author": "TITNsenpai",

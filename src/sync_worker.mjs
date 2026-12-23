@@ -9,6 +9,7 @@ import path from "path";
 import os from "os";
 import { fileURLToPath } from "url";
 import { scanCapabilities, buildFastPathMap } from "./indexer.mjs";
+import { autoHealActiveVault } from "./vault.mjs";
 import { writeAtomicSecure } from "./security.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,6 +20,11 @@ const targetFastPaths = path.join(path.dirname(targetIndex), "skill-paths.json")
 const lockPath = process.env.SEARCH_FIRST_LOCK_PATH || path.resolve(__dirname, "..", "hook", "sync.lock");
 
 try {
+  try {
+    autoHealActiveVault({ homeDir, agent: "antigravity" });
+  } catch {
+    // non-fatal
+  }
   const index = scanCapabilities({ homeDir, includeWorkspace: false });
   const fastPaths = buildFastPathMap(index);
   writeAtomicSecure(targetIndex, JSON.stringify(index));

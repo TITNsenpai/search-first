@@ -144,19 +144,95 @@ export function listSkillDirs(rootDir) {
   return items;
 }
 
-function listPluginSkillFiles(pluginsRoot) {
+function readDisabledPluginsSet(configJsonPath) {
+  const disabled = new Set();
+  if (!configJsonPath || !fs.existsSync(configJsonPath)) return disabled;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(configJsonPath, "utf8"));
+    for (const [pluginName, meta] of Object.entries(cfg?.plugins || {})) {
+      if (meta && (meta.enabled === false || meta.disabled === true)) {
+        disabled.add(pluginName);
+      }
+    }
+  } catch {
+    // ignore malformed config.json
+  }
+  return disabled;
+}
+
+function loadSingleSkillDir(dirPath) {
+  const skillMd = path.join(dirPath, "SKILL.md");
+  if (!fs.existsSync(skillMd)) return null;
+  try {
+    const raw = fs.readFileSync(skillMd, "utf8");
+    const fm = parseFrontmatter(raw.slice(0, 8192));
+    const slug = path.basename(dirPath);
+    const name = (fm.name || slug).trim();
+    const description = fm.description || "";
+    const tokens = estimateCatalogEntryTokens(name, skillMd, description);
+    return { slug, name, dir: dirPath, skillMd, description, tokens };
+  } catch {
+    return null;
+  }
+}
+
+function listPluginSkillFiles(pluginsRoot, { configJsonPath = null, includeDisabled = false } = {}) {
   if (!pluginsRoot || !fs.existsSync(pluginsRoot)) return [];
+  const disabled = includeDisabled ? new Set() : readDisabledPluginsSet(configJsonPath);
   const items = [];
+  const seenFiles = new Set();
+  const pushItem = (s, pluginName) => {
+    if (!s || !s.skillMd) return;
+    const key = path.resolve(s.skillMd);
+    if (seenFiles.has(key)) return;
+    seenFiles.add(key);
+    items.push({ ...s, plugin: pluginName });
+  };
   try {
     for (const pEntry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
       if (!pEntry.isDirectory()) continue;
-      const skillsSub = path.join(pluginsRoot, pEntry.name, "skills");
+      if (disabled.has(pEntry.name)) continue;
+      const pluginDir = path.join(pluginsRoot, pEntry.name);
+      const skillsSub = path.join(pluginDir, "skills");
       for (const s of listSkillDirs(skillsSub)) {
-        items.push({ ...s, plugin: pEntry.name });
+        pushItem(s, pEntry.name);
+      }
+      const pluginJsonPath = path.join(pluginDir, "plugin.json");
+      if (fs.existsSync(pluginJsonPath)) {
+        try {
+          const pj = JSON.parse(fs.readFileSync(pluginJsonPath, "utf8"));
+          if (Array.isArray(pj?.skills)) {
+            for (const rel of pj.skills) {
+              if (typeof rel !== "string" || !rel.trim()) continue;
+              const target = path.resolve(pluginDir, rel);
+              if (!fs.existsSync(target)) continue;
+              const single = loadSingleSkillDir(target);
+              if (single) {
+                pushItem(single, pEntry.name);
+              } else {
+                for (const s of listSkillDirs(target)) {
+                  pushItem(s, pEntry.name);
+                }
+              }
+            }
+          }
+        } catch {
+          // ignore malformed plugin.json
+        }
       }
     }
   } catch {
     // ignore
+  }
+  return items;
+}
+
+function listSecondarySkills(secondarySkillsDirs) {
+  const items = [];
+  for (const dir of secondarySkillsDirs || []) {
+    for (const s of listSkillDirs(dir)) {
+      items.push({ ...s, secondarySourceDir: dir });
+    }
   }
   return items;
 }
@@ -168,7 +244,10 @@ export function getVaultPaths(homeDir = os.homedir(), agent = "antigravity") {
       agent,
       activeSkillsDir: path.join(base, "skills"),
       vaultDir: path.join(base, "skill-vault"),
+      secondarySkillsDirs: [],
+      secondaryVaultDir: path.join(base, "skill-vault-secondary"),
       pluginsDir: path.join(base, "plugins"),
+      configJsonPath: null,
       manifestPath: path.join(base, "skill-vault", "vault-manifest.json"),
       usagePath: path.join(base, "skills", "search-first", "hook", "usage-memory.json")
     };
@@ -179,7 +258,10 @@ export function getVaultPaths(homeDir = os.homedir(), agent = "antigravity") {
       agent,
       activeSkillsDir: path.join(base, "skills"),
       vaultDir: path.join(base, "skill-vault"),
+      secondarySkillsDirs: [],
+      secondaryVaultDir: path.join(base, "skill-vault-secondary"),
       pluginsDir: path.join(base, "plugins"),
+      configJsonPath: null,
       manifestPath: path.join(base, "skill-vault", "vault-manifest.json"),
       usagePath: path.join(base, "skills", "search-first", "hook", "usage-memory.json")
     };
@@ -189,7 +271,10 @@ export function getVaultPaths(homeDir = os.homedir(), agent = "antigravity") {
     agent: "antigravity",
     activeSkillsDir: path.join(agConfig, "skills"),
     vaultDir: path.join(agConfig, "skill-vault"),
+    secondarySkillsDirs: [path.join(homeDir, ".agents", "skills")],
+    secondaryVaultDir: path.join(agConfig, "skill-vault-secondary"),
     pluginsDir: path.join(agConfig, "plugins"),
+    configJsonPath: path.join(agConfig, "config.json"),
     manifestPath: path.join(agConfig, "skill-vault", "vault-manifest.json"),
     usagePath: path.join(agConfig, "skills", "search-first", "hook", "usage-memory.json")
   };
@@ -228,17 +313,22 @@ export function analyzeCustomizationBudget({
 } = {}) {
   const paths = getVaultPaths(homeDir, agent);
   const activeSkills = listSkillDirs(paths.activeSkillsDir);
+  const secondarySkills = listSecondarySkills(paths.secondarySkillsDirs);
   const vaultedSkills = listSkillDirs(paths.vaultDir);
-  const pluginSkills = listPluginSkillFiles(paths.pluginsDir);
+  const pluginSkills = listPluginSkillFiles(paths.pluginsDir, {
+    configJsonPath: paths.configJsonPath,
+    includeDisabled: false
+  });
   const usageMemory = loadUsageMemory(paths.usagePath);
 
   const activeSkillTokens = activeSkills.reduce((s, x) => s + x.tokens, 0);
+  const secondarySkillTokens = secondarySkills.reduce((s, x) => s + x.tokens, 0);
   const pluginSkillTokens = pluginSkills.reduce((s, x) => s + x.tokens, 0);
-  const currentSkillsTokens = activeSkillTokens + pluginSkillTokens;
+  const currentSkillsTokens = activeSkillTokens + secondarySkillTokens + pluginSkillTokens;
   const currentTotalTokens = currentSkillsTokens + otherOverheadTokens;
 
-  // Sort active + plugin skills descending by token weight to see top bloat offenders & excluded count
-  const allLoaded = [...activeSkills, ...pluginSkills].sort((a, b) => b.tokens - a.tokens);
+  // Sort active + secondary + enabled plugin skills descending by token weight to see top bloat offenders & excluded count
+  const allLoaded = [...activeSkills, ...secondarySkills, ...pluginSkills].sort((a, b) => b.tokens - a.tokens);
   // Antigravity loads smallest/priority items up to budget and excludes large items once budget is exceeded
   const ascLoaded = [...allLoaded].sort((a, b) => a.tokens - b.tokens);
   let acc = otherOverheadTokens;
@@ -270,9 +360,10 @@ export function analyzeCustomizationBudget({
   return {
     budgetLimit,
     activeStandaloneSkills: activeSkills.length,
+    secondaryStandaloneSkills: secondarySkills.length,
     vaultedSkills: vaultedSkills.length,
     pluginBundledSkills: pluginSkills.length,
-    totalDiscoverableSkills: activeSkills.length + vaultedSkills.length + pluginSkills.length,
+    totalDiscoverableSkills: activeSkills.length + secondarySkills.length + vaultedSkills.length + pluginSkills.length,
     currentSkillsTokens,
     currentTotalTokens,
     currentBudgetPct: Number(((currentTotalTokens / budgetLimit) * 100).toFixed(1)),
@@ -280,7 +371,7 @@ export function analyzeCustomizationBudget({
     overBudget: currentTotalTokens > budgetLimit,
     projected: {
       keepHotCount: hotSet.size,
-      toVaultCount: Math.max(0, activeSkills.length - hotSet.size),
+      toVaultCount: Math.max(0, activeSkills.length - hotSet.size) + secondarySkills.length,
       projectedHotTokens,
       projectedPluginTokens,
       projectedTotalTokens,
@@ -297,6 +388,26 @@ export function analyzeCustomizationBudget({
   };
 }
 
+function collectMergedReferenceSlugs(rootDirs) {
+  const refs = new Set();
+  for (const root of rootDirs || []) {
+    if (!root || !fs.existsSync(root)) continue;
+    try {
+      for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!e.isDirectory() || !e.name.endsWith("-suite")) continue;
+        const refsDir = path.join(root, e.name, "references");
+        if (!fs.existsSync(refsDir)) continue;
+        for (const sub of fs.readdirSync(refsDir, { withFileTypes: true })) {
+          if (sub.isDirectory()) refs.add(sub.name);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return refs;
+}
+
 export function optimizeVault({
   homeDir = os.homedir(),
   agent = "antigravity",
@@ -307,17 +418,36 @@ export function optimizeVault({
   const paths = getVaultPaths(homeDir, agent);
   const before = analyzeCustomizationBudget({ homeDir, agent, keepHot });
   const activeSkills = listSkillDirs(paths.activeSkillsDir);
-  const pluginSkills = listPluginSkillFiles(paths.pluginsDir);
+  const secondarySkills = listSecondarySkills(paths.secondarySkillsDirs);
+  const allPluginSkills = listPluginSkillFiles(paths.pluginsDir, {
+    configJsonPath: paths.configJsonPath,
+    includeDisabled: true
+  });
   const usageMemory = loadUsageMemory(paths.usagePath);
   const hotSet = selectHotSlugs(activeSkills, { keepHot, usageMemory });
 
-  let manifest = { version: "11.0.0", createdAt: new Date().toISOString(), movedSlugs: [], originalFrontmatters: {} };
+  let manifest = {
+    version: "11.0.0",
+    createdAt: new Date().toISOString(),
+    movedSlugs: [],
+    movedOrigins: {},
+    movedSecondary: {},
+    originalFrontmatters: {}
+  };
   if (fs.existsSync(paths.manifestPath)) {
     try {
       const existing = JSON.parse(fs.readFileSync(paths.manifestPath, "utf8"));
       manifest = {
         ...manifest,
         movedSlugs: Array.isArray(existing.movedSlugs) ? [...existing.movedSlugs] : [],
+        movedOrigins:
+          existing.movedOrigins && typeof existing.movedOrigins === "object"
+            ? { ...existing.movedOrigins }
+            : {},
+        movedSecondary:
+          existing.movedSecondary && typeof existing.movedSecondary === "object"
+            ? { ...existing.movedSecondary }
+            : {},
         originalFrontmatters: existing.originalFrontmatters || {}
       };
     } catch {
@@ -360,6 +490,68 @@ export function optimizeVault({
     }
   }
 
+  // 1b. Move secondary standalone skills (e.g. ~/.agents/skills/*) out of the auto-loaded catalog!
+  const mergedRefSlugs = collectMergedReferenceSlugs([paths.activeSkillsDir, paths.vaultDir]);
+  // Also relocate any previously vaulted secondary skills that duplicate an existing *-suite/references/<slug>
+  if (!dryRun) {
+    for (const [slug, orig] of Object.entries(manifest.movedOrigins || {})) {
+      if (!mergedRefSlugs.has(slug)) continue;
+      const dupInVault = path.join(paths.vaultDir, slug);
+      if (!fs.existsSync(dupInVault)) continue;
+      fs.mkdirSync(paths.secondaryVaultDir, { recursive: true });
+      const dstSec = path.join(paths.secondaryVaultDir, slug);
+      if (fs.existsSync(dstSec)) fs.rmSync(dstSec, { recursive: true, force: true });
+      try {
+        fs.renameSync(dupInVault, dstSec);
+      } catch {
+        fs.cpSync(dupInVault, dstSec, { recursive: true, verbatimSymlinks: true });
+        fs.rmSync(dupInVault, { recursive: true, force: true });
+      }
+      manifest.movedSecondary[slug] = orig;
+      delete manifest.movedOrigins[slug];
+      movedSet.delete(slug);
+      movedCount++;
+    }
+  }
+  for (const sk of secondarySkills) {
+    try {
+      if (fs.lstatSync(sk.dir).isSymbolicLink()) continue;
+    } catch {
+      continue;
+    }
+    const activeCollision = fs.existsSync(path.join(paths.activeSkillsDir, sk.slug));
+    const vaultCollision = fs.existsSync(path.join(paths.vaultDir, sk.slug));
+    const suiteRefDuplicate = mergedRefSlugs.has(sk.slug);
+    movedCount++;
+    if (!dryRun) {
+      const encodedOrigin = encodeHomePath(sk.dir, homeDir);
+      if (!activeCollision && !vaultCollision && !suiteRefDuplicate) {
+        const dstDir = path.join(paths.vaultDir, sk.slug);
+        try {
+          fs.renameSync(sk.dir, dstDir);
+        } catch {
+          fs.cpSync(sk.dir, dstDir, { recursive: true, verbatimSymlinks: true });
+          fs.rmSync(sk.dir, { recursive: true, force: true });
+        }
+        movedSet.add(sk.slug);
+        manifest.movedOrigins[sk.slug] = encodedOrigin;
+      } else {
+        fs.mkdirSync(paths.secondaryVaultDir, { recursive: true });
+        const dstDir = path.join(paths.secondaryVaultDir, sk.slug);
+        if (fs.existsSync(dstDir)) {
+          fs.rmSync(dstDir, { recursive: true, force: true });
+        }
+        try {
+          fs.renameSync(sk.dir, dstDir);
+        } catch {
+          fs.cpSync(sk.dir, dstDir, { recursive: true, verbatimSymlinks: true });
+          fs.rmSync(sk.dir, { recursive: true, force: true });
+        }
+        manifest.movedSecondary[sk.slug] = encodedOrigin;
+      }
+    }
+  }
+
   // Write-ahead manifest checkpoint before mutating any frontmatter!
   if (!dryRun) {
     manifest.movedSlugs = [...movedSet];
@@ -371,9 +563,10 @@ export function optimizeVault({
   if (slimFrontmatter) {
     const l1Targets = [
       ...activeSkills.filter((s) => hotSet.has(s.slug)),
-      ...pluginSkills
+      ...allPluginSkills
     ];
     for (const item of l1Targets) {
+      if (item.slug === "search-first") continue;
       if (item.description.length <= 110) continue;
       const slimDesc = buildSlimTriggerDescription(item.description, 105);
       if (slimDesc.length >= item.description.length) continue;
@@ -385,11 +578,10 @@ export function optimizeVault({
       slimmedCount++;
       if (!dryRun) {
         const encodedKey = encodeHomePath(item.skillMd, homeDir);
-        if (!manifest.originalFrontmatters[encodedKey] && !manifest.originalFrontmatters[item.skillMd]) {
-          manifest.originalFrontmatters[encodedKey] = rep.originalFrontmatter;
-          // Persist original frontmatter BEFORE modifying the SKILL.md file (write-ahead crash safety!)
-          writeAtomicSecure(paths.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
-        }
+        // Always refresh backup when >110 chars is found on disk (covers upstream plugin updates!)
+        manifest.originalFrontmatters[encodedKey] = rep.originalFrontmatter;
+        // Persist original frontmatter BEFORE modifying the SKILL.md file (write-ahead crash safety!)
+        writeAtomicSecure(paths.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
         writeAtomicSecure(item.skillMd, rep.updatedContent);
       }
     }
@@ -411,6 +603,33 @@ export function optimizeVault({
     before,
     after
   };
+}
+
+/**
+ * Self-healing hook called by background sync_worker when an active vault manifest exists.
+ * Re-slims upstream plugin updates and vaults newly dropped ~/.agents/skills entries automatically.
+ * Never activates or mutates anything if the user has not opted into the vault (`vault optimize --yes`).
+ */
+export function autoHealActiveVault({ homeDir = os.homedir(), agent = "antigravity", keepHot = 15 } = {}) {
+  const paths = getVaultPaths(homeDir, agent);
+  if (!fs.existsSync(paths.manifestPath)) {
+    return { active: false, movedCount: 0, slimmedCount: 0 };
+  }
+  const budget = analyzeCustomizationBudget({ homeDir, agent, keepHot });
+  const activeSkills = listSkillDirs(paths.activeSkillsDir);
+  const allPluginSkills = listPluginSkillFiles(paths.pluginsDir, {
+    configJsonPath: paths.configJsonPath,
+    includeDisabled: true
+  });
+  const hasBloated = [...activeSkills, ...allPluginSkills].some((item) => {
+    if (item.description.length <= 110) return false;
+    return buildSlimTriggerDescription(item.description, 105).length < item.description.length;
+  });
+  if (!budget.overBudget && budget.secondaryStandaloneSkills === 0 && !hasBloated) {
+    return { active: true, movedCount: 0, slimmedCount: 0 };
+  }
+  const out = optimizeVault({ homeDir, agent, keepHot, slimFrontmatter: true, dryRun: false });
+  return { active: true, ...out };
 }
 
 /**
@@ -492,11 +711,15 @@ export function loadVaultManifest({ homeDir = os.homedir(), agent = "antigravity
 
 export function restoreVault({ homeDir = os.homedir(), agent = "antigravity", dryRun = false } = {}) {
   const paths = getVaultPaths(homeDir, agent);
-  if (!fs.existsSync(paths.vaultDir) && !fs.existsSync(paths.manifestPath)) {
+  if (
+    !fs.existsSync(paths.vaultDir) &&
+    !fs.existsSync(paths.secondaryVaultDir) &&
+    !fs.existsSync(paths.manifestPath)
+  ) {
     return { dryRun, restoredSkillsCount: 0, restoredFrontmattersCount: 0, skippedCollisions: 0 };
   }
 
-  let manifest = { movedSlugs: [], originalFrontmatters: {} };
+  let manifest = { movedSlugs: [], movedOrigins: {}, movedSecondary: {}, originalFrontmatters: {} };
   if (fs.existsSync(paths.manifestPath)) {
     try {
       manifest = JSON.parse(fs.readFileSync(paths.manifestPath, "utf8"));
@@ -515,19 +738,52 @@ export function restoreVault({ homeDir = os.homedir(), agent = "antigravity", dr
   }
 
   for (const sk of vaulted) {
-    const dstDir = path.join(paths.activeSkillsDir, sk.slug);
+    const customOrigin = manifest.movedOrigins?.[sk.slug];
+    const dstDir = customOrigin ? expandHomePath(customOrigin, homeDir) : path.join(paths.activeSkillsDir, sk.slug);
     if (fs.existsSync(dstDir)) {
       skippedCollisions++;
       continue;
     }
     restoredSkillsCount++;
     if (!dryRun) {
+      fs.mkdirSync(path.dirname(dstDir), { recursive: true });
       try {
         fs.renameSync(sk.dir, dstDir);
       } catch {
         fs.cpSync(sk.dir, dstDir, { recursive: true, verbatimSymlinks: true });
         fs.rmSync(sk.dir, { recursive: true, force: true });
       }
+    }
+  }
+
+  const secondaryVaulted = listSkillDirs(paths.secondaryVaultDir);
+  for (const sk of secondaryVaulted) {
+    const origDir = manifest.movedSecondary?.[sk.slug]
+      ? expandHomePath(manifest.movedSecondary[sk.slug], homeDir)
+      : path.join(homeDir, ".agents", "skills", sk.slug);
+    if (fs.existsSync(origDir)) {
+      skippedCollisions++;
+      continue;
+    }
+    restoredSkillsCount++;
+    if (!dryRun) {
+      fs.mkdirSync(path.dirname(origDir), { recursive: true });
+      try {
+        fs.renameSync(sk.dir, origDir);
+      } catch {
+        fs.cpSync(sk.dir, origDir, { recursive: true, verbatimSymlinks: true });
+        fs.rmSync(sk.dir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  if (!dryRun && skippedCollisions === 0 && fs.existsSync(paths.secondaryVaultDir)) {
+    try {
+      if (fs.readdirSync(paths.secondaryVaultDir).length === 0) {
+        fs.rmSync(paths.secondaryVaultDir, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore
     }
   }
 

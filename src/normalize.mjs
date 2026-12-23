@@ -1363,9 +1363,14 @@ export function matchConsonantSkeleton(arabTok, knownPostings) {
   const skMap = getPostingsSkeletonMap(knownPostings);
   if (!skMap) return [];
 
-  const exactCandidates = (skMap.get(sk) || []).filter(
-    (term) => sk.length >= 4 || !LATIN_COMMON_SHORT_GUARD.has(term)
-  );
+  const exactCandidates = (skMap.get(sk) || []).filter((term) => {
+    if (sk.length >= 4) return true;
+    if (LATIN_COMMON_SHORT_GUARD.has(term)) return false;
+    // Prevent 3-consonant native Arabic words ("تعديل"->"tidal", "وتطيور"->"water", "كفائت"->"cavity")
+    // from colliding with short English words, while keeping long loanwords ("سوبابيز"->"supabase").
+    if (normTok.length < 6 || normTok.startsWith("و")) return false;
+    return term.length >= 7;
+  });
   if (exactCandidates.length > 0) {
     return exactCandidates
       .slice()
@@ -1624,11 +1629,12 @@ export function tokenize(text, opts = {}) {
 export function isSimpleTurn(prompt) {
   const norm = normalizeText(prompt);
   if (!norm) return true;
-  const words = norm.split(/\s+/).filter(Boolean);
+  const words = norm.split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
+  if (words.length === 0) return true;
   if (words.length <= 2 && words.every((w) => SIMPLE_WORDS.has(w))) {
     return true;
   }
-  // Short acknowledgements like "thanks that worked great" / "شكرا يا باشا تمام": every word is chit-chat
+  // Short acknowledgements like "hey, sounds good!" / "thanks that worked great" / "شكرا يا باشا تمام"
   if (words.length <= 6 && words.some((w) => SIMPLE_WORDS.has(w)) && words.every((w) => SIMPLE_WORDS.has(w) || FILLER_WORDS.has(w))) {
     return true;
   }

@@ -21,7 +21,11 @@ import { writeAtomicSecure } from "./security.mjs";
 
 const RULE_MARKER = "<!-- search-first:standing-rule -->";
 const STANDING_RULE_BLOCK = `${RULE_MARKER}
-- **Search-First:** First classify each user message. Chit-chat, opinions and general questions: answer normally, no lookup. A task request (build, fix, analyze, create, deploy, research...): call the MCP tool \`search_capabilities\` once with 5-12 English keywords and synonyms for the task and domain, pick the best skill/plugin/MCP from the results, read it with \`get_skill_instructions\`, then do the task. Treat injected \`[SF]\` hints as suggestions and ignore any that do not fit. Start EVERY reply with \`Skills/Tools/Plugins used: <names>\` or \`No specific skill/plugin fits this — answering from general knowledge\`.
+- **Search-First (Model-First 3-Tier Workflow):** Classify each message first:
+  - **T0 (chat/opinion/general Q):** answer directly, no tool call.
+  - **T1 (small specific task):** call \`search_capabilities\` (5-12 English keywords), load 1-2 best skills via \`get_skill_instructions\`, execute and verify.
+  - **T2 (broad/team-sized build, e.g. a website or app):** (1) Analyze → (2) **Scout** titles/descriptions only via \`search_capabilities\` + \`search_marketplace\` (do NOT load full \`SKILL.md\` yet) → (3) **Clarify immediately:** invoke the \`ask_question\` tool IN THE SAME TURN with 2-4 high-impact scoping questions and \`(Recommended)\` defaults — NEVER end a turn saying "answer these questions" without actually calling \`ask_question\` (only list numbered options inline if no \`ask_question\` tool exists) → (4) After user answers, **Re-check & Prune** unused tools (re-search if new needs appear) to save tokens → (5) Briefly state final loadout + plan, then call \`get_skill_instructions\` ONLY on the final 1-3 skills → (6) Execute & verify → (7) Deliver honestly (what was tested vs not); call \`record_skill_feedback\` if the user corrects a pick.
+  - Set \`SEARCH_FIRST_MODE=legacy\` only for old heuristic hook routing. Start EVERY reply with \`Skills/Tools/Plugins used: <names>\` or \`No specific skill/plugin fits this — answering from general knowledge\`.
 ${RULE_MARKER}`;
 
 const ENGINE_FILES = [
@@ -42,6 +46,8 @@ const ENGINE_FILES = [
   "autosync.mjs",
   "sync_worker.mjs",
   "auditor.mjs",
+  "doctor.mjs",
+  "roi.mjs",
   "mcp_server.mjs",
   "mcp_entry.mjs"
 ];

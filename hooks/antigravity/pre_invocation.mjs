@@ -1,14 +1,16 @@
 /**
- * Standalone Antigravity PreInvocation Hook (v13.3.0 — Sub-10ms Two-Tier Fast Path & Zero-Trust Edition).
+ * Standalone Antigravity PreInvocation Hook (v14.0.0 — Model-First Default + Legacy Opt-In).
  *
- * Six-Layer Ultra-Fast & Token-Miser Architecture:
+ * Default (`SEARCH_FIRST_MODE=model-first`):
  *   1. <1ms Zero-Token Fast Gate on greetings & short confirmations (`{"injectSteps": []}`).
- *   2. <1.5ms Multi-Session 48-Slot Ring Turn Cache (`0 tokens` on Steps 2..N even across parallel tabs!).
- *   3. Two-Tier Fast Path (`skill-paths.json`, ~28 KB): dominant rule hits resolve in <10ms WITHOUT
- *      reading or `JSON.parse`-ing the full 619 KB `skill-index.json`!
- *   4. Session Working-Memory Dedup (`session-memory.json`, 25-min sliding TTL) -> ~14-token `active:` pointer.
- *   5. Zero-Trust Workspace Overlay & Secret-Redaction Firewall (never persists raw secrets or raw prompts).
- *   6. Zero-PII Aggregate Telemetry (`telemetry.json`) powering `search-first insights`.
+ *   2. <1.5ms Multi-Session 48-Slot Ring Turn Cache (`0 tokens` on Steps 2..N even across parallel tabs).
+ *   3. <1ms Deterministic Safety Guardrails (`BLOCK`/`WARN` on publish, delete, raw secrets, destructive git/db).
+ *   4. Zero `skill-index.json` parsing & zero bilingual dictionary/skeleton guessing -> emits a crisp ~28-token
+ *      nudge telling the model to analyze the prompt and call `search_capabilities` with English keywords.
+ *      (Optional literal installed-ID hint only when the prompt already contains an exact hyphenated ID.)
+ *
+ * Legacy opt-in (`SEARCH_FIRST_MODE=legacy`):
+ *   Preserves the full v13.3 two-tier BM25/rules/fuzzy hook injector unchanged.
  */
 import fs from "fs";
 import path from "path";
@@ -17,6 +19,7 @@ import { pathToFileURL } from "url";
 
 const HOME = process.env.SEARCH_FIRST_HOME || os.homedir();
 const STATELESS = process.env.SEARCH_FIRST_STATELESS === "1";
+const MODE = String(process.env.SEARCH_FIRST_MODE || "model-first").toLowerCase();
 const SKILL_DIR = path.join(HOME, ".gemini", "config", "skills", "search-first");
 const HOOK_DIR = path.join(SKILL_DIR, "hook");
 const ENGINE_DIR = path.join(SKILL_DIR, "engine");
@@ -36,24 +39,226 @@ const SYNC_CHECKED_PATH = path.join(HOOK_DIR, "sync.checked");
 
 const CACHE_TTL_MS = 3 * 60 * 1000;
 const SYNC_THROTTLE_MS = 60_000;
+const MAX_CACHE_ENTRIES = 48;
+const MODEL_FIRST_NUDGE =
+  "[SF] T0 chat: answer. T1 specific: search_capabilities->load 1-2. T2 broad: scout(+marketplace)->call ask_question->prune->load final.";
 
 const FAST_SIMPLE_SET = new Set([
   "hi", "hello", "hey", "thanks", "thank", "ok", "okay", "yes", "no", "cool", "great", "done", "continue",
   "اه", "ايوه", "نعم", "لا", "تمام", "ماشي", "شكرا", "تسلم", "ازيك", "اهلا", "سلام", "اكمل", "كمل", "نفذ", "ابدا", "طيب"
 ]);
 
-function fastIsSimple(prompt) {
-  if (!prompt) return true;
-  const clean = String(prompt)
+const FAST_FILLER_SET = new Set([
+  "that", "this", "it", "worked", "works", "work", "so", "much", "very", "really", "nice", "awesome", "perfect", "good",
+  "job", "you", "thx", "ty", "got", "is", "was", "all", "right", "fine", "sounds", "looks", "bye", "goodbye",
+  "يا", "باشا", "جدا", "كتير", "يسطا", "يعم", "يصديقي", "حبيبي", "ده", "دي", "كده", "حلو", "جميل", "ممتاز", "تسلم", "ايدك", "الله", "يخليك", "برافو", "عاش"
+]);
+
+function normalizeBasic(str) {
+  return String(str || "")
     .toLowerCase()
     .replace(/[\u064b-\u0652\u0670\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/ة/g, "ه")
     .replace(/ى/g, "ي")
     .trim();
+}
+
+function fastIsSimple(prompt) {
+  if (!prompt) return true;
+  const clean = normalizeBasic(prompt);
   if (!clean) return true;
-  const words = clean.split(/\s+/).filter(Boolean);
-  return words.length <= 2 && words.every((w) => FAST_SIMPLE_SET.has(w));
+  const words = clean.split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
+  if (words.length === 0) return true;
+  if (words.length <= 2 && words.every((w) => FAST_SIMPLE_SET.has(w))) return true;
+  return (
+    words.length <= 6 &&
+    words.some((w) => FAST_SIMPLE_SET.has(w)) &&
+    words.every((w) => FAST_SIMPLE_SET.has(w) || FAST_FILLER_SET.has(w))
+  );
+}
+
+function writeJsonAtomic(filePath, obj) {
+  const dir = path.dirname(filePath);
+  const tmp = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(obj), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, filePath);
+  } catch {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function saveRingCacheFast(cacheKey) {
+  const now = Date.now();
+  const prev = readJsonSafe(TURN_CACHE_PATH);
+  const entries = {};
+  if (prev?.entries && typeof prev.entries === "object") {
+    for (const [k, ts] of Object.entries(prev.entries)) {
+      if (typeof ts === "number" && now - ts < CACHE_TTL_MS) entries[k] = ts;
+    }
+  }
+  entries[cacheKey] = now;
+  const keys = Object.keys(entries).sort((a, b) => entries[b] - entries[a]);
+  const pruned = {};
+  for (const k of keys.slice(0, MAX_CACHE_ENTRIES)) pruned[k] = entries[k];
+  writeJsonAtomic(TURN_CACHE_PATH, { entries: pruned });
+}
+
+function recordModelFirstTelemetry({ blocked = false, injectedTokens = 0 } = {}) {
+  const prev = readJsonSafe(TELEMETRY_PATH) || {};
+  const data = {
+    version: "14.0.0",
+    totalTurns: (prev.totalTurns || 0) + 1,
+    fastPathRuleHits: prev.fastPathRuleHits || 0,
+    fullIndexHits: prev.fullIndexHits || 0,
+    modelFirstTurns: (prev.modelFirstTurns || 0) + 1,
+    sessionDedupHits: prev.sessionDedupHits || 0,
+    blockedGuardrails: (prev.blockedGuardrails || 0) + (blocked ? 1 : 0),
+    verifiedSkillReads: prev.verifiedSkillReads || 0,
+    modelSearches: prev.modelSearches || 0,
+    modelSearchesEmpty: prev.modelSearchesEmpty || 0,
+    estimatedTokensSaved: (prev.estimatedTokensSaved || 0) + Math.max(0, 520 - (Number(injectedTokens) || 0)),
+    skills: prev.skills || {},
+    updatedAt: new Date().toISOString()
+  };
+  writeJsonAtomic(TELEMETRY_PATH, data);
+}
+
+function escapeRe(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function keywordMatchesFast(kw, normPrompt) {
+  const nkw = normalizeBasic(kw);
+  if (!nkw) return false;
+  if (/^[a-z0-9_.\- ]+$/.test(nkw)) {
+    const re = new RegExp(`(^|[^a-z0-9_])${escapeRe(nkw)}(?=$|[^a-z0-9_])`, "i");
+    return re.test(normPrompt);
+  }
+  const re = new RegExp(`(^|[^\\p{L}\\p{N}_])${escapeRe(nkw)}(?=$|[^\\p{L}\\p{N}_])`, "iu");
+  return re.test(normPrompt);
+}
+
+function checkGuardrailsFast(prompt, rulesConfig, cwd) {
+  const norm = normalizeBasic(String(prompt || "").slice(0, 8192));
+  if (!norm) return [];
+  const allGuards = [...(rulesConfig?.guardrails || [])];
+  if (cwd) {
+    const teamPath = path.join(cwd, ".search-first.json");
+    if (fs.existsSync(teamPath)) {
+      const team = readJsonSafe(teamPath);
+      if (Array.isArray(team?.guardrails)) allGuards.push(...team.guardrails);
+    }
+  }
+  const hits = [];
+  for (const guard of allGuards) {
+    const trig = guard?.triggers;
+    if (!trig) continue;
+    let suppressed = false;
+    for (const ak of trig.anti_keywords || []) {
+      if (keywordMatchesFast(ak, norm)) {
+        suppressed = true;
+        break;
+      }
+    }
+    if (suppressed) continue;
+    for (const ap of trig.anti_patterns || []) {
+      try {
+        if (new RegExp(ap, "iu").test(norm)) {
+          suppressed = true;
+          break;
+        }
+      } catch {
+        // ignore invalid regex
+      }
+    }
+    if (suppressed) continue;
+    let matched = false;
+    for (const pat of trig.intent_patterns || []) {
+      try {
+        if (new RegExp(pat, "iu").test(norm)) {
+          matched = true;
+          break;
+        }
+      } catch {
+        // ignore invalid regex
+      }
+    }
+    if (!matched) {
+      for (const kw of trig.keywords || []) {
+        if (keywordMatchesFast(kw, norm)) {
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (matched) {
+      hits.push({
+        id: guard.id || "guardrail",
+        level: String(guard.level || "WARN").toUpperCase(),
+        message: guard.message || `Guardrail triggered: ${guard.id}`
+      });
+    }
+  }
+  return hits;
+}
+
+function findLiteralSkillIds(prompt) {
+  const raw = String(prompt || "");
+  if (!/[a-z][a-z0-9]*(?:-[a-z0-9]+)+/i.test(raw)) return [];
+  const fastMap = readJsonSafe(FAST_PATHS_PATH);
+  const paths = fastMap?.paths;
+  if (!paths || typeof paths !== "object") return [];
+  const tokens = raw.toLowerCase().match(/\b[a-z][a-z0-9]*(?:-[a-z0-9]+)+\b/g) || [];
+  const seen = [];
+  const dedup = new Set();
+  for (const t of tokens) {
+    if (t === "search-first" || dedup.has(t)) continue;
+    if (Object.prototype.hasOwnProperty.call(paths, t)) {
+      dedup.add(t);
+      seen.push(t);
+      if (seen.length >= 2) break;
+    }
+  }
+  return seen;
+}
+
+function runModelFirst(prompt, cwd, cacheKey) {
+  const rulesConfig = readJsonSafe(RULES_PATH);
+  const guardrails = checkGuardrailsFast(prompt, rulesConfig, cwd);
+  const literalIds = findLiteralSkillIds(prompt);
+
+  let maxLevel = "SUGGEST";
+  let rank = 0;
+  for (const g of guardrails) {
+    const r = g.level === "BLOCK" ? 3 : g.level === "WARN" ? 2 : 1;
+    if (r > rank) {
+      rank = r;
+      maxLevel = g.level;
+    }
+  }
+
+  let message = MODEL_FIRST_NUDGE;
+  if (literalIds.length > 0) message += ` (seen: ${literalIds.join(", ")})`;
+  if (guardrails.length > 0) {
+    const guardLine = `[SF | level ${maxLevel}] ${guardrails.map((g) => g.message).join(" | ")}`;
+    message = `${guardLine}\n${message}`;
+  }
+
+  if (!STATELESS) {
+    saveRingCacheFast(cacheKey);
+    recordModelFirstTelemetry({
+      blocked: maxLevel === "BLOCK",
+      injectedTokens: Math.ceil(message.length / 4)
+    });
+  }
+  emitMessage(message);
 }
 
 function fnv1a(str) {
@@ -175,6 +380,16 @@ async function run() {
   );
   if (!STATELESS && fastCheckRingCache(cacheKey)) {
     emitSilent();
+    return;
+  }
+
+  // Model-First default: deterministic guardrails + compact nudge, zero index parsing / dictionary guesses
+  if (MODE !== "legacy") {
+    try {
+      runModelFirst(prompt, cwd, cacheKey);
+    } catch {
+      emitSilent();
+    }
     return;
   }
 

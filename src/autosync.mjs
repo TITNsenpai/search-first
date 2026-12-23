@@ -88,6 +88,10 @@ export function isIndexStale(
           if (fs.existsSync(skillMd) && fs.statSync(skillMd).mtimeMs > indexMtime) return true;
           const pluginJson = path.join(target, e.name, "plugin.json");
           if (fs.existsSync(pluginJson) && fs.statSync(pluginJson).mtimeMs > indexMtime) return true;
+          if (path.basename(target) === "plugins") {
+            const pluginSkillsDir = path.join(target, e.name, "skills");
+            if (fs.existsSync(pluginSkillsDir) && fs.statSync(pluginSkillsDir).mtimeMs > indexMtime) return true;
+          }
           if (childBudget <= 0) break;
         }
       }

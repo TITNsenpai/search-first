@@ -71,19 +71,23 @@ export function redactSecretsAndPII(text) {
 
 export function sanitizeMcpConfigSummary(cfg) {
   if (!cfg || typeof cfg !== "object") return "MCP server (stdio)";
+  let baseSummary = "MCP server (stdio)";
   if (typeof cfg.url === "string" && cfg.url.trim()) {
     try {
       const u = new URL(cfg.url.trim());
-      return `MCP server (${u.protocol}//${u.hostname})`;
+      baseSummary = `MCP server (${u.protocol}//${u.hostname})`;
     } catch {
-      return "MCP server (remote)";
+      baseSummary = "MCP server (remote)";
     }
-  }
-  if (typeof cfg.command === "string" && cfg.command.trim()) {
+  } else if (typeof cfg.command === "string" && cfg.command.trim()) {
     const base = path.basename(cfg.command.trim().replace(/\\/g, "/"));
-    return `MCP server (${sanitizeUntrustedSkillText(base, { maxChars: 40 }) || "stdio"})`;
+    baseSummary = `MCP server (${sanitizeUntrustedSkillText(base, { maxChars: 40 }) || "stdio"})`;
   }
-  return "MCP server (stdio)";
+  if (typeof cfg.description === "string" && cfg.description.trim()) {
+    const safeDesc = sanitizeUntrustedSkillText(redactSecretsAndPII(cfg.description.trim()), { maxChars: 140 });
+    if (safeDesc) return `${baseSummary} — ${safeDesc}`;
+  }
+  return baseSummary;
 }
 
 export function isValidSkillSlug(slug) {
