@@ -13,6 +13,8 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { isValidSkillSlug, resolveSafeSkillPath, sanitizeUntrustedSkillText } from "./security.mjs";
+import { parseSkillContract } from "./contracts.mjs";
+import { estimateTokens } from "./capsule.mjs";
 
 const MACRO_DECODE = [
   ["~/$g/", "~/.gemini/config/skills/", true],
@@ -305,5 +307,216 @@ export function readSkillPage(skillFilePath, { offset = 0, maxChars = 6000 } = {
     offset: safeOffset,
     nextOffset,
     hasMore: nextOffset < raw.length
+  };
+}
+
+function splitMarkdownSections(body) {
+  const lines = String(body || "").split(/\r?\n/);
+  const sections = [];
+  let currentHeading = "intro";
+  let currentLines = [];
+  let inCode = false;
+
+  const flush = () => {
+    const content = currentLines.join("\n").trim();
+    if (content) sections.push({ heading: currentHeading, content });
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```")) inCode = !inCode;
+    if (!inCode) {
+      const h = trimmed.match(/^#{2,3}\s+(.+)/);
+      if (h) {
+        flush();
+        currentHeading = h[1].replace(/[*_`]/g, "").trim();
+        currentLines = [];
+        continue;
+      }
+    }
+    currentLines.push(line);
+  }
+  flush();
+  return sections;
+}
+
+/**
+ * Extracts only contract-relevant capsule sections (contract summary, core rules,
+ * best task-matched section, and verification checklist) with exact token-savings
+ * measurement vs loading the full SKILL.md.
+ */
+export function extractSkillCapsule(skillFilePath, { query = "", taskSignals = null, maxChars = 1400 } = {}) {
+  if (!skillFilePath || !fs.existsSync(skillFilePath)) {
+    return {
+      text: "",
+      fullChars: 0,
+      capsuleChars: 0,
+      fullTokens: 0,
+      capsuleTokens: 0,
+      tokensSaved: 0,
+      savedPct: 0,
+      sectionsIncluded: [],
+      nextOffset: 0
+    };
+  }
+  const raw = fs.readFileSync(skillFilePath, "utf8");
+  const fullChars = raw.length;
+  const fullTokens = estimateTokens(raw);
+  const body = raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const contractParsed = parseSkillContract(raw, {
+    skillId: path.basename(path.dirname(skillFilePath)),
+    filePath: skillFilePath
+  });
+
+  const parts = [];
+  const sectionsIncluded = [];
+  let budgetLeft = Math.max(300, Number(maxChars) || 1400);
+
+  // 1. Compact contract summary
+  if (contractParsed.hasContract && contractParsed.contract) {
+    const c = contractParsed.contract;
+    const reqList = [
+      ...(c.requires?.files || []),
+      ...(c.requires?.tools || []),
+      ...(c.requires?.skills || [])
+    ];
+    const prodList = [
+      ...(c.produces?.files || []),
+      ...(c.produces?.artifacts || [])
+    ];
+    const verIds = (c.verify || []).map((v) => `${v.id}(${v.kind})`);
+    const lines = ["[CONTRACT]"];
+    if (reqList.length) lines.push(`requires: ${reqList.join(", ")}`);
+    if (prodList.length) lines.push(`produces: ${prodList.join(", ")}`);
+    if (verIds.length) lines.push(`verify: ${verIds.join(", ")}`);
+    const block = lines.join("\n").slice(0, Math.min(280, budgetLeft));
+    if (lines.length > 1 && block) {
+      parts.push(block);
+      sectionsIncluded.push("contract");
+      budgetLeft -= block.length + 2;
+    }
+  }
+
+  // 2. Core execution rules
+  if (budgetLeft > 120) {
+    const coreBudget = Math.min(420, Math.floor(budgetLeft * 0.45));
+    const core = extractSkillCore(skillFilePath, { maxChars: coreBudget, compact: true });
+    if (core) {
+      const block = `[CORE]\n${core}`;
+      parts.push(block);
+      sectionsIncluded.push("core");
+      budgetLeft -= block.length + 2;
+    }
+  }
+
+  // 3. Best task-matched H2/H3 section
+  const signalText = [
+    query,
+    ...(Array.isArray(taskSignals?.files) ? taskSignals.files : []),
+    ...(Array.isArray(taskSignals?.recent_errors) ? taskSignals.recent_errors : []),
+    ...(Array.isArray(taskSignals?.signals) ? taskSignals.signals : [])
+  ]
+    .join(" ")
+    .toLowerCase();
+  const qTokens = new Set((signalText.match(/[a-z0-9\u0600-\u06ff_-]{3,}/g) || []).filter(Boolean));
+  if (qTokens.size > 0 && budgetLeft > 160) {
+    const sections = splitMarkdownSections(body).filter(
+      (s) =>
+        s.heading !== "intro" &&
+        !VERIFICATION_HEADING_RE.test(s.heading) &&
+        !/^(?:core(?:\s+execution)?\s+rules|overview|when to use)$/i.test(s.heading)
+    );
+    let best = null;
+    let bestHits = 0;
+    for (const s of sections) {
+      const hay = `${s.heading} ${s.content}`.toLowerCase();
+      let hits = 0;
+      for (const tok of qTokens) {
+        if (hay.includes(tok)) hits++;
+      }
+      if (hits > bestHits) {
+        bestHits = hits;
+        best = s;
+      }
+    }
+    if (best && bestHits > 0) {
+      const secBudget = Math.min(480, budgetLeft - 140);
+      if (secBudget >= 80) {
+        const clipped = best.content
+          .replace(/```[\s\S]*?contract[\s\S]*?```/gi, "")
+          .trim()
+          .slice(0, secBudget);
+        if (clipped) {
+          const block = `[MATCHED: ${best.heading}]\n${clipped}`;
+          parts.push(block);
+          sectionsIncluded.push(`matched:${best.heading}`);
+          budgetLeft -= block.length + 2;
+        }
+      }
+    }
+  }
+
+  // 4. Verification checklist
+  if (budgetLeft > 100) {
+    const ver = extractSkillVerification(skillFilePath, { maxChars: Math.min(450, budgetLeft) });
+    if (ver) {
+      parts.push(ver);
+      sectionsIncluded.push("verification");
+    }
+  }
+
+  let bodyText = parts.join("\n\n").trim();
+  if (!bodyText) {
+    bodyText = raw.slice(0, Math.min(fullChars, maxChars));
+    sectionsIncluded.push("head");
+  }
+  const preliminaryTokens = estimateTokens(bodyText);
+  const provisionalSavedPct =
+    fullTokens > 0 ? Math.max(0, Number((((fullTokens - preliminaryTokens) / fullTokens) * 100).toFixed(1))) : 0;
+  const footer = `\n\n[CAPSULE: ~${preliminaryTokens} tok vs ${fullTokens} tok full (${provisionalSavedPct}% saved) | pass section='full' offset=0 for full SKILL.md]`;
+  const text = bodyText.length < fullChars ? bodyText + footer : bodyText;
+  const capsuleChars = text.length;
+  const capsuleTokens = estimateTokens(text);
+  const tokensSaved = Math.max(0, fullTokens - capsuleTokens);
+  const savedPct = fullTokens > 0 ? Math.max(0, Number(((tokensSaved / fullTokens) * 100).toFixed(1))) : 0;
+
+  return {
+    text,
+    fullChars,
+    capsuleChars,
+    fullTokens,
+    capsuleTokens,
+    tokensSaved,
+    savedPct,
+    sectionsIncluded,
+    nextOffset: bodyText.length < fullChars ? 0 : fullChars
+  };
+}
+
+export function measureCapsuleSavings(skillFilePaths = [], opts = {}) {
+  const rows = [];
+  let totalFull = 0;
+  let totalCapsule = 0;
+  for (const fp of skillFilePaths) {
+    if (!fp || !fs.existsSync(fp)) continue;
+    const cap = extractSkillCapsule(fp, opts);
+    rows.push({
+      skill: path.basename(path.dirname(fp)),
+      fullTokens: cap.fullTokens,
+      capsuleTokens: cap.capsuleTokens,
+      tokensSaved: cap.tokensSaved,
+      savedPct: cap.savedPct
+    });
+    totalFull += cap.fullTokens;
+    totalCapsule += cap.capsuleTokens;
+  }
+  const totalSaved = Math.max(0, totalFull - totalCapsule);
+  return {
+    skillsMeasured: rows.length,
+    totalFullTokens: totalFull,
+    totalCapsuleTokens: totalCapsule,
+    totalTokensSaved: totalSaved,
+    overallSavedPct: totalFull > 0 ? Number(((totalSaved / totalFull) * 100).toFixed(1)) : 0,
+    rows
   };
 }

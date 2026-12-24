@@ -11,6 +11,7 @@ skills/search-first/hook/telemetry.json
 skills/search-first/hook/approvals.json
 skills/search-first/hook/audit-events.jsonl
 skills/search-first/hook/audit-events.jsonl.prev
+skills/search-first/hook/jit-state.json
 skills/search-first/hook/backups/
 skills/search-first/hook/sync.lock
 **/vault-manifest.json

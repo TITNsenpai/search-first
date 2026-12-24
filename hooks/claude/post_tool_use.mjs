@@ -21,6 +21,17 @@ const ENGINE_DIR = path.join(SKILL_DIR, "engine");
 const TELEMETRY_PATH = path.join(HOOK_DIR, "telemetry.json");
 const USAGE_PATH = path.join(HOOK_DIR, "usage-memory.json");
 const AUDIT_PATH = path.join(HOOK_DIR, "audit-events.jsonl");
+const JIT_STATE_PATH = path.join(HOOK_DIR, "jit-state.json");
+const INDEX_PATH = path.join(HOOK_DIR, "skill-index.json");
+const RULES_PATH = path.join(HOOK_DIR, "skill-rules.json");
+
+function readJsonSafe(p) {
+  try {
+    return JSON.parse(fs.readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
 
 function extractSkillSlugFromPath(filePath) {
   if (!filePath || typeof filePath !== "string") return null;
@@ -105,11 +116,66 @@ async function run() {
 
   try {
     const data = JSON.parse(raw);
+    const toolName = String(data.tool_name || data.toolName || "Read");
     const toolInput = data.tool_input || data.input || data.arguments || {};
+    const toolResponse = data.tool_response || data.toolResponse || data.output || {};
     const targetPath = toolInput.file_path || toolInput.path || toolInput.Path || "";
     const cwd = typeof data.cwd === "string" && data.cwd ? data.cwd : process.cwd();
+    const sessionId = data.session_id || data.sessionId || cwd || "default";
     const folderSlug = extractSkillSlugFromPath(targetPath);
-    if (!folderSlug || folderSlug === "search-first") return;
+
+    // 1. Non-SKILL.md tool events -> rate-limited JIT inflection detector (Phase 3)
+    if (!folderSlug) {
+      const jitMod = await importIfExists("jit.mjs");
+      if (!jitMod) return;
+      const command = String(toolInput.command || toolInput.cmd || "");
+      const outputStr =
+        typeof toolResponse === "string"
+          ? toolResponse
+          : String(toolResponse.stderr || toolResponse.stdout || toolResponse.output || toolResponse.error || data.error || "");
+      const exitCode =
+        typeof toolResponse?.exit_code === "number"
+          ? toolResponse.exit_code
+          : typeof toolResponse?.exitCode === "number"
+            ? toolResponse.exitCode
+            : typeof data.exit_code === "number"
+              ? data.exit_code
+              : undefined;
+      const isError = Boolean(toolResponse?.is_error || toolResponse?.isError || data.error);
+      const jitRes = jitMod.evaluateJitEvent(
+        {
+          toolName,
+          filePath: targetPath || null,
+          command,
+          output: outputStr,
+          exitCode,
+          isError,
+          error: data.error || null
+        },
+        {
+          jitStatePath: JIT_STATE_PATH,
+          auditPath: AUDIT_PATH,
+          rulesConfig: readJsonSafe(RULES_PATH),
+          index: readJsonSafe(INDEX_PATH),
+          cwd,
+          homeDir: HOME,
+          scopeKey: sessionId
+        }
+      );
+      if (jitRes.triggered && jitRes.message) {
+        process.stdout.write(
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "PostToolUse",
+              additionalContext: jitRes.message
+            }
+          })
+        );
+      }
+      return;
+    }
+
+    if (folderSlug === "search-first") return;
 
     const [recallMod, secMod] = await Promise.all([
       importIfExists("recall.mjs"),
@@ -161,6 +227,10 @@ async function run() {
         ok: true,
         summary: `Read SKILL.md for ${skillId}`
       });
+    }
+    const jitMod = await importIfExists("jit.mjs");
+    if (jitMod?.recordLoadedSkillForJit) {
+      jitMod.recordLoadedSkillForJit(JIT_STATE_PATH, sessionId, skillId);
     }
   } catch {
     // fail silent

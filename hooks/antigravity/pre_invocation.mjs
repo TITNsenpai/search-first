@@ -32,6 +32,7 @@ const TURN_CACHE_PATH = path.join(HOOK_DIR, "turn-cache.json");
 const SESSION_MEM_PATH = path.join(HOOK_DIR, "session-memory.json");
 const TRUST_PATH = path.join(HOOK_DIR, "trusted-workspaces.json");
 const TELEMETRY_PATH = path.join(HOOK_DIR, "telemetry.json");
+const JIT_STATE_PATH = path.join(HOOK_DIR, "jit-state.json");
 const INDEX_PATH = path.join(HOOK_DIR, "skill-index.json");
 const FAST_PATHS_PATH = path.join(HOOK_DIR, "skill-paths.json");
 const LOCK_PATH = path.join(HOOK_DIR, "sync.lock");
@@ -437,7 +438,21 @@ async function run() {
   const raw = readStdinSafe();
   const { prompt, cwd, scopeKey, invocationNum } = extractContext(raw);
 
-  // 0. Zero-I/O exit on follow-up tool-call invocations within the same turn
+  // 0. Deliver queued JIT inflection capsule (if any) before silent follow-up exit
+  if (!STATELESS && fs.existsSync(JIT_STATE_PATH)) {
+    try {
+      const jitMod = await importIfExists("jit.mjs");
+      const pendingJit = jitMod?.consumePendingJitCapsule?.(JIT_STATE_PATH, scopeKey);
+      if (pendingJit?.message) {
+        emitMessage(pendingJit.message);
+        return;
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // Zero-I/O exit on follow-up tool-call invocations within the same turn
   if (invocationNum !== null && invocationNum > 0) {
     emitSilent();
     return;

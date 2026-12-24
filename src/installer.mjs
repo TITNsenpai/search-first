@@ -31,6 +31,7 @@ ${RULE_MARKER}`;
 const ENGINE_FILES = [
   "security.mjs",
   "contracts.mjs",
+  "jit.mjs",
   "intent.mjs",
   "normalize.mjs",
   "semantic.mjs",
@@ -396,7 +397,7 @@ export function installAll({
           if (fs.existsSync(postDst)) {
             plannerEntry.PostToolUse = [
               {
-                matcher: "read_file",
+                matcher: "read_file|edit_file|write_file|run_command",
                 hooks: [
                   {
                     type: "command",
@@ -409,7 +410,7 @@ export function installAll({
           }
           hooksCfg["search-first-planner"] = plannerEntry;
           writeAtomicSecure(agent.hooksJson, JSON.stringify(hooksCfg, null, 2) + "\n");
-          actions.push(`[${agent.id}] hook  -> ${hookDst} (+ PostToolUse read_file verifier in hooks.json)`);
+          actions.push(`[${agent.id}] hook  -> ${hookDst} (+ PostToolUse JIT/read_file verifier in hooks.json)`);
         } else {
           actions.push(`[${agent.id}] WARN: skipped modifying malformed ${agent.hooksJson} (preserved untouched)`);
         }
@@ -473,7 +474,7 @@ export function installAll({
                 )
             );
             settingsCfg.hooks.PostToolUse.push({
-              matcher: "Read",
+              matcher: "Read|Bash|Edit|Write",
               hooks: [{ type: "command", command: postCmd }]
             });
           }

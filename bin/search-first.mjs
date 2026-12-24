@@ -16,6 +16,7 @@ import { detectAgents, installAll, uninstallAll, initProject } from "../src/inst
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
 import { lintSkillContracts, verifySkillContract, parseSkillContract, arbitrateConflicts } from "../src/contracts.mjs";
+import { evaluateJitEvent } from "../src/jit.mjs";
 import { startMcpStdioServer, resolveDataPaths, createMcpHandler } from "../src/mcp_server.mjs";
 import { resolveSkillFile, extractSkillCore } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, SEARCH_FIRST_VERSION, SEARCH_FIRST_SHORT_VERSION } from "../src/capsule.mjs";
@@ -200,6 +201,8 @@ Quickest Start (One Command):
                                          Validate skill contracts, verify items & anti-trigger coverage
   search-first verify-contract <skill> [--cwd <dir>] [--attest <id>=<evidence>] [--run-commands] [--json]
                                          Run engine checks & collect attested evidence (pass/fail/unverifiable)
+  search-first jit [--error "..."] [--file "..."] [--phase "..."] [--command "..."] [--cwd <dir>] [--scope <id>] [--json]
+                                         Evaluate rate-limited event-driven JIT capsule injection
   search-first approve --tool <name> --command "<exact cmd>" [--ttl N] | --list
                                          Single-use SHA-256 exact-call approval for PreToolUse gate
   search-first audit-log [--limit N] [--event <type>]
@@ -616,19 +619,21 @@ if (cmd === "up") {
   const maxIdx = args.indexOf("--max-chars");
   const secIdx = args.indexOf("--section");
   const offIdx = args.indexOf("--offset");
+  const qIdx = args.indexOf("--query");
   const maxChars = maxIdx >= 0 ? Number(args[maxIdx + 1]) : undefined;
   const section = secIdx >= 0 ? args[secIdx + 1] : "full";
   const offset = offIdx >= 0 ? Number(args[offIdx + 1]) || 0 : 0;
+  const queryOpt = qIdx >= 0 ? args[qIdx + 1] : "";
   const idParts = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--max-chars" || args[i] === "--section" || args[i] === "--offset") {
+    if (args[i] === "--max-chars" || args[i] === "--section" || args[i] === "--offset" || args[i] === "--query") {
       i++;
       continue;
     }
     idParts.push(args[i]);
   }
   if (idParts.length === 0) {
-    console.error("Usage: search-first read <skill_id|path>... [--section full|core|verification] [--offset N] [--max-chars N]");
+    console.error("Usage: search-first read <skill_id|path>... [--section full|core|verification|capsule] [--query \"...\"] [--offset N] [--max-chars N]");
     process.exit(1);
   }
   const handleRpc = createMcpHandler({ dataDir: HOOK_DIR });
@@ -636,6 +641,7 @@ if (cmd === "up") {
     idParts.length > 1
       ? { skill_ids: idParts, section, offset }
       : { skill_id: idParts[0], section, offset };
+  if (queryOpt) callArgs.query = queryOpt;
   if (maxChars && maxChars > 0) callArgs.max_chars = maxChars;
   const resp = handleRpc({
     jsonrpc: "2.0",
@@ -649,6 +655,43 @@ if (cmd === "up") {
     process.exit(1);
   }
   process.stdout.write(text);
+} else if (cmd === "jit") {
+  const getFlag = (flag) => {
+    const i = args.indexOf(flag);
+    return i >= 0 && args[i + 1] ? args[i + 1] : "";
+  };
+  const errText = getFlag("--error");
+  const filePath = getFlag("--file");
+  const phase = getFlag("--phase");
+  const command = getFlag("--command");
+  const targetCwd = getFlag("--cwd") ? path.resolve(getFlag("--cwd")) : process.cwd();
+  const scopeKey = getFlag("--scope") || targetCwd;
+  const jitStatePath = path.join(HOOK_DIR, "jit-state.json");
+  const res = evaluateJitEvent(
+    {
+      toolName: command ? "Bash" : filePath ? "Edit" : "CLI",
+      filePath: filePath || null,
+      command,
+      phase: phase || null,
+      output: errText,
+      isError: Boolean(errText)
+    },
+    {
+      jitStatePath,
+      auditPath: AUDIT_PATH,
+      rulesConfig: loadJsonSafe(RULES_PATH),
+      index: loadJsonSafe(INDEX_PATH),
+      cwd: targetCwd,
+      scopeKey
+    }
+  );
+  if (args.includes("--json")) {
+    console.log(JSON.stringify(res, null, 2));
+  } else if (res.triggered) {
+    console.log(res.message);
+  } else {
+    console.log(`JIT skipped (${res.reason})`);
+  }
 } else if (cmd === "contract") {
   const sub = args[0] || "lint";
   if (sub !== "lint") {

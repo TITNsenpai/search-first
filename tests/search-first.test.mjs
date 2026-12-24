@@ -41,7 +41,8 @@ import {
   getScopedLastTurn,
   processImplicitFeedback
 } from "../src/memory.mjs";
-import { extractSkillCore, decodeCompactPath, resolveSkillFile } from "../src/recall.mjs";
+import { extractSkillCore, extractSkillCapsule, measureCapsuleSavings, decodeCompactPath, resolveSkillFile } from "../src/recall.mjs";
+import { detectInflectionPoint, evaluateJitEvent, consumePendingJitCapsule, recordLoadedSkillForJit } from "../src/jit.mjs";
 import { formatRoutingCapsule, estimateTokens, clipWords } from "../src/capsule.mjs";
 import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault, buildSlimTriggerDescription, isMangledSlimDescription } from "../src/vault.mjs";
 import { computeRoi } from "../src/roi.mjs";
@@ -1623,7 +1624,7 @@ test("v13.0 Claude Code Installer registers & cleans PostToolUse hook cleanly", 
 
   const settingsAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
   assert.equal(settingsAfter.hooks.PostToolUse.length, 1);
-  assert.equal(settingsAfter.hooks.PostToolUse[0].matcher, "Read");
+  assert.equal(settingsAfter.hooks.PostToolUse[0].matcher, "Read|Bash|Edit|Write");
 
   uninstallAll({ homeDir: fakeHome });
   const settingsClean = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
@@ -4036,5 +4037,185 @@ test("v15.0 Phase 2: verifySkillContract (pass/fail/unverifiable), completion bl
     assert.equal(arbUserRule.resolved[0].winner, "user-rules");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("v15.0 Phase 3: JIT inflection triggers, rate-limiting on Claude + Antigravity hooks, and capsule token savings", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-p3-jit-"));
+  const ws = path.join(fakeHome, "ws");
+  const agCfg = path.join(fakeHome, ".gemini", "config");
+  const clDir = path.join(fakeHome, ".claude");
+  fs.mkdirSync(ws, { recursive: true });
+  fs.mkdirSync(agCfg, { recursive: true });
+  fs.mkdirSync(clDir, { recursive: true });
+
+  try {
+    // Install long fixture skill so capsule vs full savings are realistic and measurable
+    const fixDir = path.join(REPO_ROOT, "evals", "fixtures", "contracts");
+    const longDir = path.join(agCfg, "skills", "sql-migration-pro");
+    fs.mkdirSync(longDir, { recursive: true });
+    const baseSql = fs.readFileSync(path.join(fixDir, "sql-migration-pro", "SKILL.md"), "utf8");
+    const paddedSql =
+      baseSql +
+      "\n## Zero-Downtime Index Tuning\n" +
+      "Use `CREATE INDEX CONCURRENTLY` to avoid locking hot Postgres tables during production migrations. ".repeat(35) +
+      "\n## Backup & Restore Runbook\n" +
+      "Take logical pg_dump snapshots and verify checksum restoration in staging before destructive schema changes. ".repeat(35) +
+      "\n";
+    fs.writeFileSync(path.join(longDir, "SKILL.md"), paddedSql, "utf8");
+
+    // 1. Capsule loading saves significant tokens vs full SKILL.md and picks task-matched section
+    const cap = extractSkillCapsule(path.join(longDir, "SKILL.md"), {
+      query: "zero-downtime postgres index concurrently locking",
+      maxChars: 1300
+    });
+    assert.ok(cap.capsuleTokens < cap.fullTokens, `Expected capsuleTokens (${cap.capsuleTokens}) < fullTokens (${cap.fullTokens})`);
+    assert.ok(cap.savedPct >= 40, `Expected >= 40% saved on padded skill, got ${cap.savedPct}%`);
+    assert.ok(cap.text.includes("[CONTRACT]") && cap.text.includes("[CORE]") && cap.text.includes("Zero-Downtime Index Tuning"));
+    assert.ok(cap.text.includes("[CAPSULE:"));
+    const savingsSummary = measureCapsuleSavings([path.join(longDir, "SKILL.md")], { query: "index" });
+    assert.equal(savingsSummary.skillsMeasured, 1);
+    assert.ok(savingsSummary.totalTokensSaved > 0);
+
+    // 2. All 4 inflection triggers detected deterministically
+    installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["antigravity", "claude-code"] });
+    const idx = scanCapabilities({ homeDir: fakeHome, cwd: ws, extraDirs: [fixDir] });
+    const agHookDir = path.join(agCfg, "skills", "search-first", "hook");
+    const clHookDir = path.join(clDir, "skills", "search-first", "hook");
+    fs.writeFileSync(path.join(agHookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+    fs.writeFileSync(path.join(clHookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+
+    assert.equal(
+      detectInflectionPoint({ toolName: "Bash", exitCode: 1, output: "TypeError: x is undefined" }, {}).triggerType,
+      "tool_failure"
+    );
+    assert.equal(
+      detectInflectionPoint({ toolName: "Edit", filePath: path.join(ws, "schema.sql") }, { domainsSeen: [] }).triggerType,
+      "domain_shift"
+    );
+    assert.equal(
+      detectInflectionPoint({ toolName: "Bash", command: "npm test" }, { lastPhase: "edit" }).triggerType,
+      "phase_transition"
+    );
+    assert.equal(
+      detectInflectionPoint(
+        { toolName: "Read" },
+        { loadedSkills: ["firestore-rules-guard"] },
+        { index: idx, cwd: ws }
+      ).triggerType,
+      "precondition_failure"
+    );
+
+    // 3. Rate limiting: duplicate signature, cooldown, window limit
+    const jitPath = path.join(fakeHome, "jit-rate.json");
+    const jitAudit = path.join(fakeHome, "jit-audit.jsonl");
+    const t0 = 1_700_000_000_000;
+    const j1 = evaluateJitEvent(
+      { toolName: "Edit", filePath: path.join(ws, "migration.sql") },
+      { jitStatePath: jitPath, auditPath: jitAudit, rulesConfig: RULES, index: idx, cwd: ws, homeDir: fakeHome, scopeKey: "s1", nowMs: t0 }
+    );
+    assert.equal(j1.triggered, true);
+    assert.equal(j1.skillId, "sql-migration-pro");
+
+    // Duplicate domain signature suppressed
+    const jDup = evaluateJitEvent(
+      { toolName: "Edit", filePath: path.join(ws, "other.sql") },
+      { jitStatePath: jitPath, auditPath: jitAudit, rulesConfig: RULES, index: idx, cwd: ws, homeDir: fakeHome, scopeKey: "s1", nowMs: t0 + 60_000 }
+    );
+    assert.equal(jDup.triggered, false);
+
+    // Cooldown suppresses a different trigger inside 30s
+    const jCool = evaluateJitEvent(
+      { toolName: "Bash", exitCode: 1, output: "TypeError: boom" },
+      { jitStatePath: jitPath, auditPath: jitAudit, rulesConfig: RULES, index: idx, cwd: ws, homeDir: fakeHome, scopeKey: "s1", nowMs: t0 + 5_000 }
+    );
+    assert.equal(jCool.triggered, false);
+    assert.equal(jCool.reason, "cooldown-active");
+
+    // Already-loaded skill is never re-suggested
+    recordLoadedSkillForJit(jitPath, "s2", "sql-migration-pro", { nowMs: t0 });
+    const jLoaded = evaluateJitEvent(
+      { toolName: "Edit", filePath: path.join(ws, "migration.sql") },
+      { jitStatePath: jitPath, auditPath: jitAudit, rulesConfig: RULES, index: idx, cwd: ws, homeDir: fakeHome, scopeKey: "s2", nowMs: t0 }
+    );
+    assert.notEqual(jLoaded.skillId, "sql-migration-pro");
+
+    // 4. Claude Code PostToolUse hook emits JIT capsule on Bash failure, silent on immediate retry
+    const clPost = path.join(clDir, "hooks", "search_first_post_tool_use.mjs");
+    const env = { ...process.env, SEARCH_FIRST_HOME: fakeHome };
+    const clRes = JSON.parse(
+      execFileSync(process.execPath, [clPost], {
+        input: JSON.stringify({
+          session_id: "cl-jit-1",
+          cwd: ws,
+          tool_name: "Bash",
+          tool_input: { command: "node app.js" },
+          tool_response: { exit_code: 1, stderr: "TypeError: Cannot read properties of null" }
+        }),
+        encoding: "utf8",
+        env
+      })
+    );
+    assert.equal(clRes.hookSpecificOutput?.hookEventName, "PostToolUse");
+    assert.ok(clRes.hookSpecificOutput?.additionalContext.includes("[SF JIT | tool_failure]"));
+
+    const clSpam = execFileSync(process.execPath, [clPost], {
+      input: JSON.stringify({
+        session_id: "cl-jit-1",
+        cwd: ws,
+        tool_name: "Bash",
+        tool_input: { command: "node app.js" },
+        tool_response: { exit_code: 1, stderr: "TypeError: Cannot read properties of null" }
+      }),
+      encoding: "utf8",
+      env
+    });
+    assert.equal(clSpam, "", "Rate limiter must suppress duplicate mid-turn failure spam");
+
+    // 5. Antigravity PostToolUse ALWAYS emits `{}` while queueing pending capsule for PreInvocation (invocationNum > 0)
+    const agPost = path.join(agCfg, "hooks", "search_first_post_tool_use.mjs");
+    const agPre = path.join(agCfg, "hooks", "search_first_pre_invocation.mjs");
+    const agPostOut = execFileSync(process.execPath, [agPost], {
+      input: JSON.stringify({
+        conversationId: "ag-jit-1",
+        cwd: ws,
+        toolCall: { name: "edit_file", args: { Path: path.join(ws, "migration.sql") } }
+      }),
+      encoding: "utf8",
+      env
+    });
+    assert.equal(agPostOut, "{}");
+
+    const agPreDeliver = JSON.parse(
+      execFileSync(process.execPath, [agPre], {
+        input: JSON.stringify({ conversationId: "ag-jit-1", invocationNum: 2, cwd: ws, lastUserInput: "keep editing" }),
+        encoding: "utf8",
+        env
+      })
+    );
+    assert.ok(agPreDeliver.injectSteps?.[0]?.systemMessage?.systemMessage.includes("[SF JIT | domain_shift]"));
+    assert.ok(agPreDeliver.injectSteps[0].systemMessage.systemMessage.includes("sql-migration-pro"));
+
+    const agPreSilent = JSON.parse(
+      execFileSync(process.execPath, [agPre], {
+        input: JSON.stringify({ conversationId: "ag-jit-1", invocationNum: 3, cwd: ws, lastUserInput: "keep editing" }),
+        encoding: "utf8",
+        env
+      })
+    );
+    assert.deepEqual(agPreSilent.injectSteps, []);
+    assert.equal(consumePendingJitCapsule(path.join(agHookDir, "jit-state.json"), "ag-jit-1"), null);
+
+    // 6. MCP get_skill_instructions supports section: "capsule"
+    const rpc = createMcpHandler({ homeDir: fakeHome, dataDir: agHookDir, defaultCwd: ws });
+    const mcpCap = rpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "get_skill_instructions", arguments: { skill_id: "sql-migration-pro", section: "capsule", query: "index concurrently" } }
+    }).result.content[0].text;
+    assert.ok(mcpCap.includes("[CAPSULE:") && mcpCap.includes("Zero-Downtime Index Tuning"));
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
