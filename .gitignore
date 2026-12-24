@@ -15,6 +15,9 @@ skills/search-first/hook/jit-state.json
 skills/search-first/hook/outcomes.jsonl
 skills/search-first/hook/outcomes.jsonl.prev
 skills/search-first/hook/feedback-evals.json
+skills/search-first/hook/pins/
+skills/search-first/hook/pins-manifest.json
+skills/search-first/hook/handoff-packet.json
 skills/search-first/hook/backups/
 skills/search-first/hook/sync.lock
 **/vault-manifest.json

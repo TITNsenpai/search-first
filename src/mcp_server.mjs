@@ -45,6 +45,7 @@ import { recordModelSearch, recordVerifiedSkillOpen } from "./telemetry.mjs";
 import { analyzeCustomizationBudget } from "./vault.mjs";
 import { detectSimilarSkillClusters } from "./consolidator.mjs";
 import { SEARCH_FIRST_VERSION } from "./capsule.mjs";
+import { buildHandoffPacket, writeHandoffPacket } from "./handoff.mjs";
 import {
   MAX_MCP_MESSAGE_BYTES,
   writeAtomicSecure,
@@ -270,6 +271,10 @@ const TOOLS = [
           type: "boolean",
           description: "Set true when the human has already resolved surfaced skill conflicts"
         },
+        export_handoff_path: {
+          type: "string",
+          description: "Optional file path to export a structured JSON handoff packet for the next agent"
+        },
         session_id: { type: "string", description: "Optional session ID filter" },
         record_evidence: {
           type: "object",
@@ -487,9 +492,14 @@ export function rankCapabilities(
     }
   }
 
-  // Pure-English BM25 when the model sends English keywords; Arabic fallback only if 0 ASCII words exist.
+  // First-class Arabic & Franco-Arab expansion; pure-English queries stay fast & noise-free.
   const hasAsciiWords = /[a-zA-Z]{2,}/.test(q);
-  const structured = tokenizeStructured(q, { expandArabic: !hasAsciiWords, knownPostings: idx?.postings });
+  const hasArabicScript = /[\u0600-\u06FF]/.test(q);
+  const hasFrancoToken =
+    /\b(?=[a-z0-9]*[235789])[a-z0-9]{3,}\b/i.test(q) ||
+    /\b(?:3ayez|ayez|a3mel|e3mel|msh|mesh|lel|fel|3shan|ashan|sammem|ef7as|sala7|thabbet|mashroo3)\b/i.test(q);
+  const shouldExpandArabic = hasArabicScript || hasFrancoToken || !hasAsciiWords;
+  const structured = tokenizeStructured(q, { expandArabic: shouldExpandArabic, knownPostings: idx?.postings });
   if (structured.length === 0) return [];
 
   // Group structured tokens by srcIdx, then deduplicate into canonical query slots
@@ -1440,11 +1450,31 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         unresolvedConflicts,
         overrideReason: args.override_reason ? String(args.override_reason) : ""
       });
+      let exportedHandoff = null;
+      if (args.export_handoff_path) {
+        const pkt = buildHandoffPacket({
+          cwd: targetCwd,
+          homeDir,
+          dataDir: hookDir,
+          selectedSkillIds: [...loadedSkillIds],
+          attestations: args.attestations && typeof args.attestations === "object" ? args.attestations : {},
+          bm25Index: idx
+        });
+        exportedHandoff = writeHandoffPacket(String(args.export_handoff_path), pkt);
+      }
       return {
         content: [
           {
             type: "text",
-            text: JSON.stringify(recorded ? { recorded, ...verification } : verification, null, 2)
+            text: JSON.stringify(
+              {
+                ...(recorded ? { recorded } : {}),
+                ...verification,
+                ...(exportedHandoff ? { exportedHandoff } : {})
+              },
+              null,
+              2
+            )
           }
         ]
       };

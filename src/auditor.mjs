@@ -18,7 +18,7 @@ import path from "path";
 import os from "os";
 import { defaultScanRoots } from "./indexer.mjs";
 import { estimateTokens, SEARCH_FIRST_VERSION } from "./capsule.mjs";
-import { resolveSafeSkillPath, writeAtomicSecure } from "./security.mjs";
+import { resolveSafeSkillPath, writeAtomicSecure, scanSkillContentSecurity } from "./security.mjs";
 
 const RULE_MARKER = "<!-- search-first:standing-rule -->";
 
@@ -234,8 +234,9 @@ const STRICT_NOCA_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}) {
   const defects = [];
   const strictWarnings = [];
+  let securityFindings = [];
   if (!skillDir || !fs.existsSync(skillDir)) {
-    return { ok: false, defects: ["missing-skill-dir"], strictWarnings };
+    return { ok: false, defects: ["missing-skill-dir"], strictWarnings, securityFindings };
   }
 
   const walk = (dir, depth) => {
@@ -305,12 +306,16 @@ export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}
         if (strict) defects.push(...checks);
         else strictWarnings.push(...checks);
       }
+      securityFindings = scanSkillContentSecurity(raw, { filePath: skillMd });
+      const secTags = securityFindings.map((f) => `content-security:${f.category}:L${f.line}:${f.severity}`);
+      if (strict) defects.push(...secTags);
+      else strictWarnings.push(...secTags);
     } catch {
       // handled by auditSkillFile
     }
   }
 
-  return { ok: defects.length === 0, defects, strictWarnings };
+  return { ok: defects.length === 0, defects, strictWarnings, securityFindings };
 }
 
 /**
@@ -337,6 +342,7 @@ export function auditAllSkills({ homeDir = os.homedir(), cwd = process.cwd(), ex
 
   const visitedDirs = new Set();
   const results = [];
+  const securityFindings = [];
 
   for (const rootDir of roots) {
     if (!rootDir || !fs.existsSync(rootDir)) continue;
@@ -373,9 +379,12 @@ export function auditAllSkills({ homeDir = os.homedir(), cwd = process.cwd(), ex
 
       const fileRes = auditSkillFile(target, { slug: entry.name, fix });
       const bundleRes = auditSkillBundle(sDir, { strict });
+      if (Array.isArray(bundleRes.securityFindings) && bundleRes.securityFindings.length > 0) {
+        securityFindings.push(...bundleRes.securityFindings);
+      }
       if (!bundleRes.ok) {
         const mergedDefects = [...fileRes.defects, ...bundleRes.defects];
-        results.push({ ...fileRes, ok: false, defects: mergedDefects });
+        results.push({ ...fileRes, ok: false, defects: mergedDefects, securityFindings: bundleRes.securityFindings || [] });
       } else {
         results.push(fileRes);
       }
@@ -399,6 +408,8 @@ export function auditAllSkills({ homeDir = os.homedir(), cwd = process.cwd(), ex
     fixedCount: fixed.length,
     remainingBrokenCount: broken.length - fixed.length,
     summaryByDefect,
+    securityFindingCount: securityFindings.length,
+    securityFindings,
     issues: broken
   };
 }

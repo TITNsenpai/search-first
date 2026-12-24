@@ -69,6 +69,8 @@ const ENGINE_FILES = [
   "contracts.mjs",
   "jit.mjs",
   "outcomes.mjs",
+  "pinning.mjs",
+  "handoff.mjs",
   "intent.mjs",
   "normalize.mjs",
   "semantic.mjs",

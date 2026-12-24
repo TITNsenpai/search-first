@@ -31,6 +31,8 @@ import { computeRoi, formatRoiMarkdown } from "../src/roi.mjs";
 import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault } from "../src/vault.mjs";
 import { detectSimilarSkillClusters, mergeSimilarClusters, restoreMergedClusters } from "../src/consolidator.mjs";
 import { buildInsightsReport } from "../src/telemetry.mjs";
+import { pinSkillVersion, verifyPinnedSkills, rollbackPinnedSkill, listPinnedSkills, unpinSkill } from "../src/pinning.mjs";
+import { buildHandoffPacket, writeHandoffPacket } from "../src/handoff.mjs";
 import {
   redactSecretsAndPII,
   writeAtomicSecure,
@@ -216,6 +218,12 @@ Quickest Start (One Command):
                                          Evaluate rate-limited event-driven JIT capsule injection
   search-first outcomes [--skill <id>] [--json] | record --skill <id> --result success|failure|correction [--compliance pass|fail|unverifiable] [--correct-skill <id>] [--prompt "..."]
                                          Local outcome ledger statistics & correction-to-eval recording
+  search-first pin <skill|path> | --list | --verify | --unpin <skill> [--json]
+                                         SHA-256 pin skill files to detect silent mutation
+  search-first rollback <skill> [--yes|--dry-run] [--json]
+                                         Byte-for-byte rollback to pinned snapshot (preview unless --yes)
+  search-first handoff [--prompt "..."] [--skills id1,id2] [--pruned id:reason] [--out <file>] [--cwd <dir>] [--json]
+                                         Export cross-agent handoff packet (signals, picks, pruned, budget, pending verify)
   search-first approve --tool <name> --command "<exact cmd>" [--ttl N] | --list
                                          Single-use SHA-256 exact-call approval for PreToolUse gate
   search-first audit-log [--limit N] [--event <type>]
@@ -563,16 +571,19 @@ if (cmd === "up") {
 } else if (cmd === "audit") {
   const fix = args.includes("--fix");
   const strict = args.includes("--strict");
-  const report = auditAllSkills({ fix, strict });
-  const ruleAudit = auditGlobalRules({ fix });
+  const report = auditAllSkills({ homeDir: ACTIVE_HOME, fix, strict });
+  const ruleAudit = auditGlobalRules({ homeDir: ACTIVE_HOME, fix });
   console.log(
-    `Scanned ${report.totalScanned} SKILL.md files | broken=${report.brokenCount} | fixed=${report.fixedCount} | remaining=${report.remainingBrokenCount}`
+    `Scanned ${report.totalScanned} SKILL.md files | broken=${report.brokenCount} | fixed=${report.fixedCount} | remaining=${report.remainingBrokenCount} | securityFindings=${report.securityFindingCount || 0}`
   );
   console.log(
     `Global rules audit | leaks=${ruleAudit.issueCount} | fixed=${ruleAudit.fixedCount} | est. system-prompt tokens saved/turn=${ruleAudit.savedTokensPerTurn}`
   );
   if (Object.keys(report.summaryByDefect).length > 0) {
     console.log("Defects breakdown:", JSON.stringify(report.summaryByDefect));
+  }
+  for (const f of (report.securityFindings || []).slice(0, 20)) {
+    console.log(`  SEC  | ${f.severity.toUpperCase()} | ${f.category} | ${f.file}:${f.line} | ${f.snippet}`);
   }
   for (const item of report.issues.slice(0, 30)) {
     console.log(`  ${item.fixed ? "FIXED" : "WARN "} | [${item.defects.join(", ")}] ${item.file}`);
@@ -1057,6 +1068,106 @@ if (cmd === "up") {
     console.error(`Unknown vault subcommand: ${sub} (expected: status | optimize | rebalance | restore)`);
     process.exit(1);
   }
+} else if (cmd === "pin") {
+  const jsonFlag = args.includes("--json");
+  if (args.includes("--list")) {
+    const pins = listPinnedSkills(HOOK_DIR);
+    console.log(jsonFlag ? JSON.stringify(pins, null, 2) : pins.map((p) => `${p.skillId} | ${p.sha256.slice(0, 12)}… | ${p.filePath}`).join("\n") || "No pinned skills.");
+  } else if (args.includes("--verify")) {
+    const target = args.find((a) => !a.startsWith("--")) || null;
+    const res = verifyPinnedSkills(HOOK_DIR, { skillId: target });
+    if (jsonFlag) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(`Pinned skills check | checked=${res.checkedCount} | intact=${res.intactCount} | drifted=${res.driftedCount} | missing=${res.missingCount}`);
+      for (const p of res.pins) console.log(`  ${p.status.toUpperCase().padEnd(8)} | ${p.skillId} | ${p.filePath}`);
+    }
+    process.exit(res.ok ? 0 : 1);
+  } else if (args.includes("--unpin")) {
+    const uIdx = args.indexOf("--unpin");
+    const sid = args[uIdx + 1];
+    if (!sid) {
+      console.error("Usage: search-first pin --unpin <skill>");
+      process.exit(1);
+    }
+    const res = unpinSkill(HOOK_DIR, { skillId: sid });
+    console.log(JSON.stringify(res, null, 2));
+    process.exit(res.ok ? 0 : 1);
+  } else {
+    const ref = args.find((a) => !a.startsWith("--"));
+    if (!ref) {
+      console.error("Usage: search-first pin <skill|path> | --list | --verify | --unpin <skill>");
+      process.exit(1);
+    }
+    const bm25Index = loadJsonSafe(INDEX_PATH);
+    const doc = bm25Index?.docs?.find((d) => d.id === ref);
+    const filePath =
+      fs.existsSync(ref) && ref.toLowerCase().endsWith(".md")
+        ? path.resolve(ref)
+        : resolveSkillFile(ref, { docPath: doc?.path, homeDir: ACTIVE_HOME, cwd: process.cwd() });
+    if (!filePath) {
+      console.error(`Skill "${ref}" not found.`);
+      process.exit(1);
+    }
+    const skillId = doc?.id || path.basename(path.dirname(filePath));
+    const res = pinSkillVersion(HOOK_DIR, { skillId, filePath });
+    console.log(jsonFlag ? JSON.stringify(res, null, 2) : `Pinned "${res.pin.skillId}" (${res.pin.sha256.slice(0, 12)}…, ${res.pin.byteLength} bytes)`);
+    process.exit(res.ok ? 0 : 1);
+  }
+} else if (cmd === "rollback") {
+  const jsonFlag = args.includes("--json");
+  const yesFlag = args.includes("--yes") && !args.includes("--dry-run");
+  const sid = args.find((a) => !a.startsWith("--"));
+  if (!sid) {
+    console.error("Usage: search-first rollback <skill> [--yes|--dry-run] [--json]");
+    process.exit(1);
+  }
+  const res = rollbackPinnedSkill(HOOK_DIR, { skillId: sid, dryRun: !yesFlag });
+  if (jsonFlag) {
+    console.log(JSON.stringify(res, null, 2));
+  } else if (!res.ok) {
+    console.error(`Rollback failed: ${res.error}`);
+  } else if (res.dryRun) {
+    console.log(`[PREVIEW - add --yes to apply] rollback "${res.skillId}" | wouldChange=${res.wouldChange} | target=${res.filePath}`);
+  } else {
+    console.log(`Rolled back "${res.skillId}" byte-for-byte (${res.byteLength} bytes, sha256=${res.restoredSha256.slice(0, 12)}…).`);
+  }
+  process.exit(res.ok ? 0 : 1);
+} else if (cmd === "handoff") {
+  const getFlag = (flag) => {
+    const i = args.indexOf(flag);
+    return i >= 0 && args[i + 1] ? args[i + 1] : "";
+  };
+  const promptOpt = getFlag("--prompt");
+  const skillsOpt = getFlag("--skills");
+  const outOpt = getFlag("--out");
+  const targetCwd = getFlag("--cwd") ? path.resolve(getFlag("--cwd")) : process.cwd();
+  const extraPruned = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--pruned" && args[i + 1]) {
+      const col = args[i + 1].indexOf(":");
+      extraPruned.push(
+        col > 0
+          ? { skillId: args[i + 1].slice(0, col), reason: args[i + 1].slice(col + 1) }
+          : { skillId: args[i + 1], reason: "pruned by agent" }
+      );
+      i++;
+    }
+  }
+  const packet = buildHandoffPacket({
+    prompt: promptOpt,
+    cwd: targetCwd,
+    homeDir: ACTIVE_HOME,
+    dataDir: HOOK_DIR,
+    selectedSkillIds: skillsOpt ? skillsOpt.split(",").map((s) => s.trim()).filter(Boolean) : null,
+    extraPruned
+  });
+  if (outOpt) {
+    const written = writeHandoffPacket(outOpt, packet);
+    console.log(args.includes("--json") ? JSON.stringify({ outPath: written, packet }, null, 2) : `Handoff packet written to ${written}`);
+  } else {
+    console.log(JSON.stringify(packet, null, 2));
+  }
 } else if (cmd === "trust") {
   const revoke = args.includes("--revoke");
   const statusOnly = args.includes("--status");
@@ -1064,16 +1175,22 @@ if (cmd === "up") {
     console.log(JSON.stringify({ cwd: process.cwd(), trusted: isWorkspaceTrusted(TRUST_PATH, process.cwd()) }, null, 2));
   } else if (revoke) {
     const out = untrustWorkspace(TRUST_PATH, process.cwd());
-    for (const agent of detectAgents()) {
+    for (const agent of detectAgents(ACTIVE_HOME)) {
       const hDir = path.join(agent.skillsDir, "search-first", "hook");
       if (fs.existsSync(hDir)) untrustWorkspace(path.join(hDir, "trusted-workspaces.json"), process.cwd());
     }
     console.log(`Revoked workspace skill trust for ${process.cwd()} (removed=${out.removed})`);
   } else {
     const out = trustWorkspace(TRUST_PATH, process.cwd());
-    for (const agent of detectAgents()) {
+    for (const agent of detectAgents(ACTIVE_HOME)) {
       const hDir = path.join(agent.skillsDir, "search-first", "hook");
       if (fs.existsSync(hDir)) trustWorkspace(path.join(hDir, "trusted-workspaces.json"), process.cwd());
+    }
+    if (out.securityWarnings?.length > 0) {
+      console.log(`WARN: ${out.securityWarnings.length} content-security finding(s) detected in workspace skills (report only; human decides):`);
+      for (const f of out.securityWarnings) {
+        console.log(`  SEC | ${f.severity.toUpperCase()} | ${f.category} | ${f.file}:${f.line} | ${f.snippet}`);
+      }
     }
     console.log(
       out.trusted

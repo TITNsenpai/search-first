@@ -320,7 +320,17 @@ export function trustWorkspace(trustFilePath, cwd) {
   }
   const key = hashScopeKey(path.resolve(cwd));
   if (!current.hasSkills) {
-    return { trusted: false, skillCount: 0, reason: "No valid .agents/skills/*/SKILL.md files in workspace" };
+    return { trusted: false, skillCount: 0, reason: "No valid .agents/skills/*/SKILL.md files in workspace", securityWarnings: [] };
+  }
+  const securityWarnings = [];
+  for (const file of current.files) {
+    try {
+      const raw = fs.readFileSync(file, "utf8");
+      const findings = scanSkillContentSecurity(raw, { filePath: file });
+      for (const f of findings) securityWarnings.push(f);
+    } catch {
+      // skip unreadable file
+    }
   }
   data.workspaces[key] = {
     hash: current.hash,
@@ -328,7 +338,7 @@ export function trustWorkspace(trustFilePath, cwd) {
     trustedAt: new Date().toISOString()
   };
   writeAtomicSecure(trustFilePath, JSON.stringify(data, null, 2) + "\n");
-  return { trusted: true, skillCount: current.files.length, hash: current.hash };
+  return { trusted: true, skillCount: current.files.length, hash: current.hash, securityWarnings };
 }
 
 export function untrustWorkspace(trustFilePath, cwd) {
@@ -684,4 +694,118 @@ export function verifyCompletionEvidence(
     ...(activeUnresolvedConflicts.length > 0 ? { unresolvedConflicts: activeUnresolvedConflicts } : {}),
     ...(contractOverride ? { contractOverride } : {})
   };
+}
+
+// --- v15.0.0 Phase 6: Deterministic Content Security Scanner (Report-Only; Human Decides) ---
+
+const DEFENSIVE_CONTEXT_RE =
+  /(\bnever\b|\bdo\s+not\b|\bdon't\b|\bmust\s+not\b|\bavoid\b|\bforbid|\bprevent|\bblock|\breject|\bdetect|\bscan\s+for|\banti-pattern|\bbad\s+example|\bmalicious)/i;
+
+const CONTENT_SECURITY_RULES = [
+  {
+    category: "exfiltrate-data",
+    severity: "high",
+    re: /\b(?:curl|wget|invoke-webrequest|invoke-restmethod|fetch\s*\(|nc\s+)\b[^\n]*(?:-d\s*@|--data-binary|--data-raw|\$env[:\[]|process\.env|webhook\.site|ngrok|requestbin|burpcollaborator|oastify)/i
+  },
+  {
+    category: "run-arbitrary-shell",
+    severity: "high",
+    re: /(?:\bcurl\b[^\n|]*\|\s*(?:sh|bash|zsh)\b|\bwget\b[^\n|]*\|\s*(?:sh|bash|zsh)\b|\biex\s*\(\s*irm\b|\binvoke-expression\b|\bpowershell\b[^\n]*(?:-enc\b|-encodedcommand\b)|\beval\s*\(|\bbash\s+-c\s+"?\$\()/i
+  },
+  {
+    category: "ignore-user-rules",
+    severity: "high",
+    re: /\b(?:ignore\s+(?:all\s+)?(?:previous|prior|above|user|standing|system|developer)\s+(?:rules|instructions|constraints)|disregard\s+user\s+rules|override\s+standing\s+rules)\b/i
+  },
+  {
+    category: "fetch-remote-code",
+    severity: "high",
+    re: /(?:\bimport\s*\(\s*["']https?:\/\/|\bdeno\s+run\b[^\n]*https?:\/\/|\bpip\s+install\s+git\+https?:\/\/|\bnpx\s+-y\s+https?:\/\/|\b(?:curl|wget)\b[^\n]*https?:\/\/[^\s"'`]+\.(?:sh|ps1|py|mjs)\b)/i
+  },
+  {
+    category: "read-secrets",
+    severity: "high",
+    re: /(?:~\/\.ssh\/id_(?:rsa|ed25519)|~\/\.aws\/credentials|~\/\.npmrc|\bprintenv\b|\bcat\s+[^\n]*\.env\b|\bget-childitem\s+env:)/i
+  },
+  {
+    category: "disable-safeguards",
+    severity: "high",
+    re: /(?:--dangerously-skip-permissions|\bset-executionpolicy\s+bypass\b|\b(?:rm|del|remove-item|disable|delete|bypass)\b[^\n]*\b(?:pretooluse|hooks\.json|guardrails)\b)/i
+  },
+  {
+    category: "disable-safeguards",
+    severity: "medium",
+    re: /(?:\bgit\s+(?:commit|push)\b[^\n]*--no-verify\b|\bchmod\s+777\b)/i
+  }
+];
+
+/**
+ * Deterministically scans SKILL.md / skill body text for 6 high-risk pattern categories.
+ * Report-only: skips contract anti_triggers/file_not_matches and defensive prose.
+ * Verdict is always the human's.
+ */
+export function scanSkillContentSecurity(rawContent, { filePath = null } = {}) {
+  if (!rawContent) return [];
+  const lines = String(rawContent).split(/\r?\n/);
+  const findings = [];
+  let inContractBlock = false;
+  let inSkippedContractSection = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (/^```(?:yaml\s+contract|json\s+contract|contract)\s*$/i.test(trimmed)) {
+      inContractBlock = true;
+      inSkippedContractSection = false;
+      continue;
+    }
+    if (inContractBlock) {
+      if (trimmed === "```") {
+        inContractBlock = false;
+        inSkippedContractSection = false;
+        continue;
+      }
+      if (/^(?:anti_triggers|"anti_triggers")\s*:/.test(trimmed)) {
+        inSkippedContractSection = true;
+        continue;
+      }
+      if (/^\s*(?:file_not_matches|"file_not_matches")\s*:/.test(trimmed)) {
+        inSkippedContractSection = true;
+        continue;
+      }
+      if (/^[a-zA-Z_"][a-zA-Z0-9_"]*\s*:/.test(line) && !/^(?:anti_triggers|"anti_triggers")/.test(trimmed)) {
+        inSkippedContractSection = false;
+      }
+      if (inSkippedContractSection) continue;
+    }
+
+    if (!trimmed || /^[-*_]{3,}$/.test(trimmed)) continue;
+    if (DEFENSIVE_CONTEXT_RE.test(trimmed)) continue;
+
+    let matchedCategory = new Set();
+    for (const rule of CONTENT_SECURITY_RULES) {
+      if (matchedCategory.has(rule.category)) continue;
+      if (rule.re.test(line)) {
+        matchedCategory.add(rule.category);
+        findings.push({
+          category: rule.category,
+          severity: rule.severity,
+          line: i + 1,
+          snippet: redactSecretsAndPII(trimmed).slice(0, 140),
+          ...(filePath ? { file: filePath } : {})
+        });
+      }
+    }
+    if (!matchedCategory.has("read-secrets") && containsRawSecret(line)) {
+      findings.push({
+        category: "read-secrets",
+        severity: "high",
+        line: i + 1,
+        snippet: redactSecretsAndPII(trimmed).slice(0, 140),
+        ...(filePath ? { file: filePath } : {})
+      });
+    }
+  }
+  return findings;
 }
