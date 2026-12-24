@@ -1,5 +1,35 @@
 # Changelog
 
+## [15.0.0] - 2026-12-24 — Execution-Assurance Layer for Skills
+Reframes `search-first` from "skill search engine" to **"execution-assurance layer for skills"**: strictly a deterministic engine (indexing, ranking, contract checking, budget arithmetic, guardrails, audit logging, outcome statistics) plus an instruction protocol. The engine never thinks, reasons, or learns on its own; the agent classifies, chooses, executes, and verifies; the human approves anything destructive.
+
+- **Phase 1 — Machine-Checkable Skill Contracts (`75e51aa`, `src/contracts.mjs`, `evals/fixtures/contracts/`):**
+  - Added zero-dependency JSON and YAML-subset parser/validator for fenced contract blocks (```` ```yaml contract ```` / ```` ```json contract ```` / ```` ```contract ````) and frontmatter `contract:`, supporting `triggers`, `anti_triggers`, `requires`, `produces`, `verify` (`engine` vs. `attested`), and `conflicts`. Backward compatible with contract-less skills.
+  - Added `search-first contract lint [--dir <path>] [--strict] [--json]`.
+  - Upgraded routing in `matcher.mjs` and `mcp_server.mjs` so contract fit ranks above lexical description score, anti-trigger matches hard-exclude candidates, and each pick includes a one-line explanation naming matched clauses and pruned runner-ups.
+  - Shipped contracts for `skills/search-first/SKILL.md` and 4 fixtures (`firestore-rules-guard`, `sql-migration-pro`, `tdd-bugfix-contract`, `svg-brand-mark`).
+- **Phase 2 — Compliance Verification & Conflict Arbitration (`f4dc835`, `src/contracts.mjs`, `src/security.mjs`, `src/mcp_server.mjs`):**
+  - Added `verifySkillContract` / `search-first verify-contract <skill>` supporting `file_exists`, `file_matches`, `file_not_matches`, `json_valid`, gated `command_exit_0` / `command_output_matches` (`--run-commands` + workspace trust + destructive-call guard), and `attested` checks (returning `pass` / `fail` / `unverifiable`; never faking pass without evidence).
+  - Wired contract checks into `verify_completion` / `search-first verify-evidence`: failed contracts block completion unless `override_reason` (`>= 8` chars) is recorded to `audit-events.jsonl` as `contract_override`.
+  - Added `arbitrateConflicts` with precedence `user-rules (1000) > specific contract (default 50) > general skill (10)`; equal-precedence unresolved conflicts surface one `humanQuestion`.
+- **Phase 3 — Event-Driven JIT Injection & Capsule Loading (`97246fd`, `src/jit.mjs`, `src/recall.mjs`, `hooks/*`):**
+  - Added `detectInflectionPoint` and rate-limited `evaluateJitEvent` (`tool_failure`, `domain_shift`, `phase_transition`, `precondition_failure`; dedup `10 min`, cooldown `30s`, max `4 / 15 min`, loaded-skill exclusion).
+  - Wired Claude Code (`PostToolUse` `Read|Bash|Edit|Write`), Antigravity (`PostToolUse` `{}` queuing `pendingCapsule` delivered by `PreInvocation`), and CLI `search-first jit`.
+  - Added `extractSkillCapsule` (`section: "capsule"`) and `measureCapsuleSavings`. Measured across the 5 repo/fixture skills: `2,868 → 1,028` tokens (`1,840` saved, `64.2%`); across `913` deduplicated installed `SKILL.md` files on Windows 11: `1,939,451 → 192,106` tokens (**`1,747,345` saved, `90.1%`**).
+- **Phase 4 — Local Outcome Ledger & Cold-Start-Fair Decay Ranking (`b9ab38d`, `src/outcomes.mjs`):**
+  - Added local-only redacted `outcomes.jsonl` recording selections, contract/skill hashes, task signals, compliance status, agent/human outcomes, and corrections.
+  - Implemented configurable cold-start-fair, half-life decay blending (`DEFAULT_RANKING_WEIGHTS`), fading old failures and stale skill-hash outcomes.
+  - Added deduplicated correction-to-eval regression cases (`feedback-evals.json`, `forbidTop1` + `wrongPick`/`correctPick` ranking checks) reported separately in `search-first eval` ("Without feedback cases" vs. "With feedback cases"), plus `search-first outcomes`.
+- **Phase 5 — Universal Tier A–D Compatibility, Muse Adapter & Byte-for-Byte Undo (`59cf51f`, `src/installer.mjs`, `src/doctor.mjs`, `bin/search-first.mjs`):**
+  - Tagged all agents with `AGENT_CAPABILITY_TIERS` (**A**: Antigravity, Claude Code; **B**: Cursor, Windsurf, Gemini CLI; **C**: Muse at `~/.muse`, Codex, Cline, Roo Code, OpenCode, `generic-tier-c` fallback; **D**: CLI-only).
+  - Added host-agnostic **`TIER_C_STANDING_RULE_SNIPPET`** (`196` tokens with markers / `177` body-only, `742` chars — strictly `<= 200` tokens).
+  - Made `search-first up` preview-first and read-only on user skills (removed mutation/auto-heal from `up`), added pre-install byte-snapshot manifest (`.search-first-install.json`) for exact byte-for-byte `undo --yes`, and added `doctor` checks `tier-enforcement`, `contract-coverage`, and `outcome-ledger`.
+- **Phase 6 — Supporting Hardening (`9a61842`, `src/security.mjs`, `src/auditor.mjs`, `src/pinning.mjs`, `src/handoff.mjs`):**
+  - Added report-only 6-category `scanSkillContentSecurity` (`exfiltrate-data`, `run-arbitrary-shell`, `ignore-user-rules`, `fetch-remote-code`, `read-secrets`, `disable-safeguards`) with defensive-context suppression, surfaced in `audit --strict` (file/line/severity) and `trust`.
+  - Enabled first-class Arabic & Franco-Arab term expansion for mixed-script queries in MCP `search_capabilities`.
+  - Added SHA-256 raw-byte `pin` / `rollback --yes` (`src/pinning.mjs`) and cross-agent JSON handoff packet `handoff` (`src/handoff.mjs`, optional `export_handoff_path` on `verify_completion`).
+- **Verification:** `npm test` **`103/103` passing (`0` fail)**; `eval` **`32/32` (`0` FP)**, `eval --holdout` **`52/52` (`0` FP)**, `eval --file evals/holdout_v2.json` **`50/50` (`0` FP)**; `TOOLS.length === 8` preserved; zero runtime npm dependencies.
+
 ## v14.3.0 (2026-12-24) — NOCA-Inspired Deterministic Controls, Role-Aware Skills, Paged Recall & Strict Bundle Auditing
 - **Exact-Call Approvals & Claude Code `PreToolUse` Hard Gate (`src/security.mjs`, `hooks/claude/pre_tool_use.mjs`, `src/installer.mjs`):**
   - Added canonical SHA-256 `computeActionCallHash`, single-use expiring `issueExactCallApproval` / `consumeExactCallApproval` (`approvals.json`), and `evaluateDestructiveToolCall`.

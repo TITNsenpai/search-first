@@ -1,7 +1,7 @@
 {
   "name": "search-first-agent",
-  "version": "14.3.0",
-  "description": "Model-First 3-Tier Router (Scout -> Ask -> Prune -> Load), Balanced 3-Lane MCP, Zero-Trust L2 Skill Vault, Auto-Skill Merger & Deterministic Safety Guardrails",
+  "version": "15.0.0",
+  "description": "Execution-assurance layer for AI-agent skills: machine-checkable contracts, JIT capsule loading, compliance verification, outcome-weighted routing & universal Tier A-D compatibility (0 deps)",
   "type": "module",
   "license": "MIT",
   "author": "TITNsenpai",
@@ -23,11 +23,14 @@
     "skills/search-first/SKILL.md",
     "skills/search-first/hook/skill-rules.json",
     "evals/benchmark.json",
+    "evals/holdout.json",
+    "evals/holdout_v2.json",
+    "evals/fixtures/",
     "README.md",
+    "README.ar.md",
     "SECURITY.md",
     "CHANGELOG.md",
-    "LICENSE",
-    "evals/holdout.json"
+    "LICENSE"
   ],
   "scripts": {
     "up": "node ./bin/search-first.mjs up",
@@ -43,6 +46,7 @@
     "sync": "node ./bin/search-first.mjs sync",
     "eval": "node ./bin/search-first.mjs eval",
     "doctor": "node ./bin/search-first.mjs doctor",
+    "contract:lint": "node ./bin/search-first.mjs contract lint",
     "roi": "node ./bin/search-first.mjs roi",
     "eval:holdout": "node ./bin/search-first.mjs eval --file evals/holdout.json"
   },

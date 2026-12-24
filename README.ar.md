@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg"><img src="assets/readme/hero-dark.svg" alt="search-first — موجه مهارات وMCP بدون أي dependencies لتقليل استهلاك توكنز وكلاء الذكاء الاصطناعي" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg"><img src="assets/readme/hero-dark.svg" alt="search-first — طبقة ضمان تنفيذ المهارات لوكلاء الذكاء الاصطناعي" width="100%"></picture>
 </p>
 
 <p align="center">
@@ -15,100 +15,87 @@
 
 <div dir="rtl">
 
-# search-first (v14.3.0)
+# search-first (v15.0.0)
 
-أداة **بدون أي مكتبات خارجية (`0 dependencies`)** توجّه كل رسالة إلى المهارة أو الـ Plugin أو سيرفر الـ MCP المناسب، وتقلّل استهلاك التوكنز الناتج عن وجود مئات المهارات داخل وكلاء الذكاء الاصطناعي.
+**طبقة ضمان تنفيذ المهارات (`execution-assurance layer for skills`)**: مهارات بعقود قابلة للتحقق الآلي، تُحقن في لحظة الحاجة ككبسولات مضغوطة (`capsule`)، وتُفحص عند الإنهاء، وتُرتَّب حسب النتائج المسجّلة — **بدون أي مكتبات خارجية (`0 dependencies`)**.
+
+## مبدأ المعمارية
+
+`search-first` **لا يفكّر ولا يقرّر ولا يتعلّم من تلقاء نفسه**. هو بالضبط شيئان فقط:
+1. **محرّك حتمي (`deterministic engine`):** فهرسة، ترتيب، فحص عقود، حساب توكنز، حواجز أمان، سجل تدقيق، وإحصائيات نتائج.
+2. **طبقة تعليمات (`instruction protocol`):** بروتوكول مختصر يوضّح للوكيل كيف يتصرّف.
+
+الوكيل يصنّف ويسأل ويختار وينفّذ ويتحقّق. الإنسان يوافق على أي خطوة مدمّرة.
+
+## ما الذي أضافته v15.0.0 (6 مراحل)
+
+| المرحلة | الميزة |
+| :--- | :--- |
+| **1 — العقود** | صيغة `yaml contract` / `json contract` قابلة للتحقق الآلي (`triggers` شاملة العربي والفرانكو، `anti_triggers` استبعاد صارم، `requires`، `produces`، `verify` آلي ومُثبت، `conflicts`) + أمر `contract lint`. |
+| **2 — التحقق والأحكام** | `verify-contract` يفرّق بين الفحص الآلي وتأكيد الوكيل (`pass` / `fail` / `unverifiable`)؛ `verify_completion` يوقف الإغلاق لو فيه عقد فاشل بدون `override_reason` مسجّل؛ وتحكيم التعارض (`قواعد المستخدم > العقد المحدد > المهارة العامة`). |
+| **3 — الحقن اللحظي والكبسولات** | `jit` يعيد البحث عند فشل أداة أو تغيّر مجال/نوع ملف أو مرحلة (بحدود معدل تمنع الإزعاج)؛ وتحميل `section: "capsule"` وفّر **`90.1%`** عبر `913` ملف `SKILL.md` حقيقي. |
+| **4 — الترتيب حسب النتائج** | سجل محلي منقّح (`outcomes.jsonl`) بترتيب عادل للمهارات الجديدة (`cold-start fairness`) وتلاشي مع الوقت ومع تغيّر hash المهارة + تحويل التصحيحات لحالات `feedback-evals.json` تُقاس منفصلة في `eval`. |
+| **5 — التوافق الشامل (Tiers A–D)** | دعم رسمي لـ **Muse** (`~/.muse`) و`generic-tier-c` بقاعدة دائمة **`196` توكن** (`177` بدون علامات)؛ `up --dry-run` و`up` للقراءة فقط على مهارات المستخدم؛ و`undo --yes` يسترجع الملفات بالبايت عبر `.search-first-install.json`. |
+| **6 — التحصين** | فحص أمني لـ 6 فئات في `audit --strict` و`trust` (تقرير فقط بدون إيجابيات كاذبة على النصوص الدفاعية)، دعم عربي/فرانكو مباشر في `search_capabilities`، تثبيت واسترجاع بالبايت (`pin` / `rollback --yes`)، وحزمة تسليم بين الوكلاء (`handoff`). |
+
+[![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
 
 </div>
 
 <p align="center" id="architecture">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/pipeline-light.svg"><img src="assets/readme/pipeline-dark.svg" alt="معمارية التوجيه المزدوج MCP + Hook في search-first" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/pipeline-light.svg"><img src="assets/readme/pipeline-dark.svg" alt="معمارية search-first" width="100%"></picture>
 </p>
 
 <p align="center" id="measured-results">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 94 اختبار ناجح، 100.0% holdout v2، زمن توجيه 6-7ms" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 103 اختبار ناجح، 100.0% holdout v2، زمن توجيه 5-8ms" width="100%"></picture>
 </p>
 
 <div dir="rtl">
 
-## المشكلة
+## مصفوفة التوافق (المُلزَم مقابل المُرشَد)
 
-لما تثبّت مئات من ملفات `SKILL.md`، الوكيل بيدفع تمنهم في كل رسالة:
-
-- **حرق التوكنز:** وصف كل مهارة بيتحمّل في الـ system prompt كل دورة.
-- **قصّ صامت (Silent Truncation):** Antigravity بيحدّ الكتالوج بـ `20,000` توكن ويستبعد الباقي — مكتبة حقيقية وصلت `171,743` توكن ومع أكتر من `1,000` مهارة مستبعدة.
-- **تجاهل الطلبات غير الإنجليزية أو الغامضة:** رسائل زي `"الموقع تقيل"` أو `"mi app se cierra sola"` مبتوصلش للمهارة المناسبة.
-- **زحمة وتكرار:** عشرات المهارات المتشابهة بتتنافس على نفس الرسالة.
-
-## الحل
-
-| الميزة | اللي بتاخده |
-| :--- | :--- |
-| **توجيه Model-First (3 مستويات — شامل كل الإيجنتس)** | عبر MCP أو CLI: **T0** دردشة عادية تجاوب مباشرة؛ **T1** طلب صغير يعمل `search_capabilities ← get_skill_instructions (1–2)`؛ **T2** مشروع كبير يعمل **Team Scout** (`queries[]` و`mode: "scout"` + `recommendedInstalls`) ← يسأل 2–4 أسئلة في نفس الدور ← **Prune** (`[SF \| STEP 5 PRUNE]`) ← يحمّل آخر `1–3` مهارات دفعة واحدة. |
-| **MCP من 3 مسارات + تقسيم صفحات** | `search_capabilities` يوازن بين `skills`/`plugins`/`mcps` ويدعم `skill_kind` (`planning`/`execution`) و`profile` و`NOCA_SKILLS_DIR` ويمتنع بـ `noMatch: true`. `get_skill_instructions` يدعم `section: "full" \| "core" \| "verification"` و`offset` للصفحات الطويلة. |
-| **ضوابط حتمية مستوحاة من NOCA** | موافقات SHA-256 لمرة واحدة (`search-first approve`) مع بوابة `PreToolUse` (`Bash`) في Claude Code، سجل **`audit-events.jsonl`** منقّح من الأسرار (`audit-log`)، تحقق إغلاق بدليل **`verify_completion`** (`verify-evidence`)، وفحص حزم المهارات ضد الـ symlinks (`audit --strict`). |
-| **الخزنة (Vault)** | تقيس توكنز `skills` و`mcp` و`subagents` فعلياً من الهارد، تنقل المهارات قليلة الاستخدام لـ `skill-vault/`، وتقلّص الوصف بتكيّف (`105 → 76 → 62`) مع استرجاع حرفي byte-for-byte. |
-| **الدمج (Merge)** | بيدمج المهارات المتشابهة في مهارة واحدة `*-suite` مع الاحتفاظ بالأصول في `references/` وفهرسة جداول التوجيه. |
-| **حواجز أمان (Guardrails)** | بتنبّه أو توقف قبل النشر، المسح، `git reset --hard`، أو لصق أي أسرار (ومنْع حتمي على Claude Code `PreToolUse`). |
-| **تقرير العائد (ROI)** | أمر `search-first roi` بيقيس التوكنز قبل وبعد وتقدير التوفير الشهري. |
-
-[![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
+| المستوى | الوكلاء | ما هو مُلزَم برمجيًا (حتمي) | ما هو إرشادي (بروتوكول فقط) |
+| :--- | :--- | :--- | :--- |
+| **Tier A** | Antigravity، Claude Code | هوك بداية الدور و`PostToolUse` (+ بوابة `PreToolUse` بـ SHA-256 في Claude Code)، سيرفر MCP بـ 8 أدوات | تصنيف T0/T1/T2، الأسئلة، التأكيد، المراجعة الذاتية |
+| **Tier B** | Cursor، Windsurf، Gemini CLI | سيرفر MCP بـ 8 أدوات، احتواء المسارات، `audit --strict` | لا توجد هوكس للمضيف — إعادة البحث و`verify_completion` إرشادية |
+| **Tier C** | **Muse**، Codex، Cline، Roo Code، OpenCode، `generic-tier-c` | أوامر CLI الحتمية فقط عند استدعائها (`search`, `read`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | قاعدة دائمة مضغوطة (`196` توكن) + بحث أصلي + إعلان واضح. **لا توجد بوابة آلية من المضيف.** |
+| **Tier D** | CLI / CI فقط | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval` | لا يوجد |
 
 ## التثبيت السريع
 
 </div>
 
 ```bash
-# الأسرع عبر npx (بدون dependencies)
+# معاينة أولاً (لا ينقل ولا يعدّل مهارات المستخدم)
+npx search-first-agent up --dry-run
 npx search-first-agent up
 
-# أو من المصدر مباشرة
+# أو من المصدر
 git clone https://github.com/TITNsenpai/search-first.git
 cd search-first
-npm run up        # تثبيت الـ hooks وبناء الفهرس وتشغيل الفحص
+node ./bin/search-first.mjs up --dry-run
+npm run up
 ```
 
 <div dir="rtl">
 
-الأمر `up` مش بيحرّك ولا يعدّل أي مهارة عندك. خطوات `vault` و`merge` اختيارية وبالـ `--yes` فقط.
-
-## آمن افتراضيًا (معاينة قبل التطبيق)
-
-</div>
-
-```bash
-search-first vault optimize          # معاينة فقط
-search-first vault optimize --yes    # تطبيق
-search-first merge                   # معاينة المجموعات
-search-first merge --yes             # تطبيق
-search-first undo --yes              # استرجاع كامل بالبايت وإزالة الـ hooks
-```
-
-<div dir="rtl">
-
-## النتائج المقاسة (جهاز Windows 11 — لقطة مرجعية)
+## النتائج المقاسة (Windows 11 — لقطة مرجعية)
 
 | القياس | النتيجة | طريقة القياس |
 | :--- | :--- | :--- |
-| حجم الكتالوج | `~16,608 / 20,000` توكن (`83%`، `0` مستبعد \| `skills=12,605`، `mcp=3,848`، `subagents=155`، `vaulted=896`؛ `1,171` قدرة مفهرسة) | `npm run doctor` |
-| دقة التوجيه (tuned — `legacy`) | `32/32` (`100.0%`)، Top-1 `23/24` (`95.8%`)، `0` FP | `npm run eval` |
-| دقة التوجيه (holdout — `legacy`) | `52/52` (`100.0%`)، Top-1 `38/47` (`80.9%`)، `0` FP | `npm run eval:holdout` |
-| دقة التوجيه (holdout v2 — `legacy`) | `50/50` (`100.0%`)، Top-1 `31/36` (`86.1%`)، `0` FP | `eval --file evals/holdout_v2.json` |
-| زمن التوجيه الدافئ (Warm) | `5.81–7.26 ms` متوسط (`p95 23.35–35.38 ms`) | اختبارات `eval` |
-| حجم الفهرس | `711.0 KB` فهرس معكوس + `91.3 KB` fast-path | `npm run up` |
-| الاختبارات وCI | **`94/94` ناجح (`0` فشل)** · CI سابق على `v14.0.0`: `9/9` أخضر | `npm test` · run `#51270041619` |
+| الاختبارات الآلية | **`103/103` ناجح (`0` فشل)** (مقابل `94/94` في `v14.3.0`) | `npm test` |
+| دقة التوجيه (tuned — `legacy`) | `32/32` (`100.0%`)، Top-1 `23/24` (`95.8%`)، `0` FP، متوسط `7.65ms` | `eval` |
+| دقة التوجيه (holdout — `legacy`) | `52/52` (`100.0%`)، Top-1 `38/47` (`80.9%`)، `0` FP، متوسط `5.87ms` | `eval --holdout` |
+| دقة التوجيه (holdout v2 — `legacy`) | `50/50` (`100.0%`)، Top-1 `31/36` (`86.1%`)، `0` FP، متوسط `6.42ms` | `eval --file evals/holdout_v2.json` |
+| توفير الكبسولة (المستودع + 4 أمثلة عقود) | `2,868 → 1,028` توكن (**توفير `1,840` توكن — `64.2%`**) | `measureCapsuleSavings` |
+| توفير الكبسولة (`913` مهارة مثبّتة حقيقية) | `1,939,451 → 192,106` توكن (**توفير `1,747,345` توكن — `90.1%`**) | `measureCapsuleSavings` |
+| حجم قاعدة Tier C الدائمة | `196` توكن شاملة العلامات (`177` للنص فقط، `742` حرف) | `estimateTokens` |
 
-## الوكلاء المدعومون والحدود المعروفة
+## الحدود الصريحة
 
-- **Antigravity:** `PreInvocation` و`PostToolUse` (`read_file`) وسيرفر MCP (8 أدوات، `eager` للبحث والتحميل) مُعدّة ومختبرة محلياً. اعمل **Reload Window** بعد التحديث.
-- **Claude Code:** `UserPromptSubmit` و`PostToolUse` (`Read`) وبوابة **`PreToolUse` (`Bash`)** الحتمية بـ SHA-256 وسيرفر MCP (8 أدوات) مختبرة عبر اختبارات الهوك المعزولة.
-- **NOCA (`NOCA_SKILLS_DIR`), Cursor, Windsurf, Gemini CLI, Codex, Cline, Roo Code, OpenCode:** مدعومة عبر MCP وCLI (`search`/`read`/`approve`/`audit-log`/`verify-evidence`) وملفات القواعد؛ راجع جدول **"Where the Boundary Ends"** في [SECURITY.md](./SECURITY.md).
-- منشورة على `npm` باسم [`search-first-agent`](https://www.npmjs.com/package/search-first-agent) (**`14.3.0`**).
-
-## المساهمة والأمان والترخيص
-
-راجع [CONTRIBUTING.md](./CONTRIBUTING.md) و[SECURITY.md](./SECURITY.md) و[LICENSE](./LICENSE) (رخصة MIT).
+- في وكلاء التعليمات فقط (**Tier C** ومن ضمنهم **Muse**)، لا توجد بوابة آلية تمنع الوكيل من تجاوز القواعد؛ أقوى ضمان هو البروتوكول المختصر + إعلان المهارات المحمّلة + فحص العقود + المراجعة الذاتية حتى يصبح التخطي مرئيًا وليس صامتًا.
+- `search-first` لا يرفع ولا ينشر ولا يطبّق `up` عالميًا تلقائيًا في هذه الجلسة؛ راجع [SECURITY.md](./SECURITY.md) و[LICENSE](./LICENSE) (رخصة MIT).
 
 </div>
 

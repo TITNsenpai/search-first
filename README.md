@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg"><img src="assets/readme/hero-dark.svg" alt="search-first — zero-dependency MCP and hook router, L2 skill vault, and auto-skill merger for AI agents" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.svg"><img src="assets/readme/hero-dark.svg" alt="search-first — execution-assurance layer for AI-agent skills" width="100%"></picture>
 </p>
 
 <p align="center">
@@ -13,143 +13,187 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v14.3.0)
+# search-first (v15.0.0)
 
-Routes each prompt to the right AI-agent skill, plugin or MCP server, and cuts the token cost of carrying hundreds of skills.
+**Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
 
 <p align="center" id="architecture">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/pipeline-light.svg"><img src="assets/readme/pipeline-dark.svg" alt="search-first dual MCP and hook routing architecture" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/pipeline-light.svg"><img src="assets/readme/pipeline-dark.svg" alt="search-first execution-assurance pipeline" width="100%"></picture>
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 94/94 tests passing, 100.0% holdout v2, 6-7ms warm router avg" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 103/103 tests passing, 100.0% holdout v2, 5-8ms warm router avg" width="100%"></picture>
 </p>
 
-## The problem
+## Architecture Principle
 
-Install a few hundred `SKILL.md` files and your agent pays for them on every turn:
+`search-first` does **not** think, reason, or learn by itself. It is strictly two things:
 
-- **Token burn.** Every skill description is loaded into the system prompt each turn.
-- **Silent truncation.** Antigravity caps the skill catalog at 20,000 tokens and excludes the rest. One real library measured 171,743 tokens with over 1,000 skills excluded.
-- **Wrong or missing skill.** Vague or non-English prompts ("الموقع تقيل", "mi app se cierra sola") never reach the skill that could help.
-- **Clutter.** Dozens of near-duplicate skills compete for the same prompt.
+1. **A deterministic engine:** indexing, ranking, contract checking, budget arithmetic, guardrails, audit logging, and outcome statistics. No reasoning.
+2. **An instruction layer:** a compact protocol telling the agent how to behave.
 
-## What it does
+The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-| Feature | What you get |
-|---|---|
-| **Model-First 3-Tier Router** | Universal across MCP and CLI agents: **T0** chat answers directly; **T1** specific tasks run `search_capabilities → get_skill_instructions (1–2)`; **T2** broad builds run multi-role **Team Scout** (`queries[]`, `mode: "scout"`, offline `recommendedInstalls` + host marketplace), ask 2–4 scoping Qs in the same turn, **Re-check & Prune** (stateful `[SF \| STEP 5 PRUNE]` handoff), then batch-load only the final 1–3 skills. Set `SEARCH_FIRST_MODE=legacy` for v13.3 heuristic BM25 hook injection. |
-| **Role-Aware 3-Lane MCP & Paging** | `search_capabilities` balances `skills`, `plugins`, and `mcps` lanes, filters by `skill_kind` (`planning`/`execution`) and `profile`, abstains cleanly with `noMatch: true` on unrelated queries, and indexes `NOCA_SKILLS_DIR`. `get_skill_instructions` supports batch `skill_ids`, `section: "full" \| "core" \| "verification"`, and `offset` pagination. |
-| **NOCA-Inspired Deterministic Controls** | Single-use SHA-256 **exact-call approvals** (`approvals.json`, `search-first approve`) with deterministic `PreToolUse` (`Bash`) gating on Claude Code, recursive secret-redacted **`audit-events.jsonl`** (`search-first audit-log`), **`verify_completion`** evidence-gated checks (`search-first verify-evidence`), and strict symlink/special-file bundle auditing (`audit --strict`). |
-| **Vault** | Measures real `skills`, `mcp`, and `subagents` token overhead on disk, moves rarely used skills to `skill-vault/`, and adaptively slims frontmatters (`105 → 76 → 62` chars) while keeping untouched originals byte-for-byte in `vault-manifest.json`. |
-| **Merge** | Combines overlapping skills into one `*-suite` skill; originals are kept under `references/` and routing tables stay indexed. |
-| **Guardrails** | Warns or blocks before publishing, deleting, force-resetting git, or pasting secrets (hard-denied on Claude Code `PreToolUse`). |
-| **ROI report** | `search-first roi` shows measured tokens per turn before and after, and an estimated monthly dollar saving. |
+## The Four Flaws v15.0.0 Targets
+
+1. **Early guessing** → replaced by **event-driven JIT injection** (`src/jit.mjs`): re-routes on tool failure, domain/file-type shift, phase transition, or precondition failure (rate-limited: 10 min dedup, 30s cooldown, max 4 / 15 min).
+2. **Lexical-only ranking** → replaced by **Skill Contracts + Outcome-Weighted Routing** (`src/contracts.mjs`, `src/outcomes.mjs`): contract fit beats description score, anti-triggers hard-exclude candidates, and cold-start-fair decay statistics sink skills that repeatedly fail in similar contexts.
+3. **Whole-skill loading** → replaced by **Capsule Loading** (`section: "capsule"`): loads `[CONTRACT]` + `[CORE]` + best task-matched section + `## Verification`, cutting `90.1%` of tokens across 913 real installed `SKILL.md` files.
+4. **Zero follow-through** → replaced by **Compliance Verification & Conflict Arbitration**: `verify-contract` / `verify_completion` distinguish engine-checkable checks from agent-attested checks (returning `pass` / `fail` / `unverifiable`), block completion on failed contracts without a recorded `override_reason`, and surface equal-precedence conflicts to the human.
+
+## Skill Contract Format
+
+Skills stay 100% backward compatible — contract-less skills keep working as before. Add a fenced ```` ```yaml contract ```` (or ```` ```json contract ```` / frontmatter `contract:`) block to opt in:
+
+````markdown
+```yaml contract
+version: "1.0"
+precedence: 75
+triggers:
+  keywords: ["sql migration", "postgres", "ترحيل sql", "migration db"]
+  file_types: [".sql"]
+  error_patterns: ["relation \".+\" does not exist"]
+  signals: ["sql", "postgres", "database"]
+anti_triggers:
+  keywords: ["firestore", "فايرستور", "nosql"]
+  file_types: [".rules", "firestore.rules"]
+  patterns: ["\\bservice\\s+cloud\\.firestore\\b"]
+requires:
+  files: []
+  tools: []
+  permissions: []
+  skills: []
+produces:
+  files: []
+  artifacts: ["migration-sql", "rollback-plan"]
+verify:
+  - id: migration-sql-present
+    kind: engine
+    type: file_exists
+    path: "migration.sql"
+  - id: migration-has-transaction
+    kind: engine
+    type: file_matches
+    path: "migration.sql"
+    pattern: "BEGIN;"
+  - id: rollback-attested
+    kind: attested
+    type: checklist
+    prompt: "Confirm down-migration / rollback SQL was reviewed before deployment."
+conflicts:
+  - with: "firestore-rules-guard"
+    reason: "Relational SQL migrations and Firestore rules should not apply to the same store."
+    precedence: "unresolved"
+```
+````
+
+Validate a skill library with `search-first contract lint [--dir <path>] [--strict] [--json]`.
+
+## Outcome-Weighted Routing Formula
+
+Configurable via `.search-first.json` (`rankingWeights`) — zero hidden reasoning, pure arithmetic over recorded events in local `outcomes.jsonl`:
+
+```text
+d_i          = 2^(-ageDays_i / halfLifeDays)            [default halfLifeDays = 30]
+c_i          = contextMatchBoost (1.5) if signals/files/projectType overlap, else 1.0
+h_i          = staleHashFactor (0.25) if currentSkillHash !== event.skillHash, else 1.0
+w_i          = d_i * c_i * h_i
+mu0          = priorAlpha / (priorAlpha + priorBeta)    [default 2 / 3 = 0.6667]
+pSuccess     = (priorAlpha + sum(w_i * I(success))) / (priorAlpha + priorBeta + sum(w_i))
+pCompliance  = (priorAlpha + sum_c(w_i * I(pass)))  / (priorAlpha + priorBeta + sum_c(w_i))
+confidence   = min(1, (sum(w_i) + sum_c(w_i)) / 4.0)
+outcomeDelta = outcomeWeight * (0.65*(pSuccess - mu0) + 0.35*(pCompliance - mu0)) * confidence
+```
+
+Brand-new skills have `totalWeight = 0` → `outcomeDelta = 0` (cold-start fairness). Every recorded correction becomes a deduplicated regression eval case in `feedback-evals.json` (`forbidTop1` + `wrongPick`/`correctPick`), and `search-first eval` reports scores both **without** and **with** feedback cases.
+
+## Universal Compatibility Matrix (Tiers A–D)
+
+| Tier | Agents | Enforced (Deterministic Code) | Instructed (Protocol Only) |
+| --- | --- | --- | --- |
+| **Tier A** | Antigravity, Claude Code | Turn-start hook, `PostToolUse` JIT/containment (+ Claude `PreToolUse` `Bash` SHA-256 gate), 8-tool MCP server, `realpathSync` containment | T0/T1/T2, scoping Qs, attestation, self-audit |
+| **Tier B** | Cursor, Windsurf, Gemini CLI | 8-tool MCP server, `realpathSync` containment, `audit --strict`, `pin`/`rollback` | No host turn/tool hooks; JIT re-search & `verify_completion` are instructed |
+| **Tier C** | **Muse** (`~/.muse`), Codex, Cline, Roo Code, OpenCode, `generic-tier-c` | CLI commands **only when invoked** (`search`, `read --section capsule`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | Compact `<= 200`-token standing rule (`196` tok w/ markers), native search, visible loadout, self-audit. **No automatic host gate.** |
+| **Tier D** | CLI-only / CI | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `pin --verify` | None |
+
+### Tier C Standing-Rule Snippet (`196` tokens with markers / `177` body-only)
+
+```markdown
+<!-- search-first:standing-rule -->
+- **Search-First:** **T0** chat: reply directly. **T1** task: search first, load 1-2. **T2** broad build: scout, ask 2-4 Qs, prune, load 1-3.
+- **Search & JIT:** Search via `search_capabilities`, native skill search, or `search-first search` (obey anti-triggers); load via `get_skill_instructions` or `search-first read <id> --section capsule`. On failure or domain shift, search before continuing; announce any new skill in one line.
+- **Verify & Audit:** User rules > contract > skill. Run `verify_completion` or `search-first verify-contract` and self-audit before done. Open replies with `Skills/Tools/Plugins used: <names|none>` or `Skill lookup skipped: <reason>`.
+<!-- search-first:standing-rule -->
+```
+
+See [SECURITY.md](./SECURITY.md) for the full enforced vs. instructed breakdown, 6-category content security scanner, and honest runtime limits.
 
 ## Install
 
 ```bash
-# Quickest (npm / npx, zero dependencies)
+# Preview first — never moves or edits your skills
+npx search-first-agent up --dry-run
 npx search-first-agent up
 
 # Or from source
 git clone https://github.com/TITNsenpai/search-first.git
 cd search-first
-npm run up        # install hooks for detected agents, build the index, run diagnostics
+node ./bin/search-first.mjs up --dry-run
+npm run up
 ```
 
-`up` never moves or edits your skills. The vault and merge steps are separate and opt-in.
+`up` performs a **read-only** audit, installs the right Tier A/B/C adapter (unknown homes receive `generic-tier-c`), records pre-install byte snapshots in `.search-first-install.json`, builds the index, and runs `doctor`. `search-first undo --yes` restores touched files **byte-for-byte**. `vault` and `merge` are separate opt-in commands requiring `--yes`.
 
-## Safe by default
+## Measured Results
 
-`vault optimize`, `vault rebalance` and `merge` **only preview** until you add `--yes`.
-
-```bash
-search-first vault optimize          # preview: shows tokens before/after
-search-first vault optimize --yes    # apply
-search-first merge                   # preview clusters
-search-first merge --yes             # apply
-search-first undo                    # preview a full reversal
-search-first undo --yes              # restore merged skills, vaulted skills and remove hooks
-```
-
-Originals are restored byte for byte (covered by automated tests). Nothing is sent over the network; all state stays in your home directory.
-
-## Measured results
-
-Numbers below come from runs on the author's Windows 11 machine. They are a snapshot, not a guarantee for your library.
+Snapshot from the author's Windows 11 machine (`Node v25.2.1`):
 
 | Metric | Result | How measured |
-|---|---|---|
-| Skill catalog size | `~16,608 / 20,000` tokens (`83%`, `0` excluded \| `skills=12,605`, `mcp=3,848`, `subagents=155`, `vaulted=896`; `1,171` capabilities indexed) | `npm run doctor` (`customization-budget`, `bm25-index`) |
-| Routing accuracy, tuned set (`legacy` BM25) | `32/32` (`100.0%`), Top-1 `23/24` (`95.8%`), `0` FP | `npm run eval` |
-| Routing accuracy, prior held-out set (`legacy` BM25) | `52/52` (`100.0%`), Top-1 `38/47` (`80.9%`), `0` FP | `npm run eval:holdout` |
-| Routing accuracy, held-out v2 (`legacy` BM25) | `50/50` (`100.0%`), Top-1 `31/36` (`86.1%`), `0` FP | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
-| Warm in-process router latency | `5.81–7.26 ms` avg (`p95 23.35–35.38 ms`) | `eval`, `eval:holdout`, `evals/holdout_v2.json` |
-| Index footprint | `711.0 KB` inverted index + `91.3 KB` fast-path map | `npm run up` |
-| Tests & CI | `94/94` passing (`0` fail) · prior `v14.0.0` CI run `#51270041619` green (`9/9`) | `npm test` · GitHub Actions (`ubuntu`/`windows`/`macos` × Node `18`/`20`/`22`) |
-
-About the benchmark sets: `evals/holdout.json` (`52/52`) and `evals/holdout_v2.json` (`50/50`) informed earlier precision fixes in v13.2–v14.2, so treat them as regression suites rather than blind held-out sets (`134/134`, `0` FP across all 3 suites).
-
-## ROI report
-
-```bash
-search-first roi --price 3 --turns 100      # $3 per 1M input tokens, 100 turns/day
-search-first roi --json
-```
-
-Token counts are measured from files on disk. Dollars are an estimate; prompt caching can lower real billing, and Antigravity's 20,000-token cap means its main benefit is skills becoming usable again rather than lower spend.
+| --- | --- | --- |
+| Automated test suite | **`103/103` passing (`0` fail)** | `npm test` (up from `94/94` in `v14.3.0`) |
+| Tuned eval (`legacy` BM25) | `32/32` (`100.0%`), Top-1 `23/24` (`95.8%`), `0` FP, warm avg `7.65ms` | `node ./bin/search-first.mjs eval` |
+| Prior held-out eval (`legacy` BM25) | `52/52` (`100.0%`), Top-1 `38/47` (`80.9%`), `0` FP, warm avg `5.87ms` | `node ./bin/search-first.mjs eval --holdout` |
+| Held-out v2 eval (`legacy` BM25) | `50/50` (`100.0%`), Top-1 `31/36` (`86.1%`), `0` FP, warm avg `6.42ms` | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
+| Capsule savings (repo + 4 contract fixtures) | `2,868 → 1,028` tokens (**`1,840` saved, `64.2%`**) | `measureCapsuleSavings` |
+| Capsule savings (913 installed `SKILL.md` files) | `1,939,451 → 192,106` tokens (**`1,747,345` saved, `90.1%`**) | `measureCapsuleSavings` |
+| Tier C standing-rule snippet size | `196` tokens w/ markers (`177` body-only, `742` chars) | `estimateTokens(TIER_C_STANDING_RULE_SNIPPET)` |
+| Index footprint | `711.0 KB` inverted index | `eval` output |
+| Runtime dependencies | `0` | `package.json` |
 
 ## Commands
 
 | Command | Description |
-|---|---|
-| `up` | Install hooks, build index, run diagnostics |
-| `doctor` | Check hooks, index and token budget |
-| `roi [--price N] [--turns N] [--json]` | Token and dollar savings report |
-| `vault [status\|optimize\|rebalance\|restore] [--yes]` | Manage the skill vault |
-| `merge [--yes] \| restore` | Merge overlapping skills (reversible) |
-| `undo [--yes]` | Reverse merge, vault and hooks |
-| `dedup` | List overlapping skill clusters |
-| `search "<keywords>" [--role ...] [--mode scout]` | CLI capability scout with `--skill-kind` / `--profile` filters |
-| `read <id\|path>... [--section full\|core\|verification]` | Load single or batch `SKILL.md` with `--offset` pagination |
-| `approve --tool Bash --command "..." \| --list` | Issue or list single-use SHA-256 exact-call approvals |
-| `audit-log [--limit N] [--event <type>]` | Inspect redacted append-only `audit-events.jsonl` |
-| `verify-evidence [--require <ref>...] [--record ...]` | Evidence-gated completion check |
-| `audit [--fix] [--strict]` | Repair `SKILL.md` frontmatter and audit bundles (`--strict` NOCA spec) |
-| `test "<prompt>"` | Show what the router would pick |
-| `eval [--file path]` | Run a benchmark file (Top-1, Top-3, false positives) |
-| `miss "<prompt>" --expected <skill>` | Teach the router a missed prompt |
-| `reject <skill>` | Penalize a noisy skill |
-| `trust [--revoke]` | Pin hashes of workspace skills you trust |
-| `insights` | Local usage telemetry |
-| `mcp` | Start the stdio MCP server |
-| `init [--dry-run]` | Add search-first to a team repo |
+| --- | --- |
+| `up [--dry-run]` | Preview/install Tier A–C adapter, read-only audit, sync index, run `doctor` |
+| `undo [--yes]` | Preview or reverse merge, vault & install **byte-for-byte** |
+| `contract lint [--dir <p>] [--strict] [--json]` | Validate skill contracts, verify items & anti-trigger coverage |
+| `verify-contract <skill> [--cwd <d>] [--attest k=v] [--run-commands]` | Run engine checks & attestations (`pass` / `fail` / `unverifiable`) |
+| `verify-evidence [--require ...] [--skills ...] [--override-reason "..."]` | Evidence-gated completion check with contract & conflict gating |
+| `jit [--error ...] [--file ...] [--phase ...]` | Evaluate rate-limited event-driven JIT capsule injection |
+| `outcomes [--skill <id>] [--json] \| record ...` | Local outcome ledger statistics & correction recording |
+| `pin <skill\|path> \| --list \| --verify \| --unpin` | SHA-256 raw-byte pinning & silent-mutation detection |
+| `rollback <skill> [--yes]` | Preview or execute byte-for-byte rollback to pinned snapshot |
+| `handoff [--prompt ...] [--skills ...] [--out <f>]` | Export cross-agent JSON handoff packet |
+| `search "<keywords>" [--role ...] [--mode scout]` | CLI capability scout (English, Arabic & Franco-Arab) |
+| `read <id\|path>... [--section capsule\|core\|verification\|full]` | Load compact capsules or paged `SKILL.md` sections |
+| `audit [--fix] [--strict]` | Frontmatter repair + bundle symlink check + 6-category content security scan |
+| `doctor` | Reports tier enforcement, contract coverage, outcome ledger, hooks & budget |
+| `vault [status\|optimize\|rebalance\|restore] [--yes]` | L1/L2 Skill Vault (preview by default) |
+| `merge [--yes] \| restore` / `dedup` | Lossless Super-Skill consolidation (preview by default) |
+| `approve` / `audit-log` / `trust` / `roi` / `insights` / `mcp` / `init` | Approvals, redacted audit log, workspace trust, ROI, telemetry, MCP stdio, repo init |
 
-## Supported agents
+## Honest Limits
 
-- **Antigravity:** Hooks (`PreInvocation` + `PostToolUse` `read_file` verifier), global rule deployment (`~/.gemini/config/GEMINI.md`), and the **8-tool** stdio MCP server (`eager` `search_capabilities` & `get_skill_instructions`) are configured and tested locally. Reload Window after upgrading to refresh resident MCP schemas and Customization Token Budget UI.
-- **Claude Code:** Hooks (`UserPromptSubmit`, `PostToolUse` `Read` evidence capture, and deterministic **`PreToolUse` `Bash` exact-call gate**), skill installation, and the 8-tool MCP server are wired and covered by standalone hook tests; live interactive `claude.exe -p` turns were not re-run in this release.
-- **NOCA (`NOCA_SKILLS_DIR`), Cursor, Windsurf, Gemini CLI, Codex, Cline, Roo Code, and OpenCode:** Supported via MCP/CLI (`kind`, `profiles`, `## Verification`, `audit --strict`) and installer rules; covered by automated tests rather than live desktop sessions inside every product.
+- On instruction-only agents (**Tier C**, including **Muse**), there is no deterministic host gate; compliance relies on the compact standing-rule protocol, visible loadout announcement, contract checks, and self-audit so skips are visible instead of silent.
+- `search-first` never thinks, reasons, or learns by itself — the engine checks/records, the agent decides, and the human approves anything destructive.
+- `search-first` v15.0.0 runs locally with `103/103` automated tests on Windows 11 (`Node v25.2.1`); live `git push`, `npm publish`, live global `up`, and live interactive Muse/Claude sessions are separate steps awaiting user approval.
 
-## Known limits
+## Contributing, Security & License
 
-- Automated tests pass **`94/94`** locally on Windows 11 (`Node v25.2.1`); prior `v14.0.0` CI passed **9/9** across `ubuntu-latest`, `windows-latest`, and `macos-latest` on Node `18`, `20`, and `22` (run `#51270041619`).
-- See the **"Where the Boundary Ends"** matrix in [SECURITY.md](./SECURITY.md) for deterministic vs advisory enforcement per runtime; `search-first` runs in your host account without OS container/VM sandboxing.
-- Reload your IDE/MCP server after upgrading so the resident MCP process loads `v14.3.0`.
-- Dollar figures are estimates.
-- Published on npm as [`search-first-agent`](https://www.npmjs.com/package/search-first-agent) (`14.3.0`).
-
-## Contributing & Security
-
-Contributions are welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md). For security details and local privacy guarantees, see [SECURITY.md](./SECURITY.md).
-
-## License
-
-MIT — see [LICENSE](./LICENSE).
+See [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md), and [LICENSE](./LICENSE) (MIT).
 
 <details>
 <summary><sub>Support my open-source work (optional)</sub></summary>

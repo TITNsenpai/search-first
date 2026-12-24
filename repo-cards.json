@@ -2,12 +2,12 @@
   "title": "search-first",
   "repoLabel": "SEARCH-FIRST // MCP ROUTER",
   "repoUrl": "https://github.com/TITNsenpai/search-first.git",
-  "subtitle": "Zero-dependency MCP + hook router, L2 skill vault & auto-merger for AI coding agents",
-  "version": "v14.3.0 · MIT",
+  "subtitle": "Execution-assurance layer for AI-agent skills: contracts, JIT capsules, verification & 0-dep MCP",
+  "version": "v15.0.0 · MIT",
   "mark": "0 DEPS",
   "markIcon": "mcp",
   "outDir": "assets/readme",
-  "badges": ["v14.3.0", "MIT License", "0 Dependencies", "Node >= 18", "94 Tests Pass"],
+  "badges": ["v15.0.0", "MIT License", "0 Dependencies", "Node >= 18", "103 Tests Pass"],
   "actions": [
     { "id": "install", "kicker": "START", "label": "Quick Install", "icon": "terminal", "url": "#install" },
     { "id": "arch", "kicker": "SYSTEM", "label": "Architecture", "icon": "graph", "url": "#architecture" },
@@ -27,9 +27,9 @@
   "metricsHeader": "MEASURED_RESULTS // WINDOWS 11 SNAPSHOT",
   "metrics": [
     { "value": "0", "label": "npm Dependencies" },
-    { "value": "94/94", "label": "Tests Passing" },
+    { "value": "103/103", "label": "Tests Passing" },
     { "value": "100.0%", "label": "Holdout v2 (50/50)" },
-    { "value": "6-7ms", "label": "Warm Router Avg" }
+    { "value": "5-8ms", "label": "Warm Router Avg" }
   ],
   "support": [
     { "method": "Vodafone Cash", "network": "Egypt", "details": "01023662469" },
@@ -39,5 +39,5 @@
     { "method": "BTC", "network": "Bitcoin", "details": "bc1pmzuefw2z5jx9xmmnu696tmtfr4nu9yvvedsvtasfd78wj35m3r8sg8f3ds" }
   ],
   "footerLeft": "$ git clone https://github.com/TITNsenpai/search-first.git",
-  "footerRight": "v14.3.0 · 0 Deps · Local-Only"
+  "footerRight": "v15.0.0 · 0 Deps · Local-Only"
 }

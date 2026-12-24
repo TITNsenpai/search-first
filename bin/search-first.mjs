@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * search-first v14.2.0 CLI
- * Commands: up | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
+ * search-first v15.0.0 CLI
+ * Commands: up | undo | contract | verify-contract | verify-evidence | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
  */
 
 import fs from "fs";
@@ -204,12 +204,12 @@ function resolveDefaultVaultAgent() {
 }
 
 if (!cmd || cmd === "--help" || cmd === "-h") {
-  console.log(`search-first v${SEARCH_FIRST_VERSION} — Auto-Skill Merger, Sub-10ms Fast Path, Zero-Trust Vault & Closed-Loop Orchestrator
+  console.log(`search-first v${SEARCH_FIRST_VERSION} — Execution-Assurance Layer for Skills (Contracts, JIT Capsules, Verification & L2 Vault)
 
 Quickest Start (One Command):
-  search-first up                        Auto-heal SKILL.md + deduplicate rules + install + build 2-tier index + verify
+  search-first up [--dry-run]            Preview & install Tier A-C adapter, read-only audit (never moves/edits user skills), build index & verify
   search-first search "<keywords>"       CLI capability scout (--role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
-  search-first read <id|path>...         CLI SKILL.md loader (single or batch; --section full|core|verification --offset N --max-chars N)
+  search-first read <id|path>...         CLI SKILL.md loader (single or batch; --section capsule|core|verification|full --offset N --max-chars N)
   search-first contract lint [--dir <path>] [--strict] [--json]
                                          Validate skill contracts, verify items & anti-trigger coverage
   search-first verify-contract <skill> [--cwd <dir>] [--attest <id>=<evidence>] [--run-commands] [--json]
@@ -234,7 +234,7 @@ Quickest Start (One Command):
   search-first merge --dry-run           Preview overlapping skill clusters to merge into unified Super-Skills!
 
 Commands:
-  search-first up                        One-command full setup, repair, 2-tier index & health verification
+  search-first up [--dry-run]            Preview/install Tier A-C adapter, read-only audit (never moves/edits user skills), build index & verify
   search-first undo [--yes]               Reverse EVERYTHING (merge + vault + hooks); preview unless --yes
   search-first roi [--price N] [--turns N] [--json]   Token + dollar savings report you can show a client
   search-first merge [--yes|--dry-run] [--cluster <id>] [--min-size N] | restore [--cluster <id>]

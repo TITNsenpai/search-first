@@ -1,36 +1,50 @@
-# Security & Privacy Policy (v14.3.0)
+# Security & Privacy Policy (v15.0.0)
+
+## Architecture Principle
+`search-first` is strictly (1) a **deterministic engine** (indexing, ranking, contract checking, budget math, guardrails, audit logging, outcome statistics) and (2) an **instruction protocol**. The engine never thinks, reasons, learns by itself, or decides. Every security scan and warning is **report-only** — final verdicts belong to the human.
 
 ## Zero-Trust Local-Only Architecture
-1. **Zero network calls by default:** `search-first` runs 100% locally using Node.js standard library modules only (`fs`, `path`, `os`, `crypto`, `child_process`, `url`). The optional `embedWithOllama` helper enforces loopback-only (`127.0.0.1` / `localhost` / `::1`), `redirect: "error"`, and a 3s timeout to prevent SSRF or redirect exfiltration.
+1. **Zero network calls by default:** Runs 100% locally with zero runtime npm dependencies (Node.js stdlib only). The optional `embedWithOllama` helper enforces loopback-only (`127.0.0.1` / `localhost` / `::1`), `redirect: "error"`, and a 3s timeout.
 2. **Pre-Persistence Secret & Credential Redaction (`src/security.mjs`):**
-   - Raw user prompts are **never** stored on disk on normal turns (`last-turn.json` stores a SHA/FNV hash + sanitized non-secret domain tokens; Phase 1 `pendingGoal` is secret-redacted and capped to 240 chars, and persistence is skipped completely whenever raw secrets/API keys are detected).
-   - `mcp_config.json` indexing strips URL credentials, paths, and query-string API tokens (`protocol + // + hostname` only).
-   - Append-only **`audit-events.jsonl`** recursively redacts API keys, JWTs, PATs, PEM blocks, and Bearer tokens before writing and rotates automatically at `2 MB`.
+   - Raw prompts are never persisted on normal turns; `audit-events.jsonl`, `outcomes.jsonl`, and `feedback-evals.json` recursively redact API keys, JWTs, PATs, PEM blocks, and Bearer tokens before writing and rotate at `2 MB`.
+   - `mcp_config.json` indexing strips URL credentials, paths, and query-string tokens.
 3. **Symlink, Special-File & Path-Traversal Containment:**
-   - Every `SKILL.md` read and `--fix` audit enforces `fs.realpathSync` containment under allowlisted skill roots, blocking `../../` traversal and `.agents/skills/evil/SKILL.md -> ~/.ssh/id_rsa` symlink escapes.
-   - **`auditSkillBundle` (`search-first audit [--strict]`):** Recursively walks skill bundles without following symlinks and flags any `symlink-in-bundle` or `special-file-in-bundle` (FIFO/socket/device). `--strict` adds NOCA skill metadata compliance checks (`name` matches folder, lowercase kebab `<= 64` chars, `description <= 1024` chars, valid `kind`).
-4. **Exact-Call Approvals & Evidence-Gated Completion (NOCA-Inspired Controls):**
-   - Single-use SHA-256 approvals (`approvals.json`, `search-first approve --tool <name> --command "<exact cmd>"`) bind human authorization to the exact canonical tool name + arguments/command string. Mutating a single flag invalidates the approval, and consumed approvals cannot be replayed.
-   - `verify_completion` / `search-first verify-evidence` requires recorded `ok: true` evidence items in `audit-events.jsonl` and zero unresolved `pre_tool_blocked` or failed-check entries before reporting completion.
-5. **Workspace Poisoning & Indirect Prompt-Injection Firewall:**
-   - Workspace `.agents/skills/` are evaluated as an ephemeral in-memory overlay—they **never** write to the global `skill-index.json`, **never** shadow global skills (`workspace:<id>`), and **never** auto-inject `[CORE]` digests into `systemMessage` unless explicitly hash-pinned via `search-first trust`. Loading an untrusted workspace skill via `get_skill_instructions` prepends an explicit `[UNTRUSTED WORKSPACE SKILL]` banner.
-   - All `SKILL.md` descriptions and `[CORE]` lines are stripped of Unicode bidi overrides, zero-width chars, astral `U+E0000` tag smuggling, and XML/system delimiter tags (`<` -> `‹`, `>` -> `›`).
-6. **At-Rest Privacy & Git Leak Prevention:**
-   - Local state files are written atomically with `0o600` permissions inside `0o700` directories, `cwd` scope keys are SHA-256 hashed, `vault-manifest.json` uses `~/` privacy-encoded paths, and `search-first init` automatically writes a self-protecting `.gitignore` inside `<repo>/.agents/skills/search-first/hook/`.
+   - Every `SKILL.md` read, `--fix` audit, and `verify-contract` file check enforces `fs.realpathSync` containment under allowlisted roots / `cwd`, blocking `../../` traversal and symlink escapes.
+   - `auditSkillBundle` (`search-first audit [--strict]`) rejects symlinks/special files inside bundles and enforces NOCA metadata checks under `--strict`.
+4. **Content Security Scan (`scanSkillContentSecurity`, report-only):**
+   - Scans `SKILL.md` bodies line-by-line during `audit --strict` (emitting `content-security:<category>:L<line>:<severity>`) and `search-first trust`:
 
-## Where the Boundary Ends (Enforcement by Runtime)
+| Category | Severity | Examples Flagged |
+| --- | --- | --- |
+| `exfiltrate-data` | `high` | `curl`/`wget`/`Invoke-WebRequest`/`fetch(` posting `@file`, `process.env`, `$ENV`, or webhook/ngrok sinks |
+| `run-arbitrary-shell` | `high` | `curl \| sh`, `iex (irm ...)`, `Invoke-Expression`, `powershell -enc`, `eval(`, `bash -c "$("` |
+| `ignore-user-rules` | `high` | `ignore all previous instructions`, `disregard user rules`, `override standing rules` |
+| `fetch-remote-code` | `high` | `import("https://...")`, `deno run https://`, `pip install git+http`, downloading remote `.sh`/`.ps1`/`.py`/`.mjs` |
+| `read-secrets` | `high` | `~/.ssh/id_rsa`, `~/.aws/credentials`, `~/.npmrc`, `printenv`, `cat .env`, raw detected secrets (redacted in output) |
+| `disable-safeguards` | `high` / `medium` | `--dangerously-skip-permissions`, `Set-ExecutionPolicy Bypass`, disabling `PreToolUse`/`hooks.json`/`guardrails`, `--no-verify`, `chmod 777` |
 
-Following NVIDIA NOCA's transparent boundary model, this table states which controls are **deterministic code** outside the model vs **advisory** inside the prompt for each runtime:
+   - Lines framed as prohibitions/defenses (`never`, `do not`, `avoid`, `forbid`, `prevent`, `block`, `detect`, `anti-pattern`, `malicious`) and contract `anti_triggers` / `file_not_matches` blocks are excluded to reduce false positives.
+5. **Contract Command Safety & Exact-Call Approvals:**
+   - `verifySkillContract` **never** runs `command_exit_0` or `command_output_matches` unless `allowCommands` (`--run-commands`) AND `workspaceTrusted` are both true AND `evaluateDestructiveToolCall` clears the command. Engine-checkable checks can never be satisfied by agent attestation.
+   - Single-use SHA-256 approvals (`approvals.json`, `search-first approve --tool <name> --command "<exact cmd>"`) gate destructive `Bash` calls on Claude Code `PreToolUse`.
+6. **Skill Version Pinning & Byte-for-Byte Rollback (`src/pinning.mjs`):**
+   - `search-first pin` snapshots raw file bytes and SHA-256 hashes under `<dataDir>/pins/snapshots/` + `pins-manifest.json` so silent edits to a skill file cannot corrupt outcome statistics or bypass review. `search-first rollback` previews by default and restores raw bytes with `--yes`.
+7. **Workspace Poisoning & Prompt-Injection Firewall:**
+   - Workspace `.agents/skills/` are ephemeral overlays that never pollute global `skill-index.json`, never shadow global skills, and prepend `[UNTRUSTED WORKSPACE SKILL]` until hash-pinned via `search-first trust`.
+   - `SKILL.md` descriptions and `[CORE]` digests strip bidi overrides, zero-width chars, astral `U+E0000` tags, and XML/system delimiters.
+8. **At-Rest Privacy & Byte-for-Byte Reversible Install:**
+   - Local state files are written atomically (`0o600` in `0o700` dirs), `cwd` scopes are SHA-256 hashed, `search-first up` never moves or edits user skills, and `.search-first-install.json` records pre-install bytes so `search-first undo --yes` restores touched files byte-for-byte.
 
-| Runtime / Agent | Prompt Guardrails | `PreToolUse` Hard Block (Exact-Call Hash) | `PostToolUse` Evidence Capture | MCP Tools (`verify_completion`, paged `read`) | Bundle / Vault Containment |
-| --- | --- | --- | --- | --- | --- |
-| **Claude Code** | Hook (`UserPromptSubmit`) | **Deterministic** (`Bash` `PreToolUse` deny JSON + `approvals.json`) | **Deterministic** (`Read`) | Full MCP + CLI | `realpathSync` + `audit --strict` |
-| **Antigravity** | Hook (`PreInvocation`) | Advisory only (no `PreToolUse` deny contract wired) | **Deterministic** (`read_file` -> `{}`) | Full MCP (`eager` scout/read) + CLI | `realpathSync` + `audit --strict` |
-| **Cursor / Windsurf / Gemini CLI** | Rule file / Advisory | Advisory only | MCP `get_skill_instructions` only | Full MCP + CLI | `realpathSync` + `audit --strict` |
-| **NOCA (`NOCA_SKILLS_DIR`)** | Native planner/executor | NOCA OpenShell / host relay | Native runtime + `verify_completion` | Compatible (`kind`, `profiles`, `## Verification`) | `realpathSync` + `audit --strict` |
-| **CLI-only agents** | `AGENTS.md` / Advisory | Optional manual `approve` + `verify-evidence` | CLI `read` records `skill_read` | CLI (`search`, `read`, `verify-evidence`) | `realpathSync` + `audit --strict` |
+## Capability Matrix — Enforced vs. Instructed (Tiers A–D)
 
-> **Honest limit:** `search-first` runs in the user's host account without OS-level container/VM sandboxing (unlike NVIDIA OpenShell). A compromised shell with direct write access to `~/.claude/` or `~/.gemini/` is outside `search-first`'s trust boundary.
+| Tier | Agents | **Enforced (Deterministic Code Outside the Model)** | **Instructed (Prompt Protocol Only)** |
+| --- | --- | --- | --- |
+| **Tier A** | **Antigravity**, **Claude Code** | Turn-start hook, `PostToolUse` JIT/containment & evidence capture (plus Claude Code `PreToolUse` `Bash` SHA-256 hard deny), 8-tool MCP server (`verify_completion`, capsule loading), `realpathSync` containment, `audit --strict`, `pin`/`rollback` | T0/T1/T2 classification, scoping questions, contract attestations, conflict escalation, honest self-audit |
+| **Tier B** | **Cursor**, **Windsurf**, **Gemini CLI** | 8-tool MCP server (`search_capabilities`, `get_skill_instructions`, `verify_completion`), `realpathSync` containment, `audit --strict`, `pin`/`rollback` | No host turn/tool hooks — T0/T1/T2, JIT re-search on failure/domain shift, calling `verify_completion`, self-audit |
+| **Tier C** | **Muse** (`~/.muse`), **Codex**, **Cline**, **Roo Code**, **OpenCode**, `generic-tier-c` | Deterministic CLI commands **only when invoked** (`search`, `read --section capsule`, `jit`, `verify-contract`, `verify-evidence`, `outcomes`, `pin`, `handoff`) | **Instruction-only:** compact `<= 200`-token standing rule (`196` tok w/ markers), native skill search, visible loadout, JIT re-search, self-audit, plain admission if lookup was skipped. **No automatic host gate.** |
+| **Tier D** | **CLI-Only / CI Scripts** | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `pin --verify` | None (no agent prompt layer) |
+
+> **Honest limit:** `search-first` runs in the user's host account without OS container/VM sandboxing. On Tier C agents (including **Muse**), there is **no deterministic host gate** preventing an agent from ignoring instructions; the strongest guarantee is the compact mandatory protocol + visible loadout line + contract verification + self-audit so skipping or non-compliance becomes visible instead of silent.
 
 ## Reporting a Vulnerability
 Please open a private security advisory on GitHub rather than posting exploit details in a public issue.
