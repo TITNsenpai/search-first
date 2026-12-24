@@ -794,6 +794,7 @@ export function resolveDataPaths({ homeDir = os.homedir(), dataDir = null } = {}
     path.join(homeDir, ".gemini", "config", "skills", "search-first", "hook"),
     path.join(homeDir, ".claude", "skills", "search-first", "hook"),
     path.join(homeDir, ".cursor", "skills", "search-first", "hook"),
+    path.join(homeDir, ".muse", "skills", "search-first", "hook"),
     path.join(homeDir, ".agents", "skills", "search-first", "hook")
   ];
   for (const c of candidates) {

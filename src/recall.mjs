@@ -75,6 +75,7 @@ export function getAllowedSkillRoots(homeDir = os.homedir(), cwd = process.cwd()
     path.join(homeDir, ".agents", "skill-vault"),
     path.join(homeDir, ".codeium", "windsurf", "skills"),
     path.join(homeDir, ".gemini", "skills"),
+    path.join(homeDir, ".muse", "skills"),
     path.join(homeDir, ".noca-agent", "skills"),
     ...extraRoots
   ];

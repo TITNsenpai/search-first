@@ -6,9 +6,11 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { execFileSync } from "child_process";
-import { detectAgents } from "./installer.mjs";
+import { detectAgents, AGENT_CAPABILITY_TIERS, INSTALL_MANIFEST_NAME } from "./installer.mjs";
 import { auditGlobalRules } from "./auditor.mjs";
 import { analyzeCustomizationBudget } from "./vault.mjs";
+import { lintSkillContracts } from "./contracts.mjs";
+import { aggregateSkillOutcomes, loadFeedbackEvalCases } from "./outcomes.mjs";
 
 function probeHook(hookPath, stdinPayload, homeDir, validateFn) {
   try {
@@ -29,11 +31,27 @@ function probeHook(hookPath, stdinPayload, homeDir, validateFn) {
 
 export function runDoctor({ homeDir = os.homedir(), dataDir } = {}) {
   const checks = [];
-  const agents = detectAgents(homeDir);
+  let agents = detectAgents(homeDir);
+  if (agents.length === 0) {
+    const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const man = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        if (Array.isArray(man?.installedAgents) && man.installedAgents.length > 0) {
+          agents = man.installedAgents;
+        }
+      } catch {
+        // ignore invalid manifest
+      }
+    }
+  }
+  const effectiveDataDir =
+    dataDir ||
+    (agents[0]?.skillsDir ? path.join(agents[0].skillsDir, "search-first", "hook") : null);
   checks.push({
     name: "detected-agents",
     ok: agents.length > 0,
-    detail: agents.length ? agents.map((a) => a.id).join(", ") : "none"
+    detail: agents.length ? agents.map((a) => `${a.id}(${a.tier || "C"})`).join(", ") : "none"
   });
 
   for (const a of agents) {
@@ -137,6 +155,60 @@ export function runDoctor({ homeDir = os.homedir(), dataDir } = {}) {
     detail: budget.overBudget
       ? `OVER BUDGET: ~${budget.currentTotalTokens}/${budget.budgetLimit} tok (${budget.currentBudgetPct}%, ~${budget.excludedCountEstimate} excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}) -> run 'search-first vault optimize --yes' to drop to ~${budget.projected.projectedTotalTokens} tok (0 excluded)`
       : `healthy (~${budget.currentTotalTokens}/${budget.budgetLimit} tok, ${budget.currentBudgetPct}%, 0 excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}, vaulted=${budget.vaultedSkills})`
+  });
+
+  // Phase 5: Tier & active enforcement summary
+  const activeTiers = [...new Set(agents.map((a) => a.tier || "C"))].sort();
+  const tierDetail =
+    activeTiers.length === 0
+      ? `Tier D (CLI-only): enforced=[${AGENT_CAPABILITY_TIERS.D.enforced}]; instructed=[none]`
+      : activeTiers
+          .map((t) => {
+            const meta = AGENT_CAPABILITY_TIERS[t] || AGENT_CAPABILITY_TIERS.C;
+            const ids = agents.filter((a) => (a.tier || "C") === t).map((a) => a.id).join(",");
+            return `Tier ${t} (${ids}): enforced=[${meta.enforced}]; instructed=[${meta.instructed}]`;
+          })
+          .join(" | ");
+  checks.push({
+    name: "tier-enforcement",
+    ok: true,
+    detail: tierDetail
+  });
+
+  // Phase 5: Library contract coverage
+  let contractDetail = "0 skills indexed";
+  const idxPathForContracts = effectiveDataDir ? path.join(effectiveDataDir, "skill-index.json") : null;
+  if (idxPathForContracts && fs.existsSync(idxPathForContracts)) {
+    try {
+      const idx = JSON.parse(fs.readFileSync(idxPathForContracts, "utf8"));
+      const skillDocs = (idx.docs || []).filter((d) => (d.kind || "skill") === "skill");
+      const withContract = skillDocs.filter((d) => d.contract && typeof d.contract === "object").length;
+      const withAnti = skillDocs.filter((d) => Array.isArray(d.contract?.anti_triggers?.keywords) && d.contract.anti_triggers.keywords.length > 0 || Array.isArray(d.contract?.anti_triggers?.file_types) && d.contract.anti_triggers.file_types.length > 0 || Array.isArray(d.contract?.anti_triggers?.patterns) && d.contract.anti_triggers.patterns.length > 0).length;
+      const pct = skillDocs.length > 0 ? ((withContract / skillDocs.length) * 100).toFixed(1) : "0.0";
+      const antiPct = withContract > 0 ? ((withAnti / withContract) * 100).toFixed(1) : "0.0";
+      contractDetail = `${withContract}/${skillDocs.length} skills have contracts (${pct}% coverage, anti-triggers=${antiPct}% of contracted)`;
+    } catch {
+      contractDetail = "skill-index.json unreadable";
+    }
+  } else {
+    const lint = lintSkillContracts({ homeDir });
+    contractDetail = `${lint.withContract}/${lint.totalSkills} skills have contracts (${lint.contractCoveragePct}% coverage, anti-triggers=${lint.antiTriggerCoveragePct}% of contracted)`;
+  }
+  checks.push({
+    name: "contract-coverage",
+    ok: true,
+    detail: contractDetail
+  });
+
+  // Phase 5: Local outcome ledger & feedback regression eval status
+  const outcomesPath = effectiveDataDir ? path.join(effectiveDataDir, "outcomes.jsonl") : null;
+  const fbPath = effectiveDataDir ? path.join(effectiveDataDir, "feedback-evals.json") : null;
+  const agg = outcomesPath && fs.existsSync(outcomesPath) ? aggregateSkillOutcomes(outcomesPath) : { totalEvents: 0, skillCount: 0 };
+  const fbCases = fbPath && fs.existsSync(fbPath) ? loadFeedbackEvalCases(fbPath) : [];
+  checks.push({
+    name: "outcome-ledger",
+    ok: true,
+    detail: `events=${agg.totalEvents}, skills=${agg.skillCount}, feedbackEvals=${fbCases.length}`
   });
 
   return {

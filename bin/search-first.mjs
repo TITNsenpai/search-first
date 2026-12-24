@@ -57,10 +57,11 @@ for (let i = 1; i < rawCliArgs.length; i++) {
   args.push(rawCliArgs[i]);
 }
 
+const ACTIVE_HOME = process.env.SEARCH_FIRST_HOME || os.homedir();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const REPO_HOOK_DIR = path.join(REPO_ROOT, "skills", "search-first", "hook");
-const LIVE_HOOK_DIR = resolveDataPaths({ dataDir: explicitDataDir });
+const LIVE_HOOK_DIR = resolveDataPaths({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir });
 const HOOK_DIR = explicitDataDir || (fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : REPO_HOOK_DIR);
 const RULES_PATH = fs.existsSync(path.join(HOOK_DIR, "skill-rules.json"))
   ? path.join(HOOK_DIR, "skill-rules.json")
@@ -252,21 +253,25 @@ Commands:
   process.exit(0);
 }
 
-function runSyncAndPropagate() {
-  const index = scanCapabilities({ includeWorkspace: false });
-  const fastPaths = buildFastPathMap(index);
+function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = false } = {}) {
+  const index = scanCapabilities({ homeDir, includeWorkspace: false });
+  const fastPaths = buildFastPathMap(index, { homeDir });
   const payload = JSON.stringify(index);
   const fastPayload = JSON.stringify(fastPaths);
-  const repoIdxPath = path.join(REPO_HOOK_DIR, "skill-index.json");
-  const repoFastPath = path.join(REPO_HOOK_DIR, "skill-paths.json");
-  writeAtomicSecure(repoIdxPath, payload);
-  writeAtomicSecure(repoFastPath, fastPayload);
+  const shouldWriteRepoHook = !process.env.SEARCH_FIRST_HOME && !explicitDataDir;
+  if (shouldWriteRepoHook) {
+    writeAtomicSecure(path.join(REPO_HOOK_DIR, "skill-index.json"), payload);
+    writeAtomicSecure(path.join(REPO_HOOK_DIR, "skill-paths.json"), fastPayload);
+  } else if (explicitDataDir) {
+    writeAtomicSecure(path.join(explicitDataDir, "skill-index.json"), payload);
+    writeAtomicSecure(path.join(explicitDataDir, "skill-paths.json"), fastPayload);
+  }
   const kb = (Buffer.byteLength(payload, "utf8") / 1024).toFixed(1);
   const fastKb = (Buffer.byteLength(fastPayload, "utf8") / 1024).toFixed(1);
   console.log(
     `Synced ${index.docCount} deduplicated capabilities (${JSON.stringify(index.countsByKind)}) into ${kb} KB + ${fastKb} KB fast-path map (avgDocLen=${index.avgDocLen})`
   );
-  for (const agent of detectAgents()) {
+  for (const agent of detectAgents(homeDir, { fallbackUnknownToTierC })) {
     const installedSkillDir = path.join(agent.skillsDir, "search-first");
     if (fs.existsSync(installedSkillDir)) {
       const targetHookDir = path.join(installedSkillDir, "hook");
@@ -279,28 +284,45 @@ function runSyncAndPropagate() {
 }
 
 if (cmd === "up") {
-  console.log("1/4 Auditing & auto-healing SKILL.md frontmatters + duplicate global rules...");
-  const audit = auditAllSkills({ fix: true });
-  const ruleAudit = auditGlobalRules({ fix: true });
-  console.log(
-    `    Scanned ${audit.totalScanned} skills (healed=${audit.fixedCount}, broken=${audit.remainingBrokenCount}) | global-rule leaks healed=${ruleAudit.fixedCount} (~${ruleAudit.savedTokensPerTurn} sys-prompt tok/turn saved)`
-  );
-
-  console.log(`2/4 Installing search-first v${SEARCH_FIRST_SHORT_VERSION} across detected AI agents...`);
-  const inst = installAll({ repoRoot: REPO_ROOT });
-  console.log(`    Agents configured: ${inst.agents.join(", ") || "none"}`);
-  for (const ag of ["antigravity", "claude-code", "cursor"]) {
-    const healed = autoHealActiveVault({ agent: ag });
-    if (healed.active && (healed.movedCount > 0 || healed.slimmedCount > 0)) {
-      console.log(`    [${ag}] vault auto-heal: moved=${healed.movedCount}, slimmed=${healed.slimmedCount}`);
-    }
+  const dryRun = args.includes("--dry-run") || args.includes("--preview");
+  console.log("1/4 Previewing installation plan (read-only; user skills are never moved or edited)...");
+  const preview = installAll({
+    repoRoot: REPO_ROOT,
+    homeDir: ACTIVE_HOME,
+    dryRun: true,
+    fallbackUnknownToTierC: true
+  });
+  const tierLabels = (preview.agentDetails || []).map((a) => `${a.id} (Tier ${a.tier})`).join(", ") || "none";
+  console.log(`    Detected targets: ${tierLabels}`);
+  for (const a of preview.actions) console.log(`    PLAN | ${a}`);
+  console.log("    User skills moved/edited: 0 (read-only audit; vault/merge are separate opt-in commands)");
+  if (dryRun) {
+    console.log("\n[DRY RUN] Nothing was written. Re-run `search-first up` (or `search-first up --yes`) to apply.");
+    process.exit(0);
   }
 
-  console.log("3/4 Building macro-compressed Inverted Index...");
-  const { index, kb } = runSyncAndPropagate();
+  console.log("2/4 Auditing SKILL.md frontmatters & global rules (read-only — never mutates user skills)...");
+  const audit = auditAllSkills({ homeDir: ACTIVE_HOME, fix: false });
+  const ruleAudit = auditGlobalRules({ homeDir: ACTIVE_HOME, fix: false });
+  console.log(
+    `    Scanned ${audit.totalScanned} skills (broken=${audit.remainingBrokenCount}) | global-rule leaks=${ruleAudit.issueCount} (~${ruleAudit.savedTokensPerTurn} tok/turn)`
+  );
+  if (audit.remainingBrokenCount > 0) {
+    console.log("    NOTE: Run `search-first audit --fix` manually if you want to repair SKILL.md frontmatters.");
+  }
 
-  console.log("4/4 Running live hook diagnostics & token profiler...");
-  const doc = runDoctor({ dataDir: HOOK_DIR });
+  console.log(`3/4 Installing search-first v${SEARCH_FIRST_SHORT_VERSION} adapter(s) & building index...`);
+  const inst = installAll({
+    repoRoot: REPO_ROOT,
+    homeDir: ACTIVE_HOME,
+    fallbackUnknownToTierC: true
+  });
+  console.log(`    Agents configured: ${inst.agents.join(", ") || "none"}`);
+  const { index, kb } = runSyncAndPropagate({ homeDir: ACTIVE_HOME, fallbackUnknownToTierC: true });
+
+  console.log("4/4 Running health diagnostics & token profiler...");
+  const docDataDir = resolveDataPaths({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir });
+  const doc = runDoctor({ homeDir: ACTIVE_HOME, dataDir: docDataDir });
   for (const c of doc.checks) {
     console.log(`    ${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
   }
@@ -465,19 +487,20 @@ if (cmd === "up") {
   );
   process.exit(totalPassed === totalCases ? 0 : 1);
 } else if (cmd === "doctor") {
-  const report = runDoctor({ dataDir: HOOK_DIR });
+  const report = runDoctor({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir || (fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : undefined) });
   for (const c of report.checks) {
     console.log(`${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
   }
   process.exit(report.healthy ? 0 : 1);
 } else if (cmd === "install") {
   const dryRun = args.includes("--dry-run");
-  const out = installAll({ repoRoot: REPO_ROOT, dryRun });
+  const fallbackTierC = args.includes("--fallback-tier-c");
+  const out = installAll({ repoRoot: REPO_ROOT, homeDir: ACTIVE_HOME, dryRun, fallbackUnknownToTierC: fallbackTierC });
   console.log(`${dryRun ? "[DRY RUN] " : ""}Detected agents: ${out.agents.join(", ") || "none"}`);
   for (const a of out.actions) console.log("  " + a);
 } else if (cmd === "uninstall") {
   const dryRun = args.includes("--dry-run");
-  const out = uninstallAll({ dryRun });
+  const out = uninstallAll({ homeDir: ACTIVE_HOME, dryRun, exactRestoreNewFiles: args.includes("--exact") });
   console.log(`${dryRun ? "[DRY RUN] " : ""}Cleaned agents: ${out.agents.join(", ") || "none"}`);
   for (const a of out.actions) console.log("  " + a);
 } else if (cmd === "miss") {
@@ -605,14 +628,14 @@ if (cmd === "up") {
 } else if (cmd === "undo") {
   // One command that reverses everything search-first changed: merged suites -> vault -> hooks/installs.
   const dry = !args.includes("--yes");
-  const m = restoreMergedClusters({ dryRun: dry });
+  const m = restoreMergedClusters({ homeDir: ACTIVE_HOME, dryRun: dry });
   let vSkills = 0, vFm = 0;
   for (const ag of ["antigravity", "claude-code", "cursor"]) {
-    const v = restoreVault({ agent: ag, dryRun: dry });
+    const v = restoreVault({ homeDir: ACTIVE_HOME, agent: ag, dryRun: dry });
     vSkills += v.restoredSkillsCount;
     vFm += v.restoredFrontmattersCount;
   }
-  const u = uninstallAll({ dryRun: dry });
+  const u = uninstallAll({ homeDir: ACTIVE_HOME, dryRun: dry, exactRestoreNewFiles: true });
   console.log(`${dry ? "[PREVIEW - nothing changed; add --yes to apply] " : ""}undo: merged suites restored=${m.restoredClusters} (${m.restoredSkills} skills) | vaulted skills restored=${vSkills} | frontmatters restored=${vFm} | agents cleaned=${u.agents.join(", ") || "none"}`);
 } else if (cmd === "search") {
   const kindIdx = args.indexOf("--kind");

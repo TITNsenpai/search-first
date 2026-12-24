@@ -17,15 +17,51 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
+import crypto from "crypto";
 import { writeAtomicSecure } from "./security.mjs";
 
+export const INSTALL_MANIFEST_NAME = ".search-first-install.json";
+
+export const AGENT_CAPABILITY_TIERS = {
+  A: {
+    label: "Tier A (Hooks + MCP)",
+    agents: ["antigravity", "claude-code"],
+    enforced: "turn-start hook, PostToolUse JIT/containment (plus Claude PreToolUse exact-call gate), MCP tools",
+    instructed: "3-tier workflow, scoping questions, contract attestation, self-audit"
+  },
+  B: {
+    label: "Tier B (MCP + Standing Rule)",
+    agents: ["cursor", "windsurf", "gemini-cli"],
+    enforced: "MCP server tools (search_capabilities, get_skill_instructions, verify_completion), realpath containment",
+    instructed: "3-tier workflow, JIT re-search on failure/domain shift, contract checks, self-audit (no host turn/tool hooks)"
+  },
+  C: {
+    label: "Tier C (Instruction-Only + CLI)",
+    agents: ["muse", "codex", "cline", "roo-code", "opencode", "generic-tier-c"],
+    enforced: "deterministic CLI commands only when invoked (search, read --section capsule, jit, verify-contract, outcomes)",
+    instructed: "compact standing rule (<=200 tokens), native skill search, visible loadout, JIT re-search, self-audit (no host hook gate)"
+  },
+  D: {
+    label: "Tier D (CLI-Only)",
+    agents: ["cli-only"],
+    enforced: "deterministic CLI checks in scripts/CI (contract lint, verify-contract, verify-evidence, audit --strict, eval)",
+    instructed: "none (no agent prompt integration)"
+  }
+};
+
 const RULE_MARKER = "<!-- search-first:standing-rule -->";
+export const TIER_C_STANDING_RULE_SNIPPET = `${RULE_MARKER}
+- **Search-First:** **T0** chat: reply directly. **T1** task: search first, load 1-2. **T2** broad build: scout, ask 2-4 Qs, prune, load 1-3.
+- **Search & JIT:** Search via \`search_capabilities\`, native skill search, or \`search-first search\` (obey anti-triggers); load via \`get_skill_instructions\` or \`search-first read <id> --section capsule\`. On failure or domain shift, search before continuing; announce any new skill in one line.
+- **Verify & Audit:** User rules > contract > skill. Run \`verify_completion\` or \`search-first verify-contract\` and self-audit before done. Open replies with \`Skills/Tools/Plugins used: <names|none>\` or \`Skill lookup skipped: <reason>\`.
+${RULE_MARKER}`;
+
 const STANDING_RULE_BLOCK = `${RULE_MARKER}
-- **Search-First (Model-First 3-Tier Workflow — Universal Multi-Agent):** Hundreds of skills may live in \`skill-vault/\` outside your visible system prompt — never assume your preloaded skill list is complete. Classify each message first:
+- **Search-First (Execution-Assurance 3-Tier Workflow — Universal Multi-Agent):** Hundreds of skills may live in \`skill-vault/\` outside your visible system prompt — never assume your preloaded skill list is complete. Classify each message first:
   - **T0 (chat/opinion/general Q):** answer directly, no lookup.
-  - **T1 (small specific task):** search installed capabilities via MCP \`search_capabilities\` (5-12 English keywords; or CLI \`search-first search "<keywords>"\` if MCP is unavailable), load 1-2 best skills via \`get_skill_instructions\` (supports \`section: "full" | "core" | "verification"\` and \`offset\`; or \`search-first read <id>\` / your file-read tool on the returned absolute \`path\`), then execute and verify. If \`noMatch: true\`, do not force an irrelevant skill.
-  - **T2 (broad/team-sized build, e.g. a website or app):** (1) Analyze → (2) **Team Scout** titles/descriptions only via \`search_capabilities\` with multi-role \`queries: [...]\` and \`mode: "scout"\` (or CLI \`search-first search --role ... --mode scout\`) + inspect \`recommendedInstalls\` (+ any host catalog tool like \`search_marketplace\`) — do NOT load full \`SKILL.md\` yet → (3) **Clarify immediately:** ask 2-4 high-impact scoping questions with \`(Recommended)\` defaults IN THE SAME TURN using your interactive question tool (e.g. \`ask_question\` / \`AskUserQuestion\`) or numbered options inline if no question tool exists — NEVER end a turn saying "answer these questions" without actually presenting/calling them → (4) After user answers, **Re-check & Prune** unused tools (re-search if new needs appear) to save tokens → (5) Briefly state final loadout + plan, batch-load ONLY the final 1-3 skills via \`get_skill_instructions({ skill_ids: [...] })\` (or \`search-first read id1 id2\`), execute & verify (using \`verify_completion\` / \`search-first verify-evidence\` when evidence-gating applies) → (6) Deliver honestly (tested vs not); call \`record_skill_feedback\` if the user corrects a pick.
-  - Set \`SEARCH_FIRST_MODE=legacy\` only for old heuristic hook routing. Start EVERY reply with \`Skills/Tools/Plugins used: <names>\` or \`No specific skill/plugin fits this — answering from general knowledge\`.
+  - **T1 (small specific task):** search installed capabilities via MCP \`search_capabilities\` (5-12 English keywords; or CLI \`search-first search "<keywords>"\` if MCP is unavailable), obey contract anti-triggers, load 1-2 best skills via \`get_skill_instructions\` (supports \`section: "full" | "core" | "verification" | "capsule"\` and \`offset\`; or \`search-first read <id> --section capsule\`), then execute and verify. If \`noMatch: true\`, do not force an irrelevant skill.
+  - **T2 (broad/team-sized build, e.g. a website or app):** (1) Analyze → (2) **Team Scout** titles/descriptions only via \`search_capabilities\` with multi-role \`queries: [...]\` and \`mode: "scout"\` (or CLI \`search-first search --role ... --mode scout\`) + inspect \`recommendedInstalls\` (+ any host catalog tool like \`search_marketplace\`) — do NOT load full \`SKILL.md\` yet → (3) **Clarify immediately:** ask 2-4 high-impact scoping questions with \`(Recommended)\` defaults IN THE SAME TURN using your interactive question tool (e.g. \`ask_question\` / \`AskUserQuestion\`) or numbered options inline if no question tool exists — NEVER end a turn saying "answer these questions" without actually presenting/calling them → (4) After user answers, **Re-check & Prune** unused tools (re-search if new needs appear) to save tokens → (5) Briefly state final loadout + plan, batch-load ONLY the final 1-3 skills via \`get_skill_instructions({ skill_ids: [...] })\` (or \`search-first read id1 id2\`), re-search JIT on failure/domain shift (announcing new skills in one line), and honor conflict precedence (\`user rules > specific contract > general skill\`) → (6) Verify contracts & evidence via \`verify_completion\` / \`search-first verify-contract\` before claiming done, deliver honestly (tested vs not), and call \`record_skill_feedback\` if the user corrects a pick.
+  - Set \`SEARCH_FIRST_MODE=legacy\` only for old heuristic hook routing. Start EVERY reply with \`Skills/Tools/Plugins used: <names>\` or \`Skill lookup skipped: <reason>\` (or \`No specific skill/plugin fits this — answering from general knowledge\`).
 ${RULE_MARKER}`;
 
 const ENGINE_FILES = [
@@ -60,7 +96,7 @@ export function resolveNodeExecutable() {
   return exec && fs.existsSync(exec) ? exec.replace(/\\/g, "/") : "node";
 }
 
-export function detectAgents(homeDir = os.homedir()) {
+export function detectAgents(homeDir = os.homedir(), { fallbackUnknownToTierC = false } = {}) {
   const clineDocs = path.join(homeDir, "Documents", "Cline");
   const clineDot = path.join(homeDir, ".cline");
   const agConfigDir = path.join(homeDir, ".gemini", "config");
@@ -70,6 +106,7 @@ export function detectAgents(homeDir = os.homedir()) {
   const candidates = [
     {
       id: "antigravity",
+      tier: "A",
       marker: agConfigDir,
       skillsDir: path.join(agConfigDir, "skills"),
       rulesFile: fs.existsSync(agGeminiMd) ? agGeminiMd : agAgentsMd,
@@ -80,6 +117,7 @@ export function detectAgents(homeDir = os.homedir()) {
     },
     {
       id: "claude-code",
+      tier: "A",
       marker: path.join(homeDir, ".claude"),
       skillsDir: path.join(homeDir, ".claude", "skills"),
       rulesFile: path.join(homeDir, ".claude", "CLAUDE.md"),
@@ -89,6 +127,7 @@ export function detectAgents(homeDir = os.homedir()) {
     },
     {
       id: "cursor",
+      tier: "B",
       marker: path.join(homeDir, ".cursor"),
       skillsDir: path.join(homeDir, ".cursor", "skills"),
       rulesFile: path.join(homeDir, ".cursor", "rules", "search-first.mdc"),
@@ -97,19 +136,29 @@ export function detectAgents(homeDir = os.homedir()) {
     },
     {
       id: "windsurf",
+      tier: "B",
       marker: path.join(homeDir, ".codeium", "windsurf"),
       skillsDir: path.join(homeDir, ".codeium", "windsurf", "skills"),
       rulesFile: path.join(homeDir, ".codeium", "windsurf", "memories", "global_rules.md"),
       mcpJson: path.join(homeDir, ".codeium", "windsurf", "mcp_config.json")
     },
     {
+      id: "muse",
+      tier: "C",
+      marker: path.join(homeDir, ".muse"),
+      skillsDir: path.join(homeDir, ".muse", "skills"),
+      rulesFile: path.join(homeDir, ".muse", "AGENTS.md")
+    },
+    {
       id: "codex",
+      tier: "C",
       marker: path.join(homeDir, ".codex"),
       skillsDir: path.join(homeDir, ".agents", "skills"),
       rulesFile: path.join(homeDir, ".codex", "AGENTS.md")
     },
     {
       id: "gemini-cli",
+      tier: "B",
       marker: path.join(homeDir, ".gemini", "settings.json"),
       skillsDir: path.join(homeDir, ".gemini", "skills"),
       rulesFile: path.join(homeDir, ".gemini", "GEMINI.md"),
@@ -117,6 +166,7 @@ export function detectAgents(homeDir = os.homedir()) {
     },
     {
       id: "cline",
+      tier: "C",
       marker: fs.existsSync(clineDocs) ? clineDocs : clineDot,
       skillsDir: path.join(homeDir, ".agents", "skills"),
       rulesFile: fs.existsSync(clineDocs)
@@ -125,18 +175,33 @@ export function detectAgents(homeDir = os.homedir()) {
     },
     {
       id: "roo-code",
+      tier: "C",
       marker: path.join(homeDir, ".roo"),
       skillsDir: path.join(homeDir, ".agents", "skills"),
       rulesFile: path.join(homeDir, ".roo", "rules", "search-first.md")
     },
     {
       id: "opencode",
+      tier: "C",
       marker: path.join(homeDir, ".config", "opencode"),
       skillsDir: path.join(homeDir, ".agents", "skills"),
       rulesFile: path.join(homeDir, ".config", "opencode", "AGENTS.md")
     }
   ];
-  return candidates.filter((a) => fs.existsSync(a.marker));
+  const matched = candidates.filter((a) => fs.existsSync(a.marker));
+  if (matched.length === 0 && fallbackUnknownToTierC && homeDir && fs.existsSync(homeDir)) {
+    return [
+      {
+        id: "generic-tier-c",
+        tier: "C",
+        marker: homeDir,
+        skillsDir: path.join(homeDir, ".agents", "skills"),
+        rulesFile: path.join(homeDir, "AGENTS.md"),
+        isFallback: true
+      }
+    ];
+  }
+  return matched;
 }
 
 const RUNTIME_STATE_FILES = new Set([
@@ -244,7 +309,7 @@ function hasManualMcpSearchFirst(text) {
   return sectionBody.includes("search_capabilities") && sectionBody.includes("get_skill_instructions");
 }
 
-function upsertRuleBlock(filePath, isCursorMdc = false) {
+function upsertRuleBlock(filePath, isCursorMdc = false, ruleBlock = STANDING_RULE_BLOCK) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : "";
   if (existing.includes(RULE_MARKER)) {
@@ -253,7 +318,7 @@ function upsertRuleBlock(filePath, isCursorMdc = false) {
       new RegExp(`(\\r?\\n?)${RULE_MARKER}[\\s\\S]*?${RULE_MARKER}(\\r?\\n?)`, "g"),
       (_m, pre, post) => {
         seen++;
-        if (seen === 1) return `${pre}${STANDING_RULE_BLOCK}${post}`;
+        if (seen === 1) return `${pre}${ruleBlock}${post}`;
         return pre && post ? "\n" : "";
       }
     );
@@ -273,13 +338,33 @@ function upsertRuleBlock(filePath, isCursorMdc = false) {
   }
 
   if (isCursorMdc && !existing.trim()) {
-    const mdc = `---\ndescription: search-first — cognitive capability routing & auto-recall before every reply\nalwaysApply: true\n---\n\n${STANDING_RULE_BLOCK}\n`;
+    const mdc = `---\ndescription: search-first — execution-assurance capability routing & contracts before every reply\nalwaysApply: true\n---\n\n${ruleBlock}\n`;
     fs.writeFileSync(filePath, mdc, "utf8");
     return true;
   }
   const sep = existing && !existing.endsWith("\n") ? "\n\n" : existing ? "\n" : "";
-  fs.writeFileSync(filePath, existing + sep + STANDING_RULE_BLOCK + "\n", "utf8");
+  fs.writeFileSync(filePath, existing + sep + ruleBlock + "\n", "utf8");
   return true;
+}
+
+function sha256Buffer(buf) {
+  return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+function loadInstallManifest(homeDir) {
+  const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
+  if (!fs.existsSync(manifestPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveInstallManifest(homeDir, manifest) {
+  const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
+  writeAtomicSecure(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 }
 
 function removeRuleBlock(filePath) {
@@ -348,9 +433,10 @@ export function installAll({
   homeDir = os.homedir(),
   dryRun = false,
   onlyAgents = null,
-  useAbsoluteNode = true
+  useAbsoluteNode = true,
+  fallbackUnknownToTierC = false
 } = {}) {
-  let agents = detectAgents(homeDir);
+  let agents = detectAgents(homeDir, { fallbackUnknownToTierC });
   if (onlyAgents && onlyAgents.length > 0) {
     agents = agents.filter((a) => onlyAgents.includes(a.id));
   }
@@ -359,17 +445,71 @@ export function installAll({
   const nodeBin = useAbsoluteNode ? resolveNodeExecutable() : "node";
   const quotedNode = nodeBin.includes(" ") ? `"${nodeBin}"` : nodeBin;
 
+  const existingManifest = !dryRun ? loadInstallManifest(homeDir) : null;
+  const manifest = {
+    version: "15.0.0",
+    updatedAt: new Date().toISOString(),
+    files: { ...(existingManifest?.files || {}) },
+    createdDirs: [...new Set(existingManifest?.createdDirs || [])],
+    installedAgents: Array.isArray(existingManifest?.installedAgents) ? [...existingManifest.installedAgents] : []
+  };
+  const createdDirsSet = new Set(manifest.createdDirs);
+  const touchedFiles = new Set();
+  const resolvedHome = path.resolve(homeDir);
+
+  const recordPreInstallDir = (dirPath) => {
+    if (!dirPath) return;
+    let cur = path.resolve(dirPath);
+    while (cur && cur !== resolvedHome) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      const normCur = process.platform === "win32" ? cur.toLowerCase() : cur;
+      const normHome = process.platform === "win32" ? resolvedHome.toLowerCase() : resolvedHome;
+      if (!normCur.startsWith(normHome + path.sep)) break;
+      if (!fs.existsSync(cur)) createdDirsSet.add(cur);
+      cur = parent;
+    }
+  };
+
+  const recordPreInstallFile = (filePath) => {
+    if (!filePath) return;
+    const abs = path.resolve(filePath);
+    touchedFiles.add(abs);
+    if (!manifest.files[abs]) {
+      const existed = fs.existsSync(abs);
+      manifest.files[abs] = {
+        existed,
+        originalBase64: existed ? fs.readFileSync(abs).toString("base64") : null,
+        isJson: abs.toLowerCase().endsWith(".json"),
+        sha256AfterInstall: null
+      };
+    }
+  };
+
   for (const agent of agents) {
     const skillDst = path.join(agent.skillsDir, "search-first");
-    actions.push(`[${agent.id}] skill -> ${skillDst}`);
-    actions.push(`[${agent.id}] rule  -> ${agent.rulesFile}`);
+    const ruleBlock = agent.tier === "C" ? TIER_C_STANDING_RULE_SNIPPET : STANDING_RULE_BLOCK;
+    actions.push(`[${agent.id} | Tier ${agent.tier}] skill -> ${skillDst}`);
+    actions.push(`[${agent.id} | Tier ${agent.tier}] rule  -> ${agent.rulesFile}${agent.tier === "C" ? " (compact <=200 tok)" : ""}`);
 
     if (!dryRun) {
+      recordPreInstallDir(agent.skillsDir);
+      recordPreInstallDir(path.dirname(agent.rulesFile));
+      if (agent.hooksDir) recordPreInstallDir(agent.hooksDir);
+      if (agent.mcpJson) recordPreInstallDir(path.dirname(agent.mcpJson));
+      if (agent.hooksJson) recordPreInstallDir(path.dirname(agent.hooksJson));
+      if (agent.settingsJson) recordPreInstallDir(path.dirname(agent.settingsJson));
+
+      recordPreInstallFile(agent.rulesFile);
+      if (agent.hooksJson) recordPreInstallFile(agent.hooksJson);
+      if (agent.settingsJson) recordPreInstallFile(agent.settingsJson);
+      if (agent.mcpJson) recordPreInstallFile(agent.mcpJson);
+
       copyDirRecursive(skillSrc, skillDst);
       const engineDst = bundleEngine(repoRoot, skillDst);
       actions.push(`[${agent.id}] engine -> ${engineDst}`);
 
-      upsertRuleBlock(agent.rulesFile, agent.isCursorMdc);
+      upsertRuleBlock(agent.rulesFile, agent.isCursorMdc, ruleBlock);
 
       if (agent.id === "antigravity" && agent.hooksJson) {
         const hookSrc = path.join(repoRoot, "hooks", "antigravity", "pre_invocation.mjs");
@@ -518,9 +658,40 @@ export function installAll({
             : `[${agent.id}] WARN: skipped modifying malformed ${agent.mcpJson} (preserved untouched)`
         );
       }
+
+      const prevIdx = manifest.installedAgents.findIndex((x) => x.id === agent.id);
+      const agentSnap = {
+        id: agent.id,
+        tier: agent.tier,
+        skillsDir: agent.skillsDir,
+        rulesFile: agent.rulesFile,
+        ...(agent.altRulesFile ? { altRulesFile: agent.altRulesFile } : {}),
+        ...(agent.hooksDir ? { hooksDir: agent.hooksDir } : {}),
+        ...(agent.hooksJson ? { hooksJson: agent.hooksJson } : {}),
+        ...(agent.settingsJson ? { settingsJson: agent.settingsJson } : {}),
+        ...(agent.mcpJson ? { mcpJson: agent.mcpJson } : {})
+      };
+      if (prevIdx >= 0) manifest.installedAgents[prevIdx] = agentSnap;
+      else manifest.installedAgents.push(agentSnap);
     }
   }
-  return { agents: agents.map((a) => a.id), actions };
+
+  if (!dryRun && agents.length > 0) {
+    for (const abs of touchedFiles) {
+      if (fs.existsSync(abs) && manifest.files[abs]) {
+        manifest.files[abs].sha256AfterInstall = sha256Buffer(fs.readFileSync(abs));
+      }
+    }
+    manifest.createdDirs = [...createdDirsSet];
+    manifest.updatedAt = new Date().toISOString();
+    saveInstallManifest(homeDir, manifest);
+  }
+
+  return {
+    agents: agents.map((a) => a.id),
+    agentDetails: agents.map((a) => ({ id: a.id, tier: a.tier, isFallback: Boolean(a.isFallback) })),
+    actions
+  };
 }
 
 /**
@@ -549,17 +720,49 @@ export function initProject({ repoRoot, targetDir = process.cwd(), dryRun = fals
     const hookGitignore = path.join(skillDst, "hook", ".gitignore");
     fs.mkdirSync(path.dirname(hookGitignore), { recursive: true });
     fs.writeFileSync(hookGitignore, "*\n!.gitignore\n!skill-rules.json\n", "utf8");
-    upsertRuleBlock(agentsMd, false);
-    upsertRuleBlock(cursorRule, true);
-    upsertRuleBlock(copilotMd, false);
+    upsertRuleBlock(agentsMd, false, TIER_C_STANDING_RULE_SNIPPET);
+    upsertRuleBlock(cursorRule, true, STANDING_RULE_BLOCK);
+    upsertRuleBlock(copilotMd, false, TIER_C_STANDING_RULE_SNIPPET);
   }
 
   return { targetDir, actions };
 }
 
-export function uninstallAll({ homeDir = os.homedir(), dryRun = false } = {}) {
-  const agents = detectAgents(homeDir);
+export function uninstallAll({ homeDir = os.homedir(), dryRun = false, exactRestoreNewFiles = false } = {}) {
+  const manifest = loadInstallManifest(homeDir);
+  const detected = detectAgents(homeDir);
+  const agentMap = new Map(detected.map((a) => [a.id, a]));
+  if (Array.isArray(manifest?.installedAgents)) {
+    for (const snapAgent of manifest.installedAgents) {
+      if (snapAgent?.id && !agentMap.has(snapAgent.id)) {
+        agentMap.set(snapAgent.id, snapAgent);
+      }
+    }
+  }
+  const agents = [...agentMap.values()];
   const actions = [];
+
+  const restoreFileFromManifest = (filePath, fallbackFn) => {
+    if (!filePath) return;
+    const abs = path.resolve(filePath);
+    const snap = manifest?.files?.[abs];
+    if (snap && fs.existsSync(abs)) {
+      const curSha = sha256Buffer(fs.readFileSync(abs));
+      if (curSha === snap.sha256AfterInstall) {
+        if (snap.existed && typeof snap.originalBase64 === "string") {
+          fs.writeFileSync(abs, Buffer.from(snap.originalBase64, "base64"));
+          return "restored-exact";
+        }
+        if (!snap.existed && (!snap.isJson || exactRestoreNewFiles)) {
+          fs.rmSync(abs, { force: true });
+          return "removed-created";
+        }
+      }
+    }
+    if (fallbackFn) fallbackFn();
+    return "cleaned-surgical";
+  };
+
   for (const agent of agents) {
     const skillDst = path.join(agent.skillsDir, "search-first");
     if (fs.existsSync(skillDst)) {
@@ -568,15 +771,17 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false } = {}) {
     }
     actions.push(`[${agent.id}] clean rule  -> ${agent.rulesFile}`);
     if (!dryRun) {
-      removeRuleBlock(agent.rulesFile);
+      restoreFileFromManifest(agent.rulesFile, () => removeRuleBlock(agent.rulesFile));
       if (agent.altRulesFile && agent.altRulesFile !== agent.rulesFile) {
-        removeRuleBlock(agent.altRulesFile);
+        restoreFileFromManifest(agent.altRulesFile, () => removeRuleBlock(agent.altRulesFile));
       }
     }
 
     if (agent.mcpJson && fs.existsSync(agent.mcpJson)) {
       actions.push(`[${agent.id}] unregister mcp -> ${agent.mcpJson}`);
-      if (!dryRun) removeMcpServerEntry(agent.mcpJson);
+      if (!dryRun) {
+        restoreFileFromManifest(agent.mcpJson, () => removeMcpServerEntry(agent.mcpJson));
+      }
     }
 
     if (agent.id === "antigravity") {
@@ -590,13 +795,15 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false } = {}) {
       if (agent.hooksJson && fs.existsSync(agent.hooksJson)) {
         actions.push(`[${agent.id}] unregister hook -> ${agent.hooksJson}`);
         if (!dryRun) {
-          try {
-            const cfg = JSON.parse(fs.readFileSync(agent.hooksJson, "utf8"));
-            delete cfg["search-first-planner"];
-            fs.writeFileSync(agent.hooksJson, JSON.stringify(cfg, null, 2) + "\n", "utf8");
-          } catch {
-            // ignore
-          }
+          restoreFileFromManifest(agent.hooksJson, () => {
+            try {
+              const cfg = JSON.parse(fs.readFileSync(agent.hooksJson, "utf8"));
+              delete cfg["search-first-planner"];
+              fs.writeFileSync(agent.hooksJson, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+            } catch {
+              // ignore
+            }
+          });
         }
       }
     }
@@ -612,48 +819,67 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false } = {}) {
       if (agent.settingsJson && fs.existsSync(agent.settingsJson)) {
         actions.push(`[${agent.id}] unregister hook -> ${agent.settingsJson}`);
         if (!dryRun) {
-          const loaded = readConfigJsonSafe(agent.settingsJson);
-          if (loaded.ok) {
-            const cfg = loaded.data;
-            let changed = false;
-            if (Array.isArray(cfg?.hooks?.UserPromptSubmit)) {
-              cfg.hooks.UserPromptSubmit = cfg.hooks.UserPromptSubmit.filter(
-                (entry) =>
-                  !(
-                    Array.isArray(entry?.hooks) &&
-                    entry.hooks.some(
-                      (h) => typeof h?.command === "string" && h.command.includes("search_first_user_prompt_submit.mjs")
+          restoreFileFromManifest(agent.settingsJson, () => {
+            const loaded = readConfigJsonSafe(agent.settingsJson);
+            if (loaded.ok) {
+              const cfg = loaded.data;
+              let changed = false;
+              if (Array.isArray(cfg?.hooks?.UserPromptSubmit)) {
+                cfg.hooks.UserPromptSubmit = cfg.hooks.UserPromptSubmit.filter(
+                  (entry) =>
+                    !(
+                      Array.isArray(entry?.hooks) &&
+                      entry.hooks.some(
+                        (h) => typeof h?.command === "string" && h.command.includes("search_first_user_prompt_submit.mjs")
+                      )
                     )
-                  )
-              );
-              changed = true;
-            }
-            if (Array.isArray(cfg?.hooks?.PostToolUse)) {
-              cfg.hooks.PostToolUse = cfg.hooks.PostToolUse.filter(
-                (entry) =>
-                  !(
-                    Array.isArray(entry?.hooks) &&
-                    entry.hooks.some(
-                      (h) => typeof h?.command === "string" && h.command.includes("search_first_post_tool_use.mjs")
+                );
+                changed = true;
+              }
+              if (Array.isArray(cfg?.hooks?.PostToolUse)) {
+                cfg.hooks.PostToolUse = cfg.hooks.PostToolUse.filter(
+                  (entry) =>
+                    !(
+                      Array.isArray(entry?.hooks) &&
+                      entry.hooks.some(
+                        (h) => typeof h?.command === "string" && h.command.includes("search_first_post_tool_use.mjs")
+                      )
                     )
-                  )
-              );
-              changed = true;
-            }
-            if (Array.isArray(cfg?.hooks?.PreToolUse)) {
-              cfg.hooks.PreToolUse = cfg.hooks.PreToolUse.filter(
-                (entry) =>
-                  !(
-                    Array.isArray(entry?.hooks) &&
-                    entry.hooks.some(
-                      (h) => typeof h?.command === "string" && h.command.includes("search_first_pre_tool_use.mjs")
+                );
+                changed = true;
+              }
+              if (Array.isArray(cfg?.hooks?.PreToolUse)) {
+                cfg.hooks.PreToolUse = cfg.hooks.PreToolUse.filter(
+                  (entry) =>
+                    !(
+                      Array.isArray(entry?.hooks) &&
+                      entry.hooks.some(
+                        (h) => typeof h?.command === "string" && h.command.includes("search_first_pre_tool_use.mjs")
+                      )
                     )
-                  )
-              );
-              changed = true;
+                );
+                changed = true;
+              }
+              if (changed) writeAtomicSecure(agent.settingsJson, JSON.stringify(cfg, null, 2) + "\n");
             }
-            if (changed) writeAtomicSecure(agent.settingsJson, JSON.stringify(cfg, null, 2) + "\n");
+          });
+        }
+      }
+    }
+  }
+
+  if (!dryRun && manifest) {
+    const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
+    if (fs.existsSync(manifestPath)) fs.rmSync(manifestPath, { force: true });
+    if (Array.isArray(manifest.createdDirs)) {
+      const sortedDirs = [...manifest.createdDirs].sort((a, b) => b.length - a.length);
+      for (const dir of sortedDirs) {
+        try {
+          if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) {
+            fs.rmdirSync(dir);
           }
+        } catch {
+          // non-empty or permission issue — leave untouched
         }
       }
     }

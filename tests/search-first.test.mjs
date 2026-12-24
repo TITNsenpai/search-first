@@ -84,7 +84,15 @@ import {
 } from "../src/semantic.mjs";
 import { resolveClarifiedPrompt } from "../src/memory.mjs";
 import { isIndexStale, isSyncCheckFresh, touchSyncCheckStamp } from "../src/autosync.mjs";
-import { installAll, uninstallAll, initProject } from "../src/installer.mjs";
+import {
+  detectAgents,
+  AGENT_CAPABILITY_TIERS,
+  TIER_C_STANDING_RULE_SNIPPET,
+  INSTALL_MANIFEST_NAME,
+  installAll,
+  uninstallAll,
+  initProject
+} from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules, auditSkillBundle } from "../src/auditor.mjs";
 import { createMcpHandler } from "../src/mcp_server.mjs";
@@ -4373,5 +4381,98 @@ test("v15.0 Phase 4: Outcome ledger, cold-start fairness, decay/hash stability, 
     assert.equal(agg.skills[0].skillId, "skill-beta");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("v15.0 Phase 5: Tier A-D capability matrix, <=200-tok Tier C snippet, Muse/unknown up+undo byte-for-byte & doctor checks", () => {
+  // 1. Standing rule snippet fits <= 200 tokens INCLUDING markers and is host-agnostic
+  const snippetTokens = estimateTokens(TIER_C_STANDING_RULE_SNIPPET);
+  assert.ok(snippetTokens <= 200, `Tier C snippet must be <= 200 tokens, got ${snippetTokens}`);
+  assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("T0") && TIER_C_STANDING_RULE_SNIPPET.includes("T1") && TIER_C_STANDING_RULE_SNIPPET.includes("T2"));
+  assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("search_capabilities") && TIER_C_STANDING_RULE_SNIPPET.includes("get_skill_instructions"));
+  assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("anti-triggers"));
+  assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("failure or domain shift"));
+  assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("verify-contract"));
+  assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("Skill lookup skipped:"));
+  assert.ok(!/antigravity|claude|cursor/i.test(TIER_C_STANDING_RULE_SNIPPET), "Tier C snippet must stay host-agnostic");
+  assert.ok(AGENT_CAPABILITY_TIERS.A && AGENT_CAPABILITY_TIERS.B && AGENT_CAPABILITY_TIERS.C && AGENT_CAPABILITY_TIERS.D);
+
+  // 2. Tier detection across A, B, C (incl. Muse) and unknown fallback
+  const tierHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-p5-tiers-"));
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-p5-empty-"));
+  const museHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-p5-muse-"));
+  const cli = path.join(REPO_ROOT, "bin", "search-first.mjs");
+  try {
+    fs.mkdirSync(path.join(tierHome, ".gemini", "config"), { recursive: true });
+    fs.mkdirSync(path.join(tierHome, ".claude"), { recursive: true });
+    fs.mkdirSync(path.join(tierHome, ".cursor"), { recursive: true });
+    fs.mkdirSync(path.join(tierHome, ".muse"), { recursive: true });
+    const detected = detectAgents(tierHome);
+    const byId = new Map(detected.map((a) => [a.id, a]));
+    assert.equal(byId.get("antigravity")?.tier, "A");
+    assert.equal(byId.get("claude-code")?.tier, "A");
+    assert.equal(byId.get("cursor")?.tier, "B");
+    assert.equal(byId.get("muse")?.tier, "C");
+
+    assert.deepEqual(detectAgents(emptyHome), [], "Default detectAgents must remain empty on unknown home");
+    const fallback = detectAgents(emptyHome, { fallbackUnknownToTierC: true });
+    assert.equal(fallback.length, 1);
+    assert.equal(fallback[0].id, "generic-tier-c");
+    assert.equal(fallback[0].tier, "C");
+
+    // 3. Fake Muse home: pre-existing CRLF AGENTS.md + broken user skill (must NEVER be modified/moved by `up`)
+    const museDir = path.join(museHome, ".muse");
+    const museBrokenDir = path.join(museDir, "skills", "custom-broken");
+    fs.mkdirSync(museBrokenDir, { recursive: true });
+    const origAgentsBuf = Buffer.from("# My Muse Rules\r\n- Always keep tests green.\r\n", "utf8");
+    const origBrokenContent = "# Broken skill without frontmatter\nJust plain notes.\n";
+    fs.writeFileSync(path.join(museDir, "AGENTS.md"), origAgentsBuf);
+    fs.writeFileSync(path.join(museBrokenDir, "SKILL.md"), origBrokenContent, "utf8");
+
+    const museEnv = { ...process.env, USERPROFILE: museHome, HOME: museHome, SEARCH_FIRST_HOME: museHome };
+    const dryOut = execFileSync(process.execPath, [cli, "up", "--dry-run"], { env: museEnv, encoding: "utf8" });
+    assert.ok(dryOut.includes("muse (Tier C)") && dryOut.includes("DRY RUN"));
+    assert.equal(fs.existsSync(path.join(museDir, "skills", "search-first")), false, "dry-run must write nothing");
+
+    const upOut = execFileSync(process.execPath, [cli, "up"], { env: museEnv, encoding: "utf8" });
+    assert.ok(upOut.includes("tier-enforcement") && upOut.includes("contract-coverage") && upOut.includes("outcome-ledger"));
+    assert.equal(
+      fs.readFileSync(path.join(museBrokenDir, "SKILL.md"), "utf8"),
+      origBrokenContent,
+      "`up` must NEVER edit or move user skills"
+    );
+    assert.ok(fs.readFileSync(path.join(museDir, "AGENTS.md"), "utf8").includes("search-first:standing-rule"));
+    assert.ok(fs.existsSync(path.join(museHome, INSTALL_MANIFEST_NAME)));
+
+    // Verify doctor directly reports new Phase 5 checks
+    const doc = runDoctor({ homeDir: museHome, dataDir: path.join(museDir, "skills", "search-first", "hook") });
+    const docNames = new Set(doc.checks.map((c) => c.name));
+    assert.ok(docNames.has("tier-enforcement"));
+    assert.ok(docNames.has("contract-coverage"));
+    assert.ok(docNames.has("outcome-ledger"));
+    assert.ok(doc.checks.find((c) => c.name === "tier-enforcement").detail.includes("Tier C (muse)"));
+
+    // Undo restores pre-existing CRLF AGENTS.md byte-for-byte
+    execFileSync(process.execPath, [cli, "undo", "--yes"], { env: museEnv, encoding: "utf8" });
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(museDir, "AGENTS.md")), origAgentsBuf), 0);
+    assert.equal(fs.existsSync(path.join(museDir, "skills", "search-first")), false);
+    assert.equal(fs.existsSync(path.join(museHome, INSTALL_MANIFEST_NAME)), false);
+
+    // 4. Completely unknown fake Tier C home: `up` installs generic-tier-c, `undo --yes` leaves home empty byte-for-byte
+    const emptyEnv = { ...process.env, USERPROFILE: emptyHome, HOME: emptyHome, SEARCH_FIRST_HOME: emptyHome };
+    const upEmpty = execFileSync(process.execPath, [cli, "up"], { env: emptyEnv, encoding: "utf8" });
+    assert.ok(upEmpty.includes("generic-tier-c (Tier C)"));
+    assert.ok(fs.existsSync(path.join(emptyHome, "AGENTS.md")));
+    assert.ok(fs.existsSync(path.join(emptyHome, ".agents", "skills", "search-first", "SKILL.md")));
+
+    const emptyDoc = runDoctor({ homeDir: emptyHome });
+    assert.ok(emptyDoc.checks.find((c) => c.name === "tier-enforcement").detail.includes("generic-tier-c"));
+
+    execFileSync(process.execPath, [cli, "undo", "--yes"], { env: emptyEnv, encoding: "utf8" });
+    assert.deepEqual(fs.readdirSync(emptyHome), [], "undo --yes must remove every file/dir created on unknown Tier C home");
+  } finally {
+    fs.rmSync(tierHome, { recursive: true, force: true });
+    fs.rmSync(emptyHome, { recursive: true, force: true });
+    fs.rmSync(museHome, { recursive: true, force: true });
   }
 });
