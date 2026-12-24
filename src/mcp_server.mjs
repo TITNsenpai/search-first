@@ -62,6 +62,13 @@ import {
   verifySkillContract,
   arbitrateConflicts
 } from "./contracts.mjs";
+import {
+  readOutcomeEvents,
+  recordOutcomeEvent,
+  computeOutcomeAdjustment,
+  recordCorrectionEvalCase,
+  resolveRankingWeights
+} from "./outcomes.mjs";
 
 const PROTOCOL_DEFAULT = "2024-11-05";
 
@@ -448,6 +455,8 @@ export function rankCapabilities(
     cwd = null,
     workspaceContext = null,
     taskSignals = null,
+    outcomeEvents = null,
+    rankingWeights = null,
     outMeta = null
   } = {}
 ) {
@@ -455,6 +464,7 @@ export function rankCapabilities(
   const q = String(query || "").trim();
   if (!q) return docs.filter((d) => !kind || (d.kind || "skill") === kind).slice(0, limit);
   if (docs.length === 0) return [];
+  const weights = resolveRankingWeights(rankingWeights || workspaceContext?.teamPolicy?.rankingWeights || null);
 
   // Phase 1 — Task State & Contract-Fit pre-evaluation (anti-trigger hard exclusion)
   const hasAnyContract = docs.some((d) => Boolean(d?.contract));
@@ -678,13 +688,24 @@ export function rankCapabilities(
     }
     const reqSlots = numSlots >= minMatchedSlots ? minMatchedSlots : 1;
     const cFit = contractFitByIdx.get(di) || null;
+    total *= weights.lexicalWeight;
     if (cFit && cFit.hasTriggerHit && cFit.fitScore > 0) {
-      total += 25 + cFit.fitScore;
+      total += (25 + cFit.fitScore) * weights.contractWeight;
     } else if (cFit && cFit.missingPreconditions?.length > 0 && cFit.fitScore < 0) {
-      total += cFit.fitScore;
+      total += cFit.fitScore * weights.contractWeight;
+    }
+    let outcomeDelta = 0;
+    if (Array.isArray(outcomeEvents) && outcomeEvents.length > 0) {
+      outcomeDelta = computeOutcomeAdjustment(outcomeEvents, d.id, {
+        currentSkillHash: d.skillHash || null,
+        taskSignals,
+        projectType: workspaceContext?.projectType || null,
+        rankingWeights: weights
+      }).outcomeDelta;
+      total += outcomeDelta;
     }
     if ((cFit && cFit.hasTriggerHit && cFit.fitScore > 0) || (total >= minScore && (matchedSlots >= reqSlots || fullIdHit))) {
-      scored.push({ d, sc: total, fullIdHit, cFit, matchedTokens: [...bySlot.keys()].map((si) => [...slots[si].keys()][0]).filter(Boolean) });
+      scored.push({ d, sc: total, fullIdHit, cFit, outcomeDelta, matchedTokens: [...bySlot.keys()].map((si) => [...slots[si].keys()][0]).filter(Boolean) });
     }
   }
 
@@ -696,7 +717,15 @@ export function rankCapabilities(
       const d = docs[di];
       if (!d || (kind && (d.kind || "skill") !== kind)) continue;
       seenDocIndices.add(di);
-      scored.push({ d, sc: 25 + cFit.fitScore, fullIdHit: false, cFit, matchedTokens: cFit.matchedClauses });
+      const outcomeDelta = Array.isArray(outcomeEvents) && outcomeEvents.length > 0
+        ? computeOutcomeAdjustment(outcomeEvents, d.id, {
+            currentSkillHash: d.skillHash || null,
+            taskSignals,
+            projectType: workspaceContext?.projectType || null,
+            rankingWeights: weights
+          }).outcomeDelta
+        : 0;
+      scored.push({ d, sc: (25 + cFit.fitScore) * weights.contractWeight + outcomeDelta, fullIdHit: false, cFit, outcomeDelta, matchedTokens: cFit.matchedClauses });
     }
   }
 
@@ -780,6 +809,8 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
   const usagePath = path.join(hookDir, "usage-memory.json");
   const indexPath = path.join(hookDir, "skill-index.json");
   const trustPath = path.join(hookDir, "trusted-workspaces.json");
+  const outcomesPath = path.join(hookDir, "outcomes.jsonl");
+  const feedbackEvalPath = path.join(hookDir, "feedback-evals.json");
 
   let cachedIndex = null;
   let cachedIndexMtime = 0;
@@ -828,7 +859,8 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         workspaceContext,
         usageMemory,
         cwd,
-        taskSignals: args.task_signals || null
+        taskSignals: args.task_signals || null,
+        outcomeEvents: readOutcomeEvents(outcomesPath)
       });
 
       let recalledCore = "";
@@ -1006,14 +1038,31 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const actions = [];
       if (args.rejected_skill) {
         recordSkillPenalty(usagePath, String(args.rejected_skill));
+        recordOutcomeEvent(outcomesPath, {
+          skillId: String(args.rejected_skill),
+          outcome: args.expected_skill ? "correction" : "failure",
+          correctedTo: args.expected_skill ? String(args.expected_skill) : null,
+          source: "feedback"
+        });
         actions.push(`penalized:${args.rejected_skill}`);
       }
       if (args.expected_skill && args.prompt) {
         learnFromMiss(learnedPath, String(args.prompt), String(args.expected_skill));
         recordSkillUsage(usagePath, String(args.expected_skill));
+        const fbCase = recordCorrectionEvalCase(feedbackEvalPath, {
+          prompt: String(args.prompt),
+          wrongPick: args.rejected_skill ? String(args.rejected_skill) : null,
+          correctPick: String(args.expected_skill)
+        });
+        if (fbCase.added) actions.push(`eval-case:${fbCase.entry.name}`);
         actions.push(`learned:${args.expected_skill}`);
       } else if (args.expected_skill) {
         recordSkillUsage(usagePath, String(args.expected_skill));
+        recordOutcomeEvent(outcomesPath, {
+          skillId: String(args.expected_skill),
+          outcome: "success",
+          source: "feedback"
+        });
         actions.push(`reinforced:${args.expected_skill}`);
       }
       return {
@@ -1109,6 +1158,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         cwd: defaultCwd,
         workspaceContext: wsContextForRank,
         taskSignals: args.task_signals || null,
+        outcomeEvents: readOutcomeEvents(outcomesPath),
         outMeta: rankMeta
       };
       const skillKindFilter =
@@ -1356,7 +1406,17 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
           workspaceTrusted: wsTrusted,
           sessionId
         });
-        if (ver.hasContract) contractResults.push(ver);
+        if (ver.hasContract) {
+          contractResults.push(ver);
+          recordOutcomeEvent(outcomesPath, {
+            skillId: sid,
+            contractVersion: ver.contractVersion || null,
+            contractHash: ver.contractHash || null,
+            skillHash: ver.skillHash || null,
+            compliance: ver.status,
+            source: "verify_completion"
+          });
+        }
         if (file && fs.existsSync(file)) {
           try {
             const raw = fs.readFileSync(file, "utf8");

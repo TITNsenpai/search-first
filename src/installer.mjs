@@ -32,6 +32,7 @@ const ENGINE_FILES = [
   "security.mjs",
   "contracts.mjs",
   "jit.mjs",
+  "outcomes.mjs",
   "intent.mjs",
   "normalize.mjs",
   "semantic.mjs",

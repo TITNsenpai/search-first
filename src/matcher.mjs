@@ -39,6 +39,7 @@ import { assessAmbiguity } from "./clarifier.mjs";
 import { decodeCompactPath } from "./recall.mjs";
 import { boundPromptForRouting, isSafeRegexPattern } from "./security.mjs";
 import { buildTaskState, evaluateContractFit, explainContractPick } from "./contracts.mjs";
+import { computeOutcomeAdjustment, resolveRankingWeights } from "./outcomes.mjs";
 
 const LEVEL_RANK = { SUGGEST: 1, WARN: 2, BLOCK: 3 };
 const ARABIC_CHAR_RE = /[\u0600-\u06ff]/;
@@ -987,6 +988,7 @@ function finalizeBreakdown(candidates, intent, { prunedByContract = [], explanat
       contractFitScore: c.contractFitScore ?? undefined,
       matchedContractClauses: c.matchedContractClauses?.length ? c.matchedContractClauses : undefined,
       missingPreconditions: c.missingPreconditions?.length ? c.missingPreconditions : undefined,
+      outcomeDelta: c.outcomeDelta ?? undefined,
       distinctSourceHits: c.distinctSourceHits ?? undefined,
       distinctDomainHits: c.distinctDomainHits ?? undefined,
       ruleScore: c.ruleScore ?? undefined,
@@ -1016,7 +1018,9 @@ export function matchCapabilities(
     precomputedIntent = null,
     precomputedRuleResult = null,
     cwd = null,
-    taskSignals = null
+    taskSignals = null,
+    outcomeEvents = null,
+    rankingWeights = null
   } = {}
 ) {
   const start = performance.now();
@@ -1364,6 +1368,7 @@ export function matchCapabilities(
   }
 
   // Phase 1 — Contract-Fit Evaluation & Anti-Trigger Hard Exclusion
+  const weights = resolveRankingWeights(rankingWeights || workspaceContext?.teamPolicy?.rankingWeights || null);
   const prunedByContract = [];
   const hasAnyContract =
     !fastPathOnly &&
@@ -1389,10 +1394,10 @@ export function matchCapabilities(
         continue;
       }
       if (fit.hasTriggerHit && fit.fitScore > 0) {
-        const contractPriority = Number((30 + fit.fitScore).toFixed(3));
+        const contractPriority = Number(((30 + fit.fitScore) * weights.contractWeight).toFixed(3));
         if (merged.has(docId)) {
           const ex = merged.get(docId);
-          ex.score = Number((ex.score + contractPriority).toFixed(3));
+          ex.score = Number((ex.score * weights.lexicalWeight + contractPriority).toFixed(3));
           ex.contractFitScore = fit.fitScore;
           ex.matchedContractClauses = fit.matchedClauses;
           ex.missingPreconditions = fit.missingPreconditions;
@@ -1451,6 +1456,18 @@ export function matchCapabilities(
       if (habit !== 0) {
         delta += habit;
         cand.habitBoost = habit;
+      }
+    }
+    if (Array.isArray(outcomeEvents) && outcomeEvents.length > 0) {
+      const adj = computeOutcomeAdjustment(outcomeEvents, cand.id, {
+        currentSkillHash: cand.skillHash || getDocById(bm25Index, cand.id)?.skillHash || null,
+        taskSignals,
+        projectType,
+        rankingWeights: weights
+      });
+      if (adj.outcomeDelta !== 0) {
+        delta += adj.outcomeDelta;
+        cand.outcomeDelta = adj.outcomeDelta;
       }
     }
     if (delta !== 0) {

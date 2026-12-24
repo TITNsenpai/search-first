@@ -17,6 +17,13 @@ import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
 import { lintSkillContracts, verifySkillContract, parseSkillContract, arbitrateConflicts } from "../src/contracts.mjs";
 import { evaluateJitEvent } from "../src/jit.mjs";
+import {
+  recordOutcomeEvent,
+  readOutcomeEvents,
+  aggregateSkillOutcomes,
+  recordCorrectionEvalCase,
+  loadFeedbackEvalCases
+} from "../src/outcomes.mjs";
 import { startMcpStdioServer, resolveDataPaths, createMcpHandler } from "../src/mcp_server.mjs";
 import { resolveSkillFile, extractSkillCore } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, SEARCH_FIRST_VERSION, SEARCH_FIRST_SHORT_VERSION } from "../src/capsule.mjs";
@@ -65,6 +72,8 @@ const TELEMETRY_PATH = path.join(HOOK_DIR, "telemetry.json");
 const TRUST_PATH = path.join(HOOK_DIR, "trusted-workspaces.json");
 const APPROVALS_PATH = path.join(HOOK_DIR, "approvals.json");
 const AUDIT_PATH = path.join(HOOK_DIR, "audit-events.jsonl");
+const OUTCOMES_PATH = path.join(HOOK_DIR, "outcomes.jsonl");
+const FEEDBACK_EVAL_PATH = path.join(HOOK_DIR, "feedback-evals.json");
 const BENCHMARK_PATH = path.join(REPO_ROOT, "evals", "benchmark.json");
 const LEDGER_PATH = path.join(REPO_ROOT, "evals", "ledger.md");
 
@@ -174,8 +183,9 @@ function formatExplainLines(res, { indent = "" } = {}) {
   } else {
     for (const c of cands) {
       const cMeta = c.contractFitScore !== undefined ? ` contractFit=${c.contractFitScore}` : "";
+      const oMeta = c.outcomeDelta !== undefined && c.outcomeDelta !== 0 ? ` outcomeDelta=${c.outcomeDelta}` : "";
       lines.push(
-        `${indent}- ${c.id} (${c.kind}, source=${c.source}, score=${c.score})${cMeta} | distinctSourceHits=${c.distinctSourceHits ?? "-"} distinctDomainHits=${c.distinctDomainHits ?? "-"} | ruleScore=${c.ruleScore ?? "-"} bm25Score=${c.bm25Score ?? "-"} semanticScore=${c.semanticScore ?? "-"} habitBoost=${c.habitBoost ?? "-"} contextBoost=${c.contextBoost ?? "-"} | matched=[${(c.matched || []).join(", ")}]`
+        `${indent}- ${c.id} (${c.kind}, source=${c.source}, score=${c.score})${cMeta}${oMeta} | distinctSourceHits=${c.distinctSourceHits ?? "-"} distinctDomainHits=${c.distinctDomainHits ?? "-"} | ruleScore=${c.ruleScore ?? "-"} bm25Score=${c.bm25Score ?? "-"} semanticScore=${c.semanticScore ?? "-"} habitBoost=${c.habitBoost ?? "-"} contextBoost=${c.contextBoost ?? "-"} | matched=[${(c.matched || []).join(", ")}]`
       );
     }
   }
@@ -203,6 +213,8 @@ Quickest Start (One Command):
                                          Run engine checks & collect attested evidence (pass/fail/unverifiable)
   search-first jit [--error "..."] [--file "..."] [--phase "..."] [--command "..."] [--cwd <dir>] [--scope <id>] [--json]
                                          Evaluate rate-limited event-driven JIT capsule injection
+  search-first outcomes [--skill <id>] [--json] | record --skill <id> --result success|failure|correction [--compliance pass|fail|unverifiable] [--correct-skill <id>] [--prompt "..."]
+                                         Local outcome ledger statistics & correction-to-eval recording
   search-first approve --tool <name> --command "<exact cmd>" [--ttl N] | --list
                                          Single-use SHA-256 exact-call approval for PreToolUse gate
   search-first audit-log [--limit N] [--event <type>]
@@ -379,6 +391,7 @@ if (cmd === "up") {
 } else if (cmd === "eval") {
   const explain = args.includes("--explain");
   const holdout = args.includes("--holdout");
+  const noFeedback = args.includes("--no-feedback");
   const fileIdx = args.indexOf("--file");
   const evalFile =
     fileIdx >= 0
@@ -386,37 +399,61 @@ if (cmd === "up") {
       : holdout
         ? path.join(REPO_ROOT, "evals", "holdout.json")
         : BENCHMARK_PATH;
-  const cases = loadJsonSafe(evalFile) || [];
-  let top1 = 0, top1Total = 0, noneViolations = 0;
+  const baseCases = loadJsonSafe(evalFile) || [];
+  const feedbackCases = noFeedback ? [] : loadFeedbackEvalCases(FEEDBACK_EVAL_PATH);
   const rulesConfig = loadJsonSafe(RULES_PATH);
   const bm25Index = loadJsonSafe(INDEX_PATH);
-  let passed = 0;
+  const outcomeEvents = readOutcomeEvents(OUTCOMES_PATH);
   const latencies = [];
 
-  for (const tc of cases) {
-    const res = matchCapabilities(tc.prompt, { rulesConfig, bm25Index });
-    latencies.push(res.latencyMs);
-    const ids = res.candidates.map((c) => c.id);
-    const guardIds = res.guardrails.map((g) => g.id);
-    const pbIds = (res.playbooks || []).map((p) => p.id);
-    let ok = true;
+  const runSuiteCases = (suiteCases) => {
+    let p = 0, t1 = 0, t1Tot = 0, fpViol = 0;
+    for (const tc of suiteCases) {
+      const res = matchCapabilities(tc.prompt, { rulesConfig, bm25Index, outcomeEvents });
+      latencies.push(res.latencyMs);
+      const ids = res.candidates.map((c) => c.id);
+      const guardIds = res.guardrails.map((g) => g.id);
+      const pbIds = (res.playbooks || []).map((pb) => pb.id);
+      let ok = true;
 
-    if (tc.expectSimple) {
-      ok = res.simpleTurn === true && ids.length === 0;
-    } else {
-      if (tc.expectAny && !tc.expectAny.some((e) => ids.includes(e))) ok = false;
-      if (tc.expectAny) { top1Total++; if (ids.length && tc.expectAny.includes(ids[0])) top1++; }
-      if (tc.expectNone && tc.expectNone.some((e) => ids.includes(e))) { ok = false; noneViolations++; }
-      if (tc.expectGuardrail && !guardIds.includes(tc.expectGuardrail)) ok = false;
-      if (tc.expectPlaybook && !pbIds.includes(tc.expectPlaybook)) ok = false;
+      if (tc.expectSimple) {
+        ok = res.simpleTurn === true && ids.length === 0;
+      } else {
+        if (tc.expectAny && !tc.expectAny.some((e) => ids.includes(e))) ok = false;
+        if (tc.expectAny) { t1Tot++; if (ids.length && tc.expectAny.includes(ids[0])) t1++; }
+        if (tc.expectNone && tc.expectNone.some((e) => ids.includes(e))) { ok = false; fpViol++; }
+        if (tc.forbidTop1 && ids.length > 0 && tc.forbidTop1.includes(ids[0])) { ok = false; fpViol++; }
+        if (tc.wrongPick && tc.correctPick && ids.includes(tc.wrongPick)) {
+          const cIdx = ids.indexOf(tc.correctPick);
+          const wIdx = ids.indexOf(tc.wrongPick);
+          if (cIdx === -1 || wIdx < cIdx) { ok = false; fpViol++; }
+        }
+        if (tc.expectGuardrail && !guardIds.includes(tc.expectGuardrail)) ok = false;
+        if (tc.expectPlaybook && !pbIds.includes(tc.expectPlaybook)) ok = false;
+      }
+      if (ok) p++;
+      console.log(`${ok ? "PASS" : "FAIL"} | ${tc.name.padEnd(24)} | ${res.latencyMs.toFixed(2)}ms | matches=[${ids.join(", ")}]${pbIds.length ? ` playbooks=[${pbIds.join(", ")}]` : ""}${guardIds.length ? ` guards=[${guardIds.join(", ")}]` : ""}`);
+      if (explain) {
+        for (const line of formatExplainLines(res, { indent: "  " })) console.log(line);
+      }
     }
-    if (ok) passed++;
-    console.log(`${ok ? "PASS" : "FAIL"} | ${tc.name.padEnd(24)} | ${res.latencyMs.toFixed(2)}ms | matches=[${ids.join(", ")}]${pbIds.length ? ` playbooks=[${pbIds.join(", ")}]` : ""}${guardIds.length ? ` guards=[${guardIds.join(", ")}]` : ""}`);
-    if (explain) {
-      for (const line of formatExplainLines(res, { indent: "  " })) console.log(line);
-    }
-  }
+    return { passed: p, total: suiteCases.length, top1: t1, top1Total: t1Tot, noneViolations: fpViol };
+  };
+
+  const baseStats = runSuiteCases(baseCases);
+  const fbStats = feedbackCases.length > 0 ? runSuiteCases(feedbackCases) : { passed: 0, total: 0, top1: 0, top1Total: 0, noneViolations: 0 };
+  const totalPassed = baseStats.passed + fbStats.passed;
+  const totalCases = baseStats.total + fbStats.total;
+  const top1 = baseStats.top1 + fbStats.top1;
+  const top1Total = baseStats.top1Total + fbStats.top1Total;
+  const noneViolations = baseStats.noneViolations + fbStats.noneViolations;
+
   if (top1Total) console.log(`\nTop-1 accuracy: ${top1}/${top1Total} (${((top1 / top1Total) * 100).toFixed(1)}%) | Top-3 (pass) accuracy counted in Score | false-positive violations: ${noneViolations}`);
+  if (feedbackCases.length > 0) {
+    console.log(
+      `Without feedback cases: ${baseStats.passed}/${baseStats.total} (${((baseStats.passed / Math.max(1, baseStats.total)) * 100).toFixed(1)}%) | With feedback cases (${fbStats.total}): ${totalPassed}/${totalCases} (${((totalPassed / Math.max(1, totalCases)) * 100).toFixed(1)}%)`
+    );
+  }
   const warmLatencies = latencies.slice(1).sort((a, b) => a - b);
   const warmAvg = warmLatencies.reduce((s, v) => s + v, 0) / Math.max(1, warmLatencies.length);
   latencies.sort((a, b) => a - b);
@@ -424,9 +461,9 @@ if (cmd === "up") {
   const idxKb = fs.existsSync(INDEX_PATH) ? (fs.statSync(INDEX_PATH).size / 1024).toFixed(1) : "0";
   const tp = runTokenProfile();
   console.log(
-    `\nScore: ${passed}/${cases.length} (${((passed / Math.max(1, cases.length)) * 100).toFixed(1)}%) | warm avg: ${warmAvg.toFixed(2)}ms | p95: ${p95.toFixed(2)}ms | index: ${idxKb} KB | avg tokens: ${tp.avgFirstTurnTokens} (turn 1) / ${tp.avgSessionRepeatTokens} (repeat) / 0 (steps 2..N)`
+    `\nScore: ${totalPassed}/${totalCases} (${((totalPassed / Math.max(1, totalCases)) * 100).toFixed(1)}%) | warm avg: ${warmAvg.toFixed(2)}ms | p95: ${p95.toFixed(2)}ms | index: ${idxKb} KB | avg tokens: ${tp.avgFirstTurnTokens} (turn 1) / ${tp.avgSessionRepeatTokens} (repeat) / 0 (steps 2..N)`
   );
-  process.exit(passed === cases.length ? 0 : 1);
+  process.exit(totalPassed === totalCases ? 0 : 1);
 } else if (cmd === "doctor") {
   const report = runDoctor({ dataDir: HOOK_DIR });
   for (const c of report.checks) {
@@ -445,11 +482,14 @@ if (cmd === "up") {
   for (const a of out.actions) console.log("  " + a);
 } else if (cmd === "miss") {
   const expIdx = args.indexOf("--expected");
+  const wrongIdx = args.indexOf("--wrong");
   const expected = expIdx >= 0 ? args[expIdx + 1] : "unknown";
-  const rawPrompt = (expIdx >= 0 ? args.slice(0, expIdx) : args).join(" ").trim();
+  const wrongPick = wrongIdx >= 0 ? args[wrongIdx + 1] : null;
+  const cutIdx = expIdx >= 0 ? expIdx : wrongIdx >= 0 ? wrongIdx : args.length;
+  const rawPrompt = args.slice(0, cutIdx).join(" ").trim();
   const safePrompt = redactSecretsAndPII(rawPrompt).replace(/[\r\n]+/g, " ").replace(/\|/g, "/").slice(0, 300);
   const date = new Date().toISOString().slice(0, 10);
-  const row = `| ${date} | ${safePrompt} | expected: ${expected} | hook-miss | open |\n`;
+  const row = `| ${date} | ${safePrompt} | expected: ${expected}${wrongPick ? ` (wrong: ${wrongPick})` : ""} | hook-miss | open |\n`;
   fs.mkdirSync(path.dirname(LEDGER_PATH), { recursive: true });
   if (!fs.existsSync(LEDGER_PATH)) {
     writeAtomicSecure(
@@ -459,13 +499,17 @@ if (cmd === "up") {
   }
   fs.appendFileSync(LEDGER_PATH, row, "utf8");
   const learned = learnFromMiss(LEARNED_PATH, rawPrompt, expected);
+  const fbCase = recordCorrectionEvalCase(FEEDBACK_EVAL_PATH, { prompt: rawPrompt, wrongPick, correctPick: expected });
+  if (wrongPick) {
+    recordOutcomeEvent(OUTCOMES_PATH, { skillId: wrongPick, outcome: "correction", correctedTo: expected, source: "cli-miss" });
+  }
   for (const agent of detectAgents()) {
     const installedHookDir = path.join(agent.skillsDir, "search-first", "hook");
     if (fs.existsSync(installedHookDir)) {
       learnFromMiss(path.join(installedHookDir, "learned-rules.json"), rawPrompt, expected);
     }
   }
-  console.log(`Logged miss to ${LEDGER_PATH} and auto-learned rule for "${expected}" (${learned?.triggers?.keywords?.join(", ") || "skipped-secret"})`);
+  console.log(`Logged miss to ${LEDGER_PATH} and auto-learned rule for "${expected}" (${learned?.triggers?.keywords?.join(", ") || "skipped-secret"}) | feedback-eval=${fbCase.added ? "added" : fbCase.reason}`);
 } else if (cmd === "memory") {
   const learned = loadLearnedRules(LEARNED_PATH);
   const usage = loadUsageMemory(USAGE_PATH);
@@ -655,6 +699,53 @@ if (cmd === "up") {
     process.exit(1);
   }
   process.stdout.write(text);
+} else if (cmd === "outcomes") {
+  const sub = args[0] === "record" ? "record" : "report";
+  const getFlag = (flag) => {
+    const i = args.indexOf(flag);
+    return i >= 0 && args[i + 1] ? args[i + 1] : "";
+  };
+  if (sub === "record") {
+    const skillId = getFlag("--skill");
+    const outcome = getFlag("--result") || getFlag("--outcome") || null;
+    const compliance = getFlag("--compliance") || null;
+    const correctSkill = getFlag("--correct-skill") || null;
+    const promptOpt = getFlag("--prompt") || "";
+    if (!skillId || (!outcome && !compliance)) {
+      console.error('Usage: search-first outcomes record --skill <id> --result success|failure|correction [--compliance pass|fail|unverifiable] [--correct-skill <id>] [--prompt "..."]');
+      process.exit(1);
+    }
+    const bm25Index = loadJsonSafe(INDEX_PATH);
+    const doc = bm25Index?.docs?.find((d) => d.id === skillId);
+    const ev = recordOutcomeEvent(OUTCOMES_PATH, {
+      skillId,
+      contractVersion: doc?.contractVersion || null,
+      contractHash: doc?.contractHash || null,
+      skillHash: doc?.skillHash || null,
+      compliance,
+      outcome,
+      correctedTo: correctSkill,
+      source: "cli"
+    });
+    let fb = null;
+    if (outcome === "correction" && correctSkill && promptOpt) {
+      fb = recordCorrectionEvalCase(FEEDBACK_EVAL_PATH, { prompt: promptOpt, wrongPick: skillId, correctPick: correctSkill });
+    }
+    console.log(JSON.stringify({ recorded: ev, ...(fb ? { feedbackEval: fb } : {}) }, null, 2));
+  } else {
+    const skillFilter = getFlag("--skill") || null;
+    const agg = aggregateSkillOutcomes(OUTCOMES_PATH, { skillId: skillFilter });
+    if (args.includes("--json")) {
+      console.log(JSON.stringify(agg, null, 2));
+    } else {
+      console.log(`Outcome ledger | events=${agg.totalEvents} | skills=${agg.skillCount} | weights=${JSON.stringify(agg.weights)}`);
+      for (const s of agg.skills) {
+        console.log(
+          `  ${s.skillId.padEnd(28)} | n=${String(s.selections).padStart(3)} | success=${s.successRate ?? "-"}% | compliance=${s.complianceRate ?? "-"}% | trend=${s.trend.padEnd(10)} | delta=${s.outcomeDelta >= 0 ? "+" : ""}${s.outcomeDelta}`
+        );
+      }
+    }
+  }
 } else if (cmd === "jit") {
   const getFlag = (flag) => {
     const i = args.indexOf(flag);
@@ -788,6 +879,16 @@ if (cmd === "up") {
     allowCommands,
     workspaceTrusted: isWorkspaceTrusted(TRUST_PATH, targetCwd)
   });
+  if (report.hasContract) {
+    recordOutcomeEvent(OUTCOMES_PATH, {
+      skillId: report.skillId,
+      contractVersion: report.contractVersion || null,
+      contractHash: report.contractHash || null,
+      skillHash: report.skillHash || null,
+      compliance: report.status,
+      source: "verify-contract"
+    });
+  }
   if (jsonFlag) {
     console.log(JSON.stringify(report, null, 2));
   } else {

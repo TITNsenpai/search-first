@@ -188,7 +188,11 @@ export function detectWorkspaceContext(cwd = process.cwd()) {
               }
             }))
           : [];
-        teamPolicy = { pinSkills, guardrails: safeGuards };
+        const rankingWeights =
+          rawPol.rankingWeights && typeof rawPol.rankingWeights === "object"
+            ? rawPol.rankingWeights
+            : null;
+        teamPolicy = { pinSkills, guardrails: safeGuards, ...(rankingWeights ? { rankingWeights } : {}) };
       }
     } catch {
       // ignore invalid .search-first.json

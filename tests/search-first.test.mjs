@@ -43,6 +43,14 @@ import {
 } from "../src/memory.mjs";
 import { extractSkillCore, extractSkillCapsule, measureCapsuleSavings, decodeCompactPath, resolveSkillFile } from "../src/recall.mjs";
 import { detectInflectionPoint, evaluateJitEvent, consumePendingJitCapsule, recordLoadedSkillForJit } from "../src/jit.mjs";
+import {
+  recordOutcomeEvent,
+  readOutcomeEvents,
+  computeOutcomeAdjustment,
+  aggregateSkillOutcomes,
+  recordCorrectionEvalCase,
+  loadFeedbackEvalCases
+} from "../src/outcomes.mjs";
 import { formatRoutingCapsule, estimateTokens, clipWords } from "../src/capsule.mjs";
 import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault, buildSlimTriggerDescription, isMangledSlimDescription } from "../src/vault.mjs";
 import { computeRoi } from "../src/roi.mjs";
@@ -4217,5 +4225,153 @@ test("v15.0 Phase 3: JIT inflection triggers, rate-limiting on Claude + Antigrav
     assert.ok(mcpCap.includes("[CAPSULE:") && mcpCap.includes("Zero-Downtime Index Tuning"));
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("v15.0 Phase 4: Outcome ledger, cold-start fairness, decay/hash stability, failing skill sinks & correction-to-eval dedup", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sf-p4-outcomes-"));
+  const outcomesPath = path.join(tmp, "outcomes.jsonl");
+  const fbPath = path.join(tmp, "feedback-evals.json");
+
+  try {
+    const nowMs = Date.parse("2026-12-24T12:00:00Z");
+
+    // 1. Cold-start fairness: brand-new skill gets outcomeDelta === 0
+    const cold = computeOutcomeAdjustment([], "brand-new-skill", { nowMs });
+    assert.equal(cold.outcomeDelta, 0);
+    assert.equal(cold.confidence, 0);
+    assert.equal(cold.trend, "cold-start");
+
+    // 2. Record failing events for `skill-alpha` and passing events for `skill-beta`
+    for (let i = 0; i < 6; i++) {
+      recordOutcomeEvent(outcomesPath, {
+        skillId: "skill-alpha",
+        skillHash: "hash-a-v1",
+        taskSignals: { files: ["app.sql"], signals: ["sql"] },
+        compliance: "fail",
+        outcome: "failure",
+        ts: new Date(nowMs - i * 3600_000).toISOString()
+      });
+      recordOutcomeEvent(outcomesPath, {
+        skillId: "skill-beta",
+        skillHash: "hash-b-v1",
+        taskSignals: { files: ["app.sql"], signals: ["sql"] },
+        compliance: "pass",
+        outcome: "success",
+        ts: new Date(nowMs - i * 3600_000).toISOString()
+      });
+    }
+    const events = readOutcomeEvents(outcomesPath);
+    const adjFail = computeOutcomeAdjustment(events, "skill-alpha", {
+      currentSkillHash: "hash-a-v1",
+      taskSignals: { files: ["app.sql"], signals: ["sql"] },
+      nowMs
+    });
+    const adjPass = computeOutcomeAdjustment(events, "skill-beta", {
+      currentSkillHash: "hash-b-v1",
+      taskSignals: { files: ["app.sql"], signals: ["sql"] },
+      nowMs
+    });
+    assert.ok(adjFail.outcomeDelta < 0, `Failing skill must have negative outcomeDelta, got ${adjFail.outcomeDelta}`);
+    assert.ok(adjPass.outcomeDelta > 0, `Passing skill must have positive outcomeDelta, got ${adjPass.outcomeDelta}`);
+    assert.equal(adjFail.successRate, 0);
+    assert.equal(adjFail.complianceRate, 0);
+    assert.equal(adjPass.successRate, 100);
+
+    // 3. Stale skillHash fades old failure impact
+    const adjRewritten = computeOutcomeAdjustment(events, "skill-alpha", {
+      currentSkillHash: "hash-a-v2",
+      taskSignals: { files: ["app.sql"], signals: ["sql"] },
+      nowMs
+    });
+    assert.ok(
+      Math.abs(adjRewritten.outcomeDelta) < Math.abs(adjFail.outcomeDelta),
+      `Changed skillHash must fade prior outcomes (${adjRewritten.outcomeDelta} vs ${adjFail.outcomeDelta})`
+    );
+
+    // 4. Time decay fades 90-day-old failures compared to fresh failures
+    const oldOnly = [
+      {
+        ts: new Date(nowMs - 90 * 86_400_000).toISOString(),
+        skillId: "skill-old",
+        outcome: "failure",
+        compliance: "fail"
+      }
+    ];
+    const freshOnly = [
+      {
+        ts: new Date(nowMs - 60_000).toISOString(),
+        skillId: "skill-old",
+        outcome: "failure",
+        compliance: "fail"
+      }
+    ];
+    const oldAdj = computeOutcomeAdjustment(oldOnly, "skill-old", { nowMs });
+    const freshAdj = computeOutcomeAdjustment(freshOnly, "skill-old", { nowMs });
+    assert.ok(Math.abs(oldAdj.outcomeDelta) < Math.abs(freshAdj.outcomeDelta), "Old failures must decay");
+
+    // 5. Ranking integration: failing skill sinks below cold-start/passing twin
+    const skDir = path.join(tmp, "skills");
+    fs.mkdirSync(path.join(skDir, "skill-alpha"), { recursive: true });
+    fs.mkdirSync(path.join(skDir, "skill-beta"), { recursive: true });
+    fs.writeFileSync(path.join(skDir, "skill-alpha", "SKILL.md"), "---\nname: skill-alpha\ndescription: Postgres schema tuning helper.\n---\n# Alpha\n", "utf8");
+    fs.writeFileSync(path.join(skDir, "skill-beta", "SKILL.md"), "---\nname: skill-beta\ndescription: Postgres schema tuning helper.\n---\n# Beta\n", "utf8");
+    const idx = scanCapabilities({ homeDir: tmp, cwd: tmp, extraDirs: [skDir] });
+    const matchRes = matchCapabilities("postgres schema tuning", { bm25Index: idx, outcomeEvents: events });
+    assert.equal(matchRes.candidates[0]?.id, "skill-beta");
+    const ranked = rankCapabilities("postgres schema tuning", idx, { outcomeEvents: events });
+    assert.equal(ranked[0]?.id, "skill-beta");
+
+    // 6. Correction-to-eval deduplication & secret guard
+    const c1 = recordCorrectionEvalCase(fbPath, {
+      prompt: "audit my postgres indexes",
+      wrongPick: "skill-alpha",
+      correctPick: "skill-beta"
+    });
+    const cDup = recordCorrectionEvalCase(fbPath, {
+      prompt: "audit my postgres indexes",
+      wrongPick: "skill-alpha",
+      correctPick: "skill-beta"
+    });
+    const cSecret = recordCorrectionEvalCase(fbPath, {
+      prompt: "use sk-live-1234567890abcdef123456 for postgres",
+      wrongPick: "skill-alpha",
+      correctPick: "skill-beta"
+    });
+    assert.equal(c1.added, true);
+    assert.equal(cDup.added, false);
+    assert.equal(cDup.reason, "duplicate");
+    assert.equal(cSecret.added, false);
+    assert.equal(cSecret.reason, "secret-detected");
+    assert.equal(loadFeedbackEvalCases(fbPath).length, 1);
+
+    // 7. CLI `outcomes` report + `eval` with & without feedback cases
+    fs.writeFileSync(path.join(tmp, "skill-index.json"), JSON.stringify(idx), "utf8");
+    const outCli = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "bin", "search-first.mjs"), "outcomes", "--data-dir", tmp, "--json"],
+        { encoding: "utf8" }
+      )
+    );
+    assert.equal(outCli.totalEvents, 12);
+    assert.equal(outCli.skillCount, 2);
+
+    const miniEval = path.join(tmp, "mini-eval.json");
+    fs.writeFileSync(miniEval, JSON.stringify([{ name: "ok-beta", prompt: "postgres schema tuning", expectAny: ["skill-beta"] }]), "utf8");
+    const evalOut = execFileSync(
+      process.execPath,
+      [path.join(REPO_ROOT, "bin", "search-first.mjs"), "eval", "--data-dir", tmp, "--file", miniEval],
+      { encoding: "utf8" }
+    );
+    assert.ok(evalOut.includes("Without feedback cases: 1/1"));
+    assert.ok(evalOut.includes("With feedback cases (1):"));
+    assert.ok(evalOut.includes("Score:"));
+
+    // Also test aggregateSkillOutcomes directly
+    const agg = aggregateSkillOutcomes(outcomesPath, { nowMs });
+    assert.equal(agg.skills[0].skillId, "skill-beta");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
