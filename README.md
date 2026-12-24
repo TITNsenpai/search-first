@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v14.0.0)
+# search-first (v14.3.0)
 
 Routes each prompt to the right AI-agent skill, plugin or MCP server, and cuts the token cost of carrying hundreds of skills.
 
@@ -25,7 +25,7 @@ Routes each prompt to the right AI-agent skill, plugin or MCP server, and cuts t
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 89/89 tests passing, 92.0% holdout v2, 8-10ms warm router avg" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 94/94 tests passing, 100.0% holdout v2, 6-7ms warm router avg" width="100%"></picture>
 </p>
 
 ## The problem
@@ -41,11 +41,12 @@ Install a few hundred `SKILL.md` files and your agent pays for them on every tur
 
 | Feature | What you get |
 |---|---|
-| **Model-First 3-Tier Router** | Hooks default to **Model-First** (`~34 tok` / `134`-char nudge, zero `skill-index.json` parsing): **T0** chat answers directly; **T1** specific tasks call `search_capabilities → get_skill_instructions (1–2)`; **T2** broad builds **Scout** installed tools + `search_marketplace`, call **`ask_question` in the same turn**, **Re-check & Prune** unused picks, then load only the final 1–3 skills. Set `SEARCH_FIRST_MODE=legacy` to opt back into v13.3 heuristic BM25 hook injection. |
-| **Balanced 3-Lane MCP** | `search_capabilities` runs pure-English BM25 (Arabic fallback only when 0 ASCII words exist), surfaces balanced `skills`, `plugins`, and `mcps` lanes with corpus-scaled thresholds (`minScore: 5.5` for `N>=50`, `2.0` small, `minMatchedSlots: 2`), and returns a `nextStep` Scout-before-Load reminder. `get_skill_instructions` tracks `verifiedSkillReads`. |
-| **Vault** | Moves rarely used skills out of the catalog and shortens descriptions. They stay searchable and are loaded on demand. |
-| **Merge** | Combines overlapping skills into one `*-suite` skill; originals are kept under `references/`. |
-| **Guardrails** | Warns or blocks before publishing, deleting, force-resetting git, or pasting secrets. |
+| **Model-First 3-Tier Router** | Universal across MCP and CLI agents: **T0** chat answers directly; **T1** specific tasks run `search_capabilities → get_skill_instructions (1–2)`; **T2** broad builds run multi-role **Team Scout** (`queries[]`, `mode: "scout"`, offline `recommendedInstalls` + host marketplace), ask 2–4 scoping Qs in the same turn, **Re-check & Prune** (stateful `[SF \| STEP 5 PRUNE]` handoff), then batch-load only the final 1–3 skills. Set `SEARCH_FIRST_MODE=legacy` for v13.3 heuristic BM25 hook injection. |
+| **Role-Aware 3-Lane MCP & Paging** | `search_capabilities` balances `skills`, `plugins`, and `mcps` lanes, filters by `skill_kind` (`planning`/`execution`) and `profile`, abstains cleanly with `noMatch: true` on unrelated queries, and indexes `NOCA_SKILLS_DIR`. `get_skill_instructions` supports batch `skill_ids`, `section: "full" \| "core" \| "verification"`, and `offset` pagination. |
+| **NOCA-Inspired Deterministic Controls** | Single-use SHA-256 **exact-call approvals** (`approvals.json`, `search-first approve`) with deterministic `PreToolUse` (`Bash`) gating on Claude Code, recursive secret-redacted **`audit-events.jsonl`** (`search-first audit-log`), **`verify_completion`** evidence-gated checks (`search-first verify-evidence`), and strict symlink/special-file bundle auditing (`audit --strict`). |
+| **Vault** | Measures real `skills`, `mcp`, and `subagents` token overhead on disk, moves rarely used skills to `skill-vault/`, and adaptively slims frontmatters (`105 → 76 → 62` chars) while keeping untouched originals byte-for-byte in `vault-manifest.json`. |
+| **Merge** | Combines overlapping skills into one `*-suite` skill; originals are kept under `references/` and routing tables stay indexed. |
+| **Guardrails** | Warns or blocks before publishing, deleting, force-resetting git, or pasting secrets (hard-denied on Claude Code `PreToolUse`). |
 | **ROI report** | `search-first roi` shows measured tokens per turn before and after, and an estimated monthly dollar saving. |
 
 ## Install
@@ -83,16 +84,15 @@ Numbers below come from runs on the author's Windows 11 machine. They are a snap
 
 | Metric | Result | How measured |
 |---|---|---|
-| Skill catalog size | `~15,608 / 20,000` tokens (`78%`, `0` excluded, `896` vaulted; `1,144` capabilities indexed) | `npm run doctor` (`customization-budget`, `bm25-index`) |
-| Routing accuracy, tuned set (`legacy` BM25) | `32/32` (`100.0%`), Top-1 `23/24` (`95.8%`), `0` FP | `npm run eval` (written alongside the code, so optimistic) |
+| Skill catalog size | `~16,608 / 20,000` tokens (`83%`, `0` excluded \| `skills=12,605`, `mcp=3,848`, `subagents=155`, `vaulted=896`; `1,171` capabilities indexed) | `npm run doctor` (`customization-budget`, `bm25-index`) |
+| Routing accuracy, tuned set (`legacy` BM25) | `32/32` (`100.0%`), Top-1 `23/24` (`95.8%`), `0` FP | `npm run eval` |
 | Routing accuracy, prior held-out set (`legacy` BM25) | `52/52` (`100.0%`), Top-1 `38/47` (`80.9%`), `0` FP | `npm run eval:holdout` |
-| Routing accuracy, isolated held-out v2 (`legacy` BM25) | `46/50` (`92.0%`), Top-1 `31/36` (`86.1%`), `1` FP | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
-| Warm in-process router latency | `7.65–10.01 ms` avg (`p95 30.62–37.74 ms`) | `eval`, `eval:holdout`, `evals/holdout_v2.json` |
-| Windows cold hook latency (`model-first` vs `legacy`) | `87.7–96.8 ms` wall time vs `202–232 ms` in `legacy` (incl. Node.js spawn) | `SEARCH_FIRST_STATELESS=1` hook benchmark |
-| Model-First hook nudge size | `134` chars (`~34` tok) on task turns; `0` tok on greetings & Steps `2..N` | Live `search_first_pre_invocation.mjs` probe |
-| Tests & CI | `89/89` passing (`0` fail) · **9/9 CI jobs green** | `npm test` · GitHub Actions run `#51270041619` (`ubuntu`/`windows`/`macos` × Node `18`/`20`/`22`) |
+| Routing accuracy, held-out v2 (`legacy` BM25) | `50/50` (`100.0%`), Top-1 `31/36` (`86.1%`), `0` FP | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
+| Warm in-process router latency | `5.81–7.26 ms` avg (`p95 23.35–35.38 ms`) | `eval`, `eval:holdout`, `evals/holdout_v2.json` |
+| Index footprint | `711.0 KB` inverted index + `91.3 KB` fast-path map | `npm run up` |
+| Tests & CI | `94/94` passing (`0` fail) · prior `v14.0.0` CI run `#51270041619` green (`9/9`) | `npm test` · GitHub Actions (`ubuntu`/`windows`/`macos` × Node `18`/`20`/`22`) |
 
-About the benchmark sets: `evals/holdout.json` drove earlier fixes in v13.2 and is no longer held out (`52/52`). `evals/holdout_v2.json` measures the `legacy` BM25 engine (`46/50`, `92.0%`, `1` FP).
+About the benchmark sets: `evals/holdout.json` (`52/52`) and `evals/holdout_v2.json` (`50/50`) informed earlier precision fixes in v13.2–v14.2, so treat them as regression suites rather than blind held-out sets (`134/134`, `0` FP across all 3 suites).
 
 ## ROI report
 
@@ -114,7 +114,12 @@ Token counts are measured from files on disk. Dollars are an estimate; prompt ca
 | `merge [--yes] \| restore` | Merge overlapping skills (reversible) |
 | `undo [--yes]` | Reverse merge, vault and hooks |
 | `dedup` | List overlapping skill clusters |
-| `audit [--fix]` | Find and repair broken `SKILL.md` frontmatter |
+| `search "<keywords>" [--role ...] [--mode scout]` | CLI capability scout with `--skill-kind` / `--profile` filters |
+| `read <id\|path>... [--section full\|core\|verification]` | Load single or batch `SKILL.md` with `--offset` pagination |
+| `approve --tool Bash --command "..." \| --list` | Issue or list single-use SHA-256 exact-call approvals |
+| `audit-log [--limit N] [--event <type>]` | Inspect redacted append-only `audit-events.jsonl` |
+| `verify-evidence [--require <ref>...] [--record ...]` | Evidence-gated completion check |
+| `audit [--fix] [--strict]` | Repair `SKILL.md` frontmatter and audit bundles (`--strict` NOCA spec) |
 | `test "<prompt>"` | Show what the router would pick |
 | `eval [--file path]` | Run a benchmark file (Top-1, Top-3, false positives) |
 | `miss "<prompt>" --expected <skill>` | Teach the router a missed prompt |
@@ -126,18 +131,17 @@ Token counts are measured from files on disk. Dollars are an estimate; prompt ca
 
 ## Supported agents
 
-- **Antigravity:** Hooks (`PreInvocation`), global rule deployment (`~/.gemini/config/GEMINI.md`), and the 7-tool stdio MCP server are verified. Direct stdio JSON-RPC probes passed; `agy.EXE -p` invoked `search_capabilities` on a task prompt (under `--dangerously-skip-permissions`, hitting a 45s timeout before streaming final post-MCP text) and skipped lookup on a general factual question. Antigravity IDE GUI interactive chat was not automated.
-- **Claude Code:** Hooks (`UserPromptSubmit`), skill installation, `claude.exe mcp list` (`Connected`), and direct stdio JSON-RPC MCP probes all passed. Live `claude.exe -p` model execution was blocked before reaching the model by a pre-existing broken user hook in `~/.claude/settings.json` (`plan_capabilities.py` with unquoted Windows backslashes).
-- **Cursor, Windsurf, Gemini CLI, Codex, Cline, Roo Code, and OpenCode:** Wired through MCP and rules files; covered by installer tests, not run live inside each product.
+- **Antigravity:** Hooks (`PreInvocation` + `PostToolUse` `read_file` verifier), global rule deployment (`~/.gemini/config/GEMINI.md`), and the **8-tool** stdio MCP server (`eager` `search_capabilities` & `get_skill_instructions`) are configured and tested locally. Reload Window after upgrading to refresh resident MCP schemas and Customization Token Budget UI.
+- **Claude Code:** Hooks (`UserPromptSubmit`, `PostToolUse` `Read` evidence capture, and deterministic **`PreToolUse` `Bash` exact-call gate**), skill installation, and the 8-tool MCP server are wired and covered by standalone hook tests; live interactive `claude.exe -p` turns were not re-run in this release.
+- **NOCA (`NOCA_SKILLS_DIR`), Cursor, Windsurf, Gemini CLI, Codex, Cline, Roo Code, and OpenCode:** Supported via MCP/CLI (`kind`, `profiles`, `## Verification`, `audit --strict`) and installer rules; covered by automated tests rather than live desktop sessions inside every product.
 
 ## Known limits
 
-- Automated CI passes **9/9** across `ubuntu-latest`, `windows-latest`, and `macos-latest` on Node `18`, `20`, and `22` (run `#51270041619`); interactive desktop runs were exercised on Windows 11 with Node `v25.2.1`.
-- In `Model-First` mode, hooks remind the model (`~34 tok`) and enforce deterministic guardrails (`BLOCK`/`WARN`), rather than hard-locking UI tool calls; reload your IDE/MCP server after upgrading so the resident MCP process loads `v14.0.0`.
-- `SEARCH_FIRST_MODE=legacy` uses lexical plus structured semantic frames; non-cognate foreign adjectives (for example Spanish `"lento"`) rely on the model translating keywords into English for `search_capabilities`.
-- Antigravity IDE GUI interactive chat and `claude.exe -p` end-to-end model turns remain untested in automation (see Supported agents).
+- Automated tests pass **`94/94`** locally on Windows 11 (`Node v25.2.1`); prior `v14.0.0` CI passed **9/9** across `ubuntu-latest`, `windows-latest`, and `macos-latest` on Node `18`, `20`, and `22` (run `#51270041619`).
+- See the **"Where the Boundary Ends"** matrix in [SECURITY.md](./SECURITY.md) for deterministic vs advisory enforcement per runtime; `search-first` runs in your host account without OS container/VM sandboxing.
+- Reload your IDE/MCP server after upgrading so the resident MCP process loads `v14.3.0`.
 - Dollar figures are estimates.
-- Published on npm as [`search-first-agent`](https://www.npmjs.com/package/search-first-agent).
+- Published on npm as [`search-first-agent`](https://www.npmjs.com/package/search-first-agent) (`14.3.0`).
 
 ## Contributing & Security
 

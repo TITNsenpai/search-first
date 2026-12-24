@@ -8,6 +8,9 @@ skills/search-first/hook/turn-cache.json
 skills/search-first/hook/session-memory.json
 skills/search-first/hook/trusted-workspaces.json
 skills/search-first/hook/telemetry.json
+skills/search-first/hook/approvals.json
+skills/search-first/hook/audit-events.jsonl
+skills/search-first/hook/audit-events.jsonl.prev
 skills/search-first/hook/backups/
 skills/search-first/hook/sync.lock
 **/vault-manifest.json
@@ -18,3 +21,8 @@ evals/ledger.md
 .DS_Store
 *.log
 docs/SALES-KIT.md
+.env
+.env.*
+.npmrc
+*.pem
+*.key

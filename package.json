@@ -1,6 +1,6 @@
 {
   "name": "search-first-agent",
-  "version": "14.0.0",
+  "version": "14.3.0",
   "description": "Model-First 3-Tier Router (Scout -> Ask -> Prune -> Load), Balanced 3-Lane MCP, Zero-Trust L2 Skill Vault, Auto-Skill Merger & Deterministic Safety Guardrails",
   "type": "module",
   "license": "MIT",

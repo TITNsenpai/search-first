@@ -66,10 +66,19 @@ export function getAllowedSkillRoots(homeDir = os.homedir(), cwd = process.cwd()
     path.join(homeDir, ".gemini", "config", "skill-vault"),
     path.join(homeDir, ".gemini", "config", "plugins"),
     path.join(homeDir, ".claude", "skills"),
+    path.join(homeDir, ".claude", "skill-vault"),
     path.join(homeDir, ".cursor", "skills"),
+    path.join(homeDir, ".cursor", "skill-vault"),
     path.join(homeDir, ".agents", "skills"),
+    path.join(homeDir, ".agents", "skill-vault"),
+    path.join(homeDir, ".codeium", "windsurf", "skills"),
+    path.join(homeDir, ".gemini", "skills"),
+    path.join(homeDir, ".noca-agent", "skills"),
     ...extraRoots
   ];
+  if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {
+    roots.push(path.resolve(process.env.NOCA_SKILLS_DIR.trim()));
+  }
   if (cwd) roots.push(path.join(cwd, ".agents", "skills"));
   return roots;
 }
@@ -110,9 +119,37 @@ export function resolveSkillFile(
             roots: allowedRoots
           },
           { file: path.join(homeDir, ".claude", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".claude", "skill-vault", cleanId, "SKILL.md"), roots: allowedRoots },
+          {
+            file: path.join(homeDir, ".claude", "skills", `${basePrefix}-suite`, "references", cleanId, "SKILL.md"),
+            roots: allowedRoots
+          },
+          {
+            file: path.join(homeDir, ".claude", "skill-vault", `${basePrefix}-suite`, "references", cleanId, "SKILL.md"),
+            roots: allowedRoots
+          },
           { file: path.join(homeDir, ".cursor", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
-          { file: path.join(homeDir, ".agents", "skills", cleanId, "SKILL.md"), roots: allowedRoots }
+          { file: path.join(homeDir, ".cursor", "skill-vault", cleanId, "SKILL.md"), roots: allowedRoots },
+          {
+            file: path.join(homeDir, ".cursor", "skills", `${basePrefix}-suite`, "references", cleanId, "SKILL.md"),
+            roots: allowedRoots
+          },
+          { file: path.join(homeDir, ".agents", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".agents", "skill-vault", cleanId, "SKILL.md"), roots: allowedRoots },
+          {
+            file: path.join(homeDir, ".agents", "skills", `${basePrefix}-suite`, "references", cleanId, "SKILL.md"),
+            roots: allowedRoots
+          },
+          { file: path.join(homeDir, ".codeium", "windsurf", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".gemini", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".noca-agent", "skills", cleanId, "SKILL.md"), roots: allowedRoots }
         );
+        if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {
+          candidates.push({
+            file: path.join(path.resolve(process.env.NOCA_SKILLS_DIR.trim()), cleanId, "SKILL.md"),
+            roots: allowedRoots
+          });
+        }
       }
       if (wsSkillsRoot) {
         candidates.push({ file: path.join(wsSkillsRoot, cleanId, "SKILL.md"), roots: [wsSkillsRoot] });
@@ -203,4 +240,70 @@ export function extractSkillCore(skillFilePath, { maxChars = 220, compact = fals
   if (execProse.length > 0) return execProse.join("\n").slice(0, maxChars);
   if (metaBullets.length > 0) return metaBullets.join("\n");
   return metaProse.join("\n").slice(0, maxChars);
+}
+
+const VERIFICATION_HEADING_RE =
+  /^(?:verification|verify|verifying|acceptance\s+criteria|validation|checklist|definition\s+of\s+done)\b/i;
+
+export function extractSkillVerification(skillFilePath, { maxChars = 2500 } = {}) {
+  if (!skillFilePath || !fs.existsSync(skillFilePath)) return "";
+  let raw = "";
+  try {
+    raw = fs.readFileSync(skillFilePath, "utf8");
+  } catch {
+    return "";
+  }
+  const body = raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const lines = body.split(/\r?\n/);
+  const captured = [];
+  let inSection = false;
+  let sectionLevel = 0;
+  let inCodeBlock = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```")) {
+      inCodeBlock = !inCodeBlock;
+      if (inSection) captured.push(line);
+      continue;
+    }
+    if (!inCodeBlock) {
+      const hMatch = trimmed.match(/^(#{1,4})\s+(.+)/);
+      if (hMatch) {
+        const level = hMatch[1].length;
+        const hText = hMatch[2].replace(/[*_`]/g, "").trim();
+        if (inSection && level <= sectionLevel) {
+          inSection = false;
+        }
+        if (!inSection && VERIFICATION_HEADING_RE.test(hText)) {
+          inSection = true;
+          sectionLevel = level;
+          captured.push(line);
+          continue;
+        }
+      }
+    }
+    if (inSection) captured.push(line);
+  }
+  const text = captured.join("\n").trim();
+  if (!text) return "";
+  return text.length > maxChars ? text.slice(0, maxChars) : text;
+}
+
+export function readSkillPage(skillFilePath, { offset = 0, maxChars = 6000 } = {}) {
+  if (!skillFilePath || !fs.existsSync(skillFilePath)) {
+    return { text: "", totalChars: 0, offset: 0, nextOffset: 0, hasMore: false };
+  }
+  const raw = fs.readFileSync(skillFilePath, "utf8");
+  const safeOffset = Math.max(0, Math.min(raw.length, Number(offset) || 0));
+  const safeLimit = Math.min(32000, Math.max(200, Number(maxChars) || 6000));
+  const slice = raw.slice(safeOffset, safeOffset + safeLimit);
+  const nextOffset = safeOffset + slice.length;
+  return {
+    text: slice,
+    totalChars: raw.length,
+    offset: safeOffset,
+    nextOffset,
+    hasMore: nextOffset < raw.length
+  };
 }

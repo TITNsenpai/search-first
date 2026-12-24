@@ -135,8 +135,8 @@ export function runDoctor({ homeDir = os.homedir(), dataDir } = {}) {
     // Informational advisory if over budget so `doctor` stays green on fresh installs while surfacing exact fix!
     ok: true,
     detail: budget.overBudget
-      ? `OVER BUDGET: ~${budget.currentTotalTokens}/${budget.budgetLimit} tok (${budget.currentBudgetPct}%, ~${budget.excludedCountEstimate} excluded) -> run 'search-first vault optimize --yes' to drop to ~${budget.projected.projectedTotalTokens} tok (0 excluded)`
-      : `healthy (~${budget.currentTotalTokens}/${budget.budgetLimit} tok, ${budget.currentBudgetPct}%, 0 excluded, vaulted=${budget.vaultedSkills})`
+      ? `OVER BUDGET: ~${budget.currentTotalTokens}/${budget.budgetLimit} tok (${budget.currentBudgetPct}%, ~${budget.excludedCountEstimate} excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}) -> run 'search-first vault optimize --yes' to drop to ~${budget.projected.projectedTotalTokens} tok (0 excluded)`
+      : `healthy (~${budget.currentTotalTokens}/${budget.budgetLimit} tok, ${budget.currentBudgetPct}%, 0 excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}, vaulted=${budget.vaultedSkills})`
   });
 
   return {

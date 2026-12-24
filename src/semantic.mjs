@@ -48,7 +48,7 @@ export const SEMANTIC_FRAMES = {
     {
       id: 5,
       name: "debugging",
-      terms: ["debug", "debugger", "bug", "crash", "crashes", "crashing", "exception", "stacktrace", "traceback", "diagnose", "crashlytics", "breakpoint", "segfault", "خطا", "عطل", "باج", "ديباج", "كراش", "بيقفل", "يقفل", "بايظ", "ضارب"]
+      terms: ["debug", "debugger", "bug", "crash", "crashes", "crashing", "exception", "stacktrace", "traceback", "diagnose", "crashlytics", "breakpoint", "segfault", "deadlock", "deadlocks", "unhandled", "rejection", "rejections", "typeerror", "referenceerror", "syntaxerror", "خطا", "عطل", "باج", "ديباج", "كراش", "بيقفل", "يقفل", "بايظ", "ضارب"]
     },
     {
       id: 6,
@@ -63,7 +63,7 @@ export const SEMANTIC_FRAMES = {
     {
       id: 8,
       name: "security",
-      terms: ["security", "vulnerability", "vulnerabilities", "vulnerable", "xss", "csrf", "sqli", "injection", "auth", "authentication", "encrypt", "encryption", "pentest", "hardening", "owasp", "امان", "امني", "امنيه", "ثغره", "ثغرات", "اختراق", "تشفير", "حمايه", "مصادقه", "اوواسب", "اواسب", "sicherheit", "securite", "seguridad", "безопасность"]
+      terms: ["security", "vulnerability", "vulnerabilities", "vulnerable", "xss", "csrf", "sqli", "injection", "auth", "authentication", "encrypt", "encryption", "pentest", "hardening", "owasp", "امان", "امني", "امنيه", "ثغره", "ثغرات", "اختراق", "تشفير", "حمايه", "مصادقه", "اوواسب", "اواسب", "sicherheit", "securite", "faille", "failles", "seguridad", "безопасность"]
     },
     {
       id: 9,
@@ -133,7 +133,7 @@ export const SEMANTIC_FRAMES = {
     {
       id: 22,
       name: "skill_authoring",
-      terms: ["skills-audit", "skill-creator", "writing-skills", "skill.md", "frontmatter", "subagent", "hook", "hooks", "مهاره", "مهارات", "سكيلز"]
+      terms: ["skills-audit", "skill-creator", "writing-skills", "skill.md", "frontmatter", "مهاره", "مهارات", "سكيلز"]
     },
     {
       id: 23,
@@ -170,8 +170,8 @@ export const SEMANTIC_FRAMES = {
     fix: ["fix", "repair", "solve", "patch", "resolve", "صلح", "ظبط", "تصليح", "تصليحات", "حل"],
     slow: ["slow", "lag", "laggy", "freeze", "hang", "sluggish", "بطيء", "تقيل", "بيهنج", "بيعلق", "سرعه", "بسرعه", "سرعته", "سرعتها"],
     ugly: ["ugly", "slop", "generic", "messy", "cluttered", "وحش", "ملخبط", "زحمه", "عشوائي"],
-    create: ["create", "build", "make", "generate", "design", "write", "اعمل", "ابني", "انشئ", "صمم"],
-    audit: ["audit", "check", "inspect", "review", "scan", "analyze", "افحص", "فحص", "راجع", "مراجعه", "شوف"],
+    create: ["create", "build", "make", "generate", "design", "write", "اعمل", "ابني", "انشئ", "صمم", "اكتب"],
+    audit: ["audit", "check", "inspect", "review", "scan", "analyze", "verifier", "افحص", "فحص", "راجع", "مراجعه", "شوف"],
     download: ["download", "fetch", "get", "retrieve", "pull", "export", "حمل", "نزل", "استخرج", "جيب"],
     docs: ["docs", "documentation", "reference", "references", "api", "guide", "manual", "example", "examples", "توثيق", "شرح"],
     improve: ["improve", "upgrade", "enhance", "better", "develop", "optimize", "تطوير", "تحسين", "طور", "حسن", "افضل"],
@@ -257,6 +257,13 @@ export function extractFrameSignals(text) {
   const candidateTokens = [...new Set([...baseTokens, ...rawParts])];
   if (/\breverse\s+engineer(?:ing|ed|s)?\b/.test(norm)) {
     candidateTokens.push("reverse-engineer");
+  }
+  if (
+    /\b(?:creat(?:e|ing)|edit(?:ing)?|writ(?:e|ing)|author(?:ing)?)\s+(?:new\s+|existing\s+|agent\s+)?skills?\b/.test(
+      norm
+    )
+  ) {
+    candidateTokens.push("writing-skills", "skill-creator", "skills-audit", "skill.md", "frontmatter");
   }
 
   const domainCounts = new Map();

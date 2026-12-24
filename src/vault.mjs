@@ -63,17 +63,91 @@ export function estimateCatalogEntryTokens(name, filePath, description) {
   return Math.ceil((ascii + 24) / 3.38 + nonAscii / 2.0);
 }
 
+function balanceQuotesAndParens(text) {
+  let out = String(text || "").trim();
+  if (!out) return out;
+  // Drop trailing unclosed parenthetical fragment such as "(e." or "(e.g.,"
+  const openIdx = out.lastIndexOf("(");
+  const closeIdx = out.lastIndexOf(")");
+  if (openIdx > closeIdx) {
+    out = out.slice(0, openIdx).replace(/[,;:\s-]+$/, "").trim();
+  }
+  const quoteCount = (out.match(/"/g) || []).length;
+  if (quoteCount % 2 === 1) {
+    if (out.endsWith('"')) {
+      out = out.slice(0, -1).trim();
+    } else if (out.startsWith('"')) {
+      out = out.slice(1).trim();
+    } else {
+      const lastQ = out.lastIndexOf('"');
+      out = out.slice(0, lastQ) + out.slice(lastQ + 1);
+      out = out.replace(/\s{2,}/g, " ").trim();
+    }
+  }
+  return out;
+}
+
+function findSentenceEnd(text, startIdx) {
+  const abbrevRe = /\b(?:e\.g|i\.e|vs|etc|cf|fig|v\d+)\.$/i;
+  for (let i = startIdx; i < text.length; i++) {
+    const ch = text[i];
+    if (ch !== "." && ch !== "!" && ch !== "?") continue;
+    const next = text[i + 1] || "";
+    // Protect dots inside domain names, extensions, versions (github.com, Next.js, firebase.json, v13.3)
+    if (next && /[a-zA-Z0-9]/.test(next)) continue;
+    // Protect common abbreviations (e.g., i.e., vs., etc.)
+    const beforeIncl = text.slice(Math.max(0, i - 8), i + 1);
+    if (ch === "." && abbrevRe.test(beforeIncl)) continue;
+    if (i === text.length - 1 || /^\s+["'([A-Z]/.test(text.slice(i + 1))) {
+      return i + 1;
+    }
+  }
+  return text.length;
+}
+
+export function isMangledSlimDescription(desc) {
+  const s = String(desc || "").trim();
+  if (!s) return false;
+  // Lowercase leading "use for/when/before/to" extracted from "Do NOT use for..."
+  if (/^use\s+(?:for|when|before|to)\b/.test(s)) return true;
+  // Truncated parenthetical abbreviation like "(e."
+  if (/\([a-z]{1,3}\.$/i.test(s)) return true;
+  // Prematurely split mid-phrase clauses from dots in domains/extensions
+  if (/\b(?:shares a (?:github|docs|drive|sheets|slides|calendar)|deploying Next|configuring firebase)\.?$/i.test(s)) {
+    return true;
+  }
+  // Unbalanced double quotes
+  if ((s.match(/"/g) || []).length % 2 === 1) return true;
+  return false;
+}
+
 export function buildSlimTriggerDescription(desc, maxChars = 105) {
   if (!desc) return "Specialized agent workflow.";
   const oneLine = String(desc).replace(/\s+/g, " ").trim();
-  if (oneLine.length <= maxChars) return oneLine;
+  if (oneLine.length <= maxChars) return balanceQuotesAndParens(oneLine);
 
-  // Prefer extracting explicit "Use when..." / "Use for..." trigger clause if present!
-  const useMatch = oneLine.match(/\b(Use (?:when|for|before|to)\b[^.?!]{15,140}[.?!]?)/i);
-  if (useMatch && useMatch[1].length <= maxChars) {
-    return useMatch[1].trim();
+  // Prefer extracting a non-negated explicit "Use when/for/before/to..." trigger clause
+  const re = /\b(Use (?:when|for|before|to)\b)/gi;
+  let m;
+  while ((m = re.exec(oneLine)) !== null) {
+    const prefix = oneLine.slice(Math.max(0, m.index - 25), m.index);
+    if (/(?:do\s+not|don't|dont|never|not|avoid|instead\s+of)\s+$/i.test(prefix)) {
+      continue;
+    }
+    const endIdx = findSentenceEnd(oneLine, m.index);
+    let candidate = oneLine.slice(m.index, endIdx).trim();
+    if (candidate.length < 15) continue;
+    // Capitalize leading lowercase match if it began mid-sentence
+    if (candidate[0] === "u") {
+      candidate = "U" + candidate.slice(1);
+    }
+    if (candidate.length <= maxChars) {
+      return balanceQuotesAndParens(candidate);
+    }
+    const clipped = balanceQuotesAndParens(compactSummary(candidate, maxChars));
+    if (clipped.length >= 15) return clipped;
   }
-  return compactSummary(oneLine, maxChars);
+  return balanceQuotesAndParens(compactSummary(oneLine, maxChars));
 }
 
 function replaceFrontmatterDescription(rawContent, newDesc) {
@@ -304,12 +378,223 @@ function selectHotSlugs(activeSkills, { keepHot = 15, usageMemory = null } = {})
   return keepSet;
 }
 
+function collectSubagentMdFiles(rootDir) {
+  const files = [];
+  if (!rootDir || !fs.existsSync(rootDir)) return files;
+  try {
+    for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+      files.push(path.join(rootDir, entry.name));
+    }
+  } catch {
+    // ignore unreadable directory
+  }
+  return files;
+}
+
+function readMcpServerEntriesFromJson(jsonPath) {
+  const entries = [];
+  if (!jsonPath || !fs.existsSync(jsonPath)) return entries;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+    const servers = parsed?.mcpServers || (parsed && typeof parsed.mcp === "object" ? parsed.mcp : null);
+    if (!servers || typeof servers !== "object") return entries;
+    for (const [srv, meta] of Object.entries(servers)) {
+      if (meta?.disabled === true || meta?.enabled === false) continue;
+      const eager = new Set();
+      if (meta?.tools && typeof meta.tools === "object") {
+        for (const [tName, tMeta] of Object.entries(meta.tools)) {
+          if (tMeta?.eager) eager.add(tName);
+        }
+      }
+      entries.push({ server: srv, eager });
+    }
+  } catch {
+    // ignore malformed MCP config
+  }
+  return entries;
+}
+
+export function measureAgentOverheadTokens(homeDir = os.homedir(), agent = "antigravity") {
+  const paths = getVaultPaths(homeDir, agent);
+  let subagentsTokens = 0;
+  let mcpToolsTokens = 0;
+
+  if (agent === "antigravity") {
+    const agCfg = path.join(homeDir, ".gemini", "config");
+    const disabledPlugins = readDisabledPluginsSet(paths.configJsonPath);
+    const subFiles = [
+      ...collectSubagentMdFiles(path.join(agCfg, "agents")),
+      ...collectSubagentMdFiles(path.join(agCfg, "subagents"))
+    ];
+    if (fs.existsSync(paths.pluginsDir)) {
+      try {
+        for (const pEntry of fs.readdirSync(paths.pluginsDir, { withFileTypes: true })) {
+          if (!pEntry.isDirectory() || disabledPlugins.has(pEntry.name)) continue;
+          const pDir = path.join(paths.pluginsDir, pEntry.name);
+          subFiles.push(...collectSubagentMdFiles(path.join(pDir, "agents")));
+          subFiles.push(...collectSubagentMdFiles(path.join(pDir, "subagents")));
+        }
+      } catch {
+        // ignore
+      }
+    }
+    for (const fp of subFiles) {
+      try {
+        const fm = parseFrontmatter(fs.readFileSync(fp, "utf8").slice(0, 4096));
+        const name = (fm.name || path.basename(fp, ".md")).trim();
+        const desc = fm.description || "";
+        subagentsTokens += Math.ceil((`- ${name}: ${desc}`.length + 12) / 3.6);
+      } catch {
+        // skip unreadable subagent
+      }
+    }
+
+    const activeServers = new Map();
+    for (const { server, eager } of readMcpServerEntriesFromJson(path.join(agCfg, "mcp_config.json"))) {
+      activeServers.set(server, eager);
+    }
+    if (fs.existsSync(paths.pluginsDir)) {
+      try {
+        for (const pEntry of fs.readdirSync(paths.pluginsDir, { withFileTypes: true })) {
+          if (!pEntry.isDirectory() || disabledPlugins.has(pEntry.name)) continue;
+          const pDir = path.join(paths.pluginsDir, pEntry.name);
+          for (const mf of ["mcp.json", "mcp_config.json", ".mcp.json", "plugin.json"]) {
+            for (const { server, eager } of readMcpServerEntriesFromJson(path.join(pDir, mf))) {
+              activeServers.set(`${pEntry.name}_${server}`, eager);
+              if (!activeServers.has(server)) activeServers.set(server, eager);
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const matchedKeys = new Set();
+    const mcpCache = path.join(homeDir, ".gemini", "antigravity", "mcp");
+    if (fs.existsSync(mcpCache)) {
+      try {
+        for (const entry of fs.readdirSync(mcpCache, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          const dirName = entry.name;
+          const matchedKey = [...activeServers.keys()].find(
+            (k) => k === dirName || dirName.startsWith(`${k}_`)
+          );
+          if (!matchedKey) continue;
+          matchedKeys.add(matchedKey);
+          const eagerSet = activeServers.get(matchedKey) || new Set();
+          const fullDir = path.join(mcpCache, dirName);
+          const toolFiles = fs.readdirSync(fullDir).filter((f) => f.endsWith(".json"));
+          let srvChars = `# ${dirName}\nLazy:\n`;
+          let eagerChars = 0;
+          for (const tf of toolFiles) {
+            const tName = tf.replace(/\.json$/, "");
+            srvChars += tName + "\n";
+            if (eagerSet.has(tName)) {
+              try {
+                eagerChars += fs.readFileSync(path.join(fullDir, tf), "utf8").length;
+              } catch {
+                // ignore unreadable schema
+              }
+            }
+          }
+          mcpToolsTokens += Math.ceil(srvChars.length / 3.5 + eagerChars / 3.8);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    // Count each unique unmatched active server once (skip alias `<srv>` if `<plugin>_<srv>` matched)
+    const unmatchedRoots = new Set();
+    for (const k of activeServers.keys()) {
+      if (matchedKeys.has(k)) continue;
+      if ([...matchedKeys].some((mk) => mk.endsWith(`_${k}`) || mk.startsWith(`${k}_`))) continue;
+      unmatchedRoots.add(k);
+    }
+    mcpToolsTokens += unmatchedRoots.size * 95;
+  } else {
+    const baseDir = agent === "cursor" ? path.join(homeDir, ".cursor") : path.join(homeDir, ".claude");
+    for (const fp of collectSubagentMdFiles(path.join(baseDir, "agents"))) {
+      try {
+        const fm = parseFrontmatter(fs.readFileSync(fp, "utf8").slice(0, 4096));
+        const name = (fm.name || path.basename(fp, ".md")).trim();
+        const desc = fm.description || "";
+        subagentsTokens += Math.ceil((`- ${name}: ${desc}`.length + 12) / 3.6);
+      } catch {
+        // skip
+      }
+    }
+    const mcpCfgPath =
+      agent === "cursor"
+        ? path.join(homeDir, ".cursor", "mcp.json")
+        : path.join(homeDir, ".claude.json");
+    const servers = readMcpServerEntriesFromJson(mcpCfgPath);
+    mcpToolsTokens += servers.length * 110;
+  }
+
+  return {
+    subagentsTokens,
+    mcpToolsTokens,
+    totalOverheadTokens: subagentsTokens + mcpToolsTokens
+  };
+}
+
+function resolveAdaptiveBudgetTargets({
+  activeSkills,
+  pluginSkills,
+  usageMemory,
+  keepHot,
+  overheadTokens,
+  budgetLimit
+}) {
+  const targetCeiling = Math.floor(budgetLimit * 0.80);
+  const hardCeiling = Math.floor(budgetLimit * 0.85);
+  const projectAt = (kHot, maxChars) => {
+    const hotSet = selectHotSlugs(activeSkills, { keepHot: kHot, usageMemory });
+    let projectedHotTokens = 0;
+    for (const s of activeSkills) {
+      if (hotSet.has(s.slug)) {
+        const slim = buildSlimTriggerDescription(s.description, maxChars);
+        projectedHotTokens += estimateCatalogEntryTokens(s.name, s.skillMd, slim);
+      }
+    }
+    let projectedPluginTokens = 0;
+    for (const ps of pluginSkills) {
+      const slim = buildSlimTriggerDescription(ps.description, maxChars);
+      projectedPluginTokens += estimateCatalogEntryTokens(ps.name, ps.skillMd, slim);
+    }
+    return {
+      hotSet,
+      slimMaxChars: maxChars,
+      projectedHotTokens,
+      projectedPluginTokens,
+      projectedTotalTokens: projectedHotTokens + projectedPluginTokens + overheadTokens
+    };
+  };
+
+  let chosen = projectAt(keepHot, 105);
+  if (chosen.projectedTotalTokens > targetCeiling) {
+    chosen = projectAt(keepHot, 76);
+  }
+  if (chosen.projectedTotalTokens > hardCeiling) {
+    chosen = projectAt(keepHot, 62);
+  }
+  if (chosen.projectedTotalTokens > hardCeiling && keepHot > 5) {
+    chosen = projectAt(Math.min(keepHot, 8), 62);
+  }
+  if (chosen.projectedTotalTokens > hardCeiling && keepHot > 5) {
+    chosen = projectAt(Math.min(keepHot, 5), 62);
+  }
+  return chosen;
+}
+
 export function analyzeCustomizationBudget({
   homeDir = os.homedir(),
   agent = "antigravity",
   budgetLimit = DEFAULT_CUSTOMIZATION_BUDGET,
   keepHot = 15,
-  otherOverheadTokens = 3800
+  otherOverheadTokens = null
 } = {}) {
   const paths = getVaultPaths(homeDir, agent);
   const activeSkills = listSkillDirs(paths.activeSkillsDir);
@@ -321,17 +606,21 @@ export function analyzeCustomizationBudget({
   });
   const usageMemory = loadUsageMemory(paths.usagePath);
 
+  const measured = measureAgentOverheadTokens(homeDir, agent);
+  const resolvedOverhead =
+    typeof otherOverheadTokens === "number" ? otherOverheadTokens : measured.totalOverheadTokens;
+
   const activeSkillTokens = activeSkills.reduce((s, x) => s + x.tokens, 0);
   const secondarySkillTokens = secondarySkills.reduce((s, x) => s + x.tokens, 0);
   const pluginSkillTokens = pluginSkills.reduce((s, x) => s + x.tokens, 0);
   const currentSkillsTokens = activeSkillTokens + secondarySkillTokens + pluginSkillTokens;
-  const currentTotalTokens = currentSkillsTokens + otherOverheadTokens;
+  const currentTotalTokens = currentSkillsTokens + resolvedOverhead;
 
   // Sort active + secondary + enabled plugin skills descending by token weight to see top bloat offenders & excluded count
   const allLoaded = [...activeSkills, ...secondarySkills, ...pluginSkills].sort((a, b) => b.tokens - a.tokens);
   // Antigravity loads smallest/priority items up to budget and excludes large items once budget is exceeded
   const ascLoaded = [...allLoaded].sort((a, b) => a.tokens - b.tokens);
-  let acc = otherOverheadTokens;
+  let acc = resolvedOverhead;
   let fitCount = 0;
   for (const item of ascLoaded) {
     if (acc + item.tokens <= budgetLimit) {
@@ -341,21 +630,16 @@ export function analyzeCustomizationBudget({
   }
   const excludedCountEstimate = Math.max(0, allLoaded.length - fitCount);
 
-  // Project after Vault Virtualization + Slimming active L1 & plugin frontmatters
-  const hotSet = selectHotSlugs(activeSkills, { keepHot, usageMemory });
-  let projectedHotTokens = 0;
-  for (const s of activeSkills) {
-    if (hotSet.has(s.slug)) {
-      const slim = buildSlimTriggerDescription(s.description, 105);
-      projectedHotTokens += estimateCatalogEntryTokens(s.name, s.skillMd, slim);
-    }
-  }
-  let projectedPluginTokens = 0;
-  for (const ps of pluginSkills) {
-    const slim = buildSlimTriggerDescription(ps.description, 105);
-    projectedPluginTokens += estimateCatalogEntryTokens(ps.name, ps.skillMd, slim);
-  }
-  const projectedTotalTokens = projectedHotTokens + projectedPluginTokens + otherOverheadTokens;
+  // Project after Vault Virtualization + Adaptive Slimming of active L1 & plugin frontmatters
+  const adaptive = resolveAdaptiveBudgetTargets({
+    activeSkills,
+    pluginSkills,
+    usageMemory,
+    keepHot,
+    overheadTokens: resolvedOverhead,
+    budgetLimit
+  });
+  const { hotSet, slimMaxChars, projectedHotTokens, projectedPluginTokens, projectedTotalTokens } = adaptive;
 
   return {
     budgetLimit,
@@ -365,12 +649,16 @@ export function analyzeCustomizationBudget({
     pluginBundledSkills: pluginSkills.length,
     totalDiscoverableSkills: activeSkills.length + secondarySkills.length + vaultedSkills.length + pluginSkills.length,
     currentSkillsTokens,
+    subagentsTokens: measured.subagentsTokens,
+    mcpToolsTokens: measured.mcpToolsTokens,
+    otherOverheadTokens: resolvedOverhead,
     currentTotalTokens,
     currentBudgetPct: Number(((currentTotalTokens / budgetLimit) * 100).toFixed(1)),
     excludedCountEstimate,
     overBudget: currentTotalTokens > budgetLimit,
     projected: {
       keepHotCount: hotSet.size,
+      slimMaxChars,
       toVaultCount: Math.max(0, activeSkills.length - hotSet.size) + secondarySkills.length,
       projectedHotTokens,
       projectedPluginTokens,
@@ -424,7 +712,10 @@ export function optimizeVault({
     includeDisabled: true
   });
   const usageMemory = loadUsageMemory(paths.usagePath);
-  const hotSet = selectHotSlugs(activeSkills, { keepHot, usageMemory });
+  const adaptiveMaxChars = before.projected.slimMaxChars || 105;
+  const effectiveKeepHot = before.projected.keepHotCount || keepHot;
+  const slimThreshold = adaptiveMaxChars + 5;
+  const hotSet = selectHotSlugs(activeSkills, { keepHot: effectiveKeepHot, usageMemory });
 
   let manifest = {
     version: "11.0.0",
@@ -567,22 +858,48 @@ export function optimizeVault({
     ];
     for (const item of l1Targets) {
       if (item.slug === "search-first") continue;
-      if (item.description.length <= 110) continue;
-      const slimDesc = buildSlimTriggerDescription(item.description, 105);
-      if (slimDesc.length >= item.description.length) continue;
+      const encodedKey = encodeHomePath(item.skillMd, homeDir);
+      const savedOrigFm = manifest.originalFrontmatters[encodedKey];
+      const trueOrigDesc = savedOrigFm
+        ? parseFrontmatter(savedOrigFm).description || item.description
+        : item.description;
 
-      const raw = fs.readFileSync(item.skillMd, "utf8");
-      const rep = replaceFrontmatterDescription(raw, slimDesc);
-      if (!rep) continue;
+      // Case A: bloated > slimThreshold chars — back up true original (never clobbering during adaptive re-slim) and slim cleanly
+      if (item.description.length > slimThreshold) {
+        const slimDesc = buildSlimTriggerDescription(trueOrigDesc, adaptiveMaxChars);
+        if (!slimDesc || slimDesc.length >= item.description.length) continue;
 
-      slimmedCount++;
-      if (!dryRun) {
-        const encodedKey = encodeHomePath(item.skillMd, homeDir);
-        // Always refresh backup when >110 chars is found on disk (covers upstream plugin updates!)
-        manifest.originalFrontmatters[encodedKey] = rep.originalFrontmatter;
-        // Persist original frontmatter BEFORE modifying the SKILL.md file (write-ahead crash safety!)
-        writeAtomicSecure(paths.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
-        writeAtomicSecure(item.skillMd, rep.updatedContent);
+        const raw = fs.readFileSync(item.skillMd, "utf8");
+        const rep = replaceFrontmatterDescription(raw, slimDesc);
+        if (!rep) continue;
+
+        slimmedCount++;
+        if (!dryRun) {
+          // Refresh backup only when no backup exists yet OR disk holds a fresh long (>110 char) upstream update!
+          if (!savedOrigFm || item.description.length > 110) {
+            manifest.originalFrontmatters[encodedKey] = rep.originalFrontmatter;
+          }
+          // Persist original frontmatter BEFORE modifying the SKILL.md file (write-ahead crash safety!)
+          writeAtomicSecure(paths.manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+          writeAtomicSecure(item.skillMd, rep.updatedContent);
+        }
+        continue;
+      }
+
+      // Case B: already <= slimThreshold chars, but mangled by an earlier slimmer — heal from preserved original!
+      if (savedOrigFm && isMangledSlimDescription(item.description)) {
+        const healedDesc = buildSlimTriggerDescription(trueOrigDesc, adaptiveMaxChars);
+        if (!healedDesc || healedDesc === item.description || healedDesc.length > slimThreshold) continue;
+
+        const raw = fs.readFileSync(item.skillMd, "utf8");
+        const rep = replaceFrontmatterDescription(raw, healedDesc);
+        if (!rep) continue;
+
+        slimmedCount++;
+        if (!dryRun) {
+          // Do NOT overwrite manifest.originalFrontmatters[encodedKey] so restoreVault stays byte-for-byte!
+          writeAtomicSecure(item.skillMd, rep.updatedContent);
+        }
       }
     }
   }
@@ -621,11 +938,25 @@ export function autoHealActiveVault({ homeDir = os.homedir(), agent = "antigravi
     configJsonPath: paths.configJsonPath,
     includeDisabled: true
   });
+  const manifest = loadVaultManifest({ homeDir, agent });
+  const adaptiveMaxChars = budget.projected?.slimMaxChars || 105;
+  const slimThreshold = adaptiveMaxChars + 5;
   const hasBloated = [...activeSkills, ...allPluginSkills].some((item) => {
-    if (item.description.length <= 110) return false;
-    return buildSlimTriggerDescription(item.description, 105).length < item.description.length;
+    if (item.slug === "search-first" || item.description.length <= slimThreshold) return false;
+    const encodedKey = encodeHomePath(item.skillMd, homeDir);
+    const savedOrig = manifest.originalFrontmatters?.[encodedKey];
+    const baseDesc = savedOrig ? parseFrontmatter(savedOrig).description || item.description : item.description;
+    return buildSlimTriggerDescription(baseDesc, adaptiveMaxChars).length < item.description.length;
   });
-  if (!budget.overBudget && budget.secondaryStandaloneSkills === 0 && !hasBloated) {
+  const hasMangled = [...activeSkills, ...allPluginSkills].some((item) => {
+    if (item.slug === "search-first" || item.description.length > slimThreshold) return false;
+    const encodedKey = encodeHomePath(item.skillMd, homeDir);
+    const savedOrig = manifest.originalFrontmatters?.[encodedKey];
+    if (!savedOrig || !isMangledSlimDescription(item.description)) return false;
+    const healed = buildSlimTriggerDescription(parseFrontmatter(savedOrig).description, adaptiveMaxChars);
+    return Boolean(healed && healed !== item.description && healed.length <= slimThreshold);
+  });
+  if (!budget.overBudget && budget.currentBudgetPct < 82 && budget.secondaryStandaloneSkills === 0 && !hasBloated && !hasMangled) {
     return { active: true, movedCount: 0, slimmedCount: 0 };
   }
   const out = optimizeVault({ homeDir, agent, keepHot, slimFrontmatter: true, dryRun: false });

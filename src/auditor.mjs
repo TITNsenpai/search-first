@@ -229,11 +229,95 @@ function writeFileAtomicText(filePath, content) {
   writeAtomicSecure(filePath, content);
 }
 
+const STRICT_NOCA_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}) {
+  const defects = [];
+  const strictWarnings = [];
+  if (!skillDir || !fs.existsSync(skillDir)) {
+    return { ok: false, defects: ["missing-skill-dir"], strictWarnings };
+  }
+
+  const walk = (dir, depth) => {
+    if (depth > maxDepth) return;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(skillDir, full).replace(/\\/g, "/");
+      let st;
+      try {
+        st = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        defects.push(`symlink-in-bundle:${rel}`);
+        continue;
+      }
+      if (st.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (!st.isFile()) {
+        defects.push(`special-file-in-bundle:${rel}`);
+      }
+    }
+  };
+  walk(skillDir, 0);
+
+  const skillMd = path.join(skillDir, "SKILL.md");
+  if (fs.existsSync(skillMd)) {
+    try {
+      const raw = fs.readFileSync(skillMd, "utf8");
+      const fmMatch = raw.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/);
+      if (fmMatch) {
+        const block = fmMatch[1];
+        const nameMatch = block.match(/^name:\s*["']?([^"'\r\n]+)["']?/m);
+        const nameVal = nameMatch ? nameMatch[1].trim() : "";
+        const slug = path.basename(skillDir);
+        const kindMatch = block.match(/^kind:\s*["']?([^"'\r\n]+)["']?/im);
+        const descLine = block.match(/^description:\s*(.*)$/m);
+        let descVal = descLine ? descLine[1].trim().replace(/^["']|["']$/g, "") : "";
+        if (descVal === ">" || descVal === ">-" || descVal === "|" || descVal === "|-") {
+          const rest = block.slice(descLine.index + descLine[0].length).split(/\r?\n/);
+          const parts = [];
+          for (const l of rest) {
+            if (!l.trim()) continue;
+            if (/^\s+/.test(l)) parts.push(l.trim());
+            else break;
+          }
+          descVal = parts.join(" ");
+        }
+
+        const checks = [];
+        if (nameVal && nameVal !== slug) checks.push("strict-name-mismatch");
+        if (nameVal && (nameVal.length > 64 || !STRICT_NOCA_NAME_RE.test(nameVal))) {
+          checks.push("strict-name-format");
+        }
+        if (descVal.length > 1024) checks.push("strict-description-too-long");
+        if (kindMatch) {
+          const kv = kindMatch[1].trim().toLowerCase();
+          if (kv !== "planning" && kv !== "execution") checks.push("strict-invalid-kind");
+        }
+        if (strict) defects.push(...checks);
+        else strictWarnings.push(...checks);
+      }
+    } catch {
+      // handled by auditSkillFile
+    }
+  }
+
+  return { ok: defects.length === 0, defects, strictWarnings };
+}
+
 /**
  * Scans all skill directories (workspace, global agents, and installed plugins)
  * and audits/repairs broken SKILL.md files.
  */
-export function auditAllSkills({ homeDir = os.homedir(), cwd = process.cwd(), extraDirs = [], fix = false } = {}) {
+export function auditAllSkills({ homeDir = os.homedir(), cwd = process.cwd(), extraDirs = [], fix = false, strict = false } = {}) {
   const roots = [
     ...extraDirs,
     ...defaultScanRoots(homeDir, cwd).map((r) => r.dir)
@@ -287,7 +371,14 @@ export function auditAllSkills({ homeDir = os.homedir(), cwd = process.cwd(), ex
       });
       if (!safeTarget) continue;
 
-      results.push(auditSkillFile(target, { slug: entry.name, fix }));
+      const fileRes = auditSkillFile(target, { slug: entry.name, fix });
+      const bundleRes = auditSkillBundle(sDir, { strict });
+      if (!bundleRes.ok) {
+        const mergedDefects = [...fileRes.defects, ...bundleRes.defects];
+        results.push({ ...fileRes, ok: false, defects: mergedDefects });
+      } else {
+        results.push(fileRes);
+      }
     }
   }
 

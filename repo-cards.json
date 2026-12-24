@@ -3,11 +3,11 @@
   "repoLabel": "SEARCH-FIRST // MCP ROUTER",
   "repoUrl": "https://github.com/TITNsenpai/search-first.git",
   "subtitle": "Zero-dependency MCP + hook router, L2 skill vault & auto-merger for AI coding agents",
-  "version": "v14.0.0 · MIT",
+  "version": "v14.3.0 · MIT",
   "mark": "0 DEPS",
   "markIcon": "mcp",
   "outDir": "assets/readme",
-  "badges": ["v14.0.0", "MIT License", "0 Dependencies", "Node >= 18", "89 Tests Pass"],
+  "badges": ["v14.3.0", "MIT License", "0 Dependencies", "Node >= 18", "94 Tests Pass"],
   "actions": [
     { "id": "install", "kicker": "START", "label": "Quick Install", "icon": "terminal", "url": "#install" },
     { "id": "arch", "kicker": "SYSTEM", "label": "Architecture", "icon": "graph", "url": "#architecture" },
@@ -20,16 +20,16 @@
       { "kicker": "01 PROMPT", "title": "Task / Chat", "sub": "EN / AR / Franco" },
       { "kicker": "02 HOOK", "title": "Fast Router", "sub": "Model-First" },
       { "kicker": "03 VAULT", "title": "L2 Catalog", "sub": "On-Demand Load" },
-      { "kicker": "04 MCP", "title": "7-Tool Server", "sub": "search_capabilities" },
+      { "kicker": "04 MCP", "title": "8-Tool Server", "sub": "search_capabilities" },
       { "kicker": "05 SAFETY", "title": "Reversible", "sub": "undo --yes" }
     ]
   },
   "metricsHeader": "MEASURED_RESULTS // WINDOWS 11 SNAPSHOT",
   "metrics": [
     { "value": "0", "label": "npm Dependencies" },
-    { "value": "89/89", "label": "Tests Passing" },
-    { "value": "92.0%", "label": "Holdout v2 (46/50)" },
-    { "value": "8-10ms", "label": "Warm Router Avg" }
+    { "value": "94/94", "label": "Tests Passing" },
+    { "value": "100.0%", "label": "Holdout v2 (50/50)" },
+    { "value": "6-7ms", "label": "Warm Router Avg" }
   ],
   "support": [
     { "method": "Vodafone Cash", "network": "Egypt", "details": "01023662469" },
@@ -39,5 +39,5 @@
     { "method": "BTC", "network": "Bitcoin", "details": "bc1pmzuefw2z5jx9xmmnu696tmtfr4nu9yvvedsvtasfd78wj35m3r8sg8f3ds" }
   ],
   "footerLeft": "$ git clone https://github.com/TITNsenpai/search-first.git",
-  "footerRight": "v14.0.0 · 0 Deps · Local-Only"
+  "footerRight": "v14.3.0 · 0 Deps · Local-Only"
 }

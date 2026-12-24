@@ -1,5 +1,24 @@
 # Changelog
 
+## v14.3.0 (2026-12-24) — NOCA-Inspired Deterministic Controls, Role-Aware Skills, Paged Recall & Strict Bundle Auditing
+- **Exact-Call Approvals & Claude Code `PreToolUse` Hard Gate (`src/security.mjs`, `hooks/claude/pre_tool_use.mjs`, `src/installer.mjs`):**
+  - Added canonical SHA-256 `computeActionCallHash`, single-use expiring `issueExactCallApproval` / `consumeExactCallApproval` (`approvals.json`), and `evaluateDestructiveToolCall`.
+  - Wired deterministic `PreToolUse` (`Bash`) gating in Claude Code (`permissionDecision: "deny"` until explicitly approved for that exact command hash).
+- **Redacted Append-Only Audit Trail & Evidence-Gated Completion (`src/security.mjs`, `src/mcp_server.mjs`, `hooks/*/post_tool_use.mjs`):**
+  - Added `appendAuditEvent` / `readAuditEvents` (`audit-events.jsonl` with recursive secret redaction and 2 MB rotation), `recordCompletionEvidence`, `verifyCompletionEvidence`, and lazy MCP tool `verify_completion` (plus CLI `approve`, `audit-log`, and `verify-evidence`).
+- **Role-Aware Skills, `## Verification` Section, Paged Recall & `NOCA_SKILLS_DIR` (`src/indexer.mjs`, `src/recall.mjs`, `src/mcp_server.mjs`):**
+  - Indexed `kind` (`planning` / `execution`), `profiles`, and `NOCA_SKILLS_DIR` / `~/.noca-agent/skills`.
+  - Added `extractSkillVerification` (`section: "verification"`), `readSkillPage` (`offset` pagination), untrusted-workspace load banners, and `auditSkillBundle` (`--strict` NOCA metadata checks + symlink/special-file rejection).
+  - Updated `SECURITY.md` with a NOCA-style **"Where the Boundary Ends"** enforcement matrix across runtimes.
+
+## v14.2.0 (2026-12-24) — Universal 5-Pillar Team Workflow, Dynamic Budget Accounting & `100%` Eval Score
+- **Multi-Role Team Scout & Universal Offline `recommendedInstalls` (`src/mcp_server.mjs`, `bin/search-first.mjs`):** Added `queries[]`, `mode: "scout"`, stateful `[SF | STEP 5 PRUNE]` handoff, batch `get_skill_instructions({ skill_ids })`, CLI `search --role` / batch `read`, and `AMBIGUOUS_SINGLE_WORD_IDS` + domain-ID corroboration.
+- **Dynamic MCP/Subagent Budget Accounting & Adaptive Slimming (`src/vault.mjs`, `src/doctor.mjs`):** Measured real disk subagents and active MCP lazy/eager schemas (`measureAgentOverheadTokens`) and added lossless adaptive slimming (`105 -> 76 -> 62` chars) while preserving untouched original frontmatters byte-for-byte.
+- **Semantic Precision (`src/semantic.mjs`, `src/matcher.mjs`):** Reached **`134/134 (100.0%, 0 FP)`** across `benchmark.json` (`32/32`), `holdout.json` (`52/52`), and `holdout_v2.json` (`50/50`).
+
+## v14.1.0 (2026-12-24) — Universal Multi-Agent Expansion & Root-Cause Self-Heal
+- Rewrote `buildSlimTriggerDescription` with Case B self-heal for mangled plugin descriptions, indexed merged `*-suite` Markdown routing tables, expanded multi-agent vault/MCP scanning, added Antigravity `PostToolUse` verifier (`{}` protojson), and configured `eager: true` on `search_capabilities` & `get_skill_instructions`.
+
 ## v13.3.0 (2026-12-15) — MCP-First Discovery, Pure-JS `search_capabilities` Recall, Intent Grammar & Hook Latency Optimization
 - **MCP-Based Discovery Flow & Antigravity Global Rule Deployment (`src/installer.mjs`, `src/auditor.mjs`, `src/capsule.mjs`, `skills/search-first/SKILL.md`):**
   - `upsertRuleBlock` deploys `<!-- search-first:standing-rule -->` referencing `search_capabilities` and `get_skill_instructions` into existing `~/.gemini/config/GEMINI.md` without creating a duplicate `AGENTS.md` or overwriting user rules.

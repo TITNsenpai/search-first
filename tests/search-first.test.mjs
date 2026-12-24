@@ -43,9 +43,9 @@ import {
 } from "../src/memory.mjs";
 import { extractSkillCore, decodeCompactPath, resolveSkillFile } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, clipWords } from "../src/capsule.mjs";
-import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault } from "../src/vault.mjs";
+import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault, buildSlimTriggerDescription, isMangledSlimDescription } from "../src/vault.mjs";
 import { computeRoi } from "../src/roi.mjs";
-import { rankCapabilities } from "../src/mcp_server.mjs";
+import { rankCapabilities, findRecommendedInstalls } from "../src/mcp_server.mjs";
 import { detectSimilarSkillClusters, mergeSimilarClusters, restoreMergedClusters } from "../src/consolidator.mjs";
 import { recordRoutingEvent, recordVerifiedSkillOpen, buildInsightsReport } from "../src/telemetry.mjs";
 import {
@@ -54,7 +54,13 @@ import {
   sanitizeUntrustedSkillText,
   sanitizeMcpConfigSummary,
   trustWorkspace,
-  isWorkspaceTrusted
+  isWorkspaceTrusted,
+  issueExactCallApproval,
+  consumeExactCallApproval,
+  appendAuditEvent,
+  readAuditEvents,
+  recordCompletionEvidence,
+  verifyCompletionEvidence
 } from "../src/security.mjs";
 import { scanWorkspaceOverlay } from "../src/indexer.mjs";
 import {
@@ -71,7 +77,7 @@ import { resolveClarifiedPrompt } from "../src/memory.mjs";
 import { isIndexStale, isSyncCheckFresh, touchSyncCheckStamp } from "../src/autosync.mjs";
 import { installAll, uninstallAll, initProject } from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
-import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
+import { auditAllSkills, auditGlobalRules, auditSkillBundle } from "../src/auditor.mjs";
 import { createMcpHandler } from "../src/mcp_server.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -500,7 +506,7 @@ test("v7.0 Universal MCP Server handles JSON-RPC initialize, tools/list, route_t
   assert.equal(initRes.result.serverInfo.name, "search-first");
 
   const listRes = rpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-  assert.equal(listRes.result.tools.length, 7);
+  assert.equal(listRes.result.tools.length, 8);
 
   const routeRes = rpc({
     jsonrpc: "2.0",
@@ -2980,7 +2986,7 @@ test("v14.0 Model-First hooks skip bilingual/index guessing, keep guardrails det
   const metaMsg = metaOut.injectSteps[0]?.systemMessage?.systemMessage || "";
   assert.ok(metaMsg.includes("search_capabilities"), `Expected Model-First nudge:\n${metaMsg}`);
   assert.ok(metaMsg.includes("prune") && metaMsg.includes("call ask_question"), `Expected T2 Scout->call ask_question->Prune workflow:\n${metaMsg}`);
-  assert.ok(metaMsg.length <= 140, `Expected compact nudge <= 140 chars, got ${metaMsg.length}: ${metaMsg}`);
+  assert.ok(metaMsg.length <= 170, `Expected compact nudge <= 170 chars, got ${metaMsg.length}: ${metaMsg}`);
   assert.equal(metaMsg.includes("workflow-skill-creator"), false, "Must NOT hallucinate workflow-skill-creator");
   assert.equal(metaMsg.includes("skill-vfx-suite"), false, "Must NOT hallucinate skill-vfx-suite");
 
@@ -3043,6 +3049,719 @@ test("v14.0 Model-First hooks skip bilingual/index guessing, keep guardrails det
   assert.ok(telAfter.modelFirstTurns >= 4, `Expected modelFirstTurns >= 4, got ${telAfter.modelFirstTurns}`);
   assert.equal(telAfter.modelSearches, 1);
   assert.equal(telAfter.verifiedSkillReads, 1);
+
+  fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("v14.1 Universal Multi-Agent & Root-Cause Overhaul: slimmer self-heal, suite tables, multi-agent vault/MCP, CLI search/read, invocationNum & PostToolUse", () => {
+  // 1. buildSlimTriggerDescription skips negated "Do NOT use for...", protects dots & balances quotes/parens
+  const quickgoDesc = "Query Gene Ontology terms and annotations. Do NOT use for querying drug targets or mechanistic signaling pathway diagrams (use KEGG instead).";
+  const slimQuickgo = buildSlimTriggerDescription(quickgoDesc, 105);
+  assert.equal(/^use\s+for\b/i.test(slimQuickgo), false, `Must never invert negated clause: ${slimQuickgo}`);
+  assert.ok(slimQuickgo.includes("Gene Ontology"), `Expected positive description: ${slimQuickgo}`);
+
+  const domainDesc = "Integrate Next.js apps with firebase.json on github.com. Use when deploying Next.js web apps (e.g., SSR, ISR) or configuring firebase.json hosting.";
+  const slimDomain = buildSlimTriggerDescription(domainDesc, 105);
+  assert.equal(isMangledSlimDescription(slimDomain), false, `Must not mangle domains/extensions: ${slimDomain}`);
+  assert.equal((slimDomain.match(/"/g) || []).length % 2, 0, "Quotes must stay balanced");
+  assert.equal(slimDomain.includes("Next.js"), true, `Expected intact Next.js: ${slimDomain}`);
+
+  assert.equal(isMangledSlimDescription("use for querying drug targets"), true);
+  assert.equal(isMangledSlimDescription("Use when deploying Next."), true);
+  assert.equal(isMangledSlimDescription('Use for "broken quote'), true);
+  assert.equal(isMangledSlimDescription("Use when configuring firebase (e."), true);
+
+  // 2. optimizeVault Case B heals mangled plugin descriptions from vault-manifest.json & restoreVault stays byte-for-byte
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-v141-"));
+  const pSkillDir = path.join(fakeHome, ".gemini", "config", "plugins", "genomics", "skills", "quickgo_database");
+  fs.mkdirSync(pSkillDir, { recursive: true });
+  const trueOriginal = `---\nname: quickgo-database\ndescription: ${JSON.stringify(quickgoDesc)}\n---\n# QuickGO\nQuery GO terms.\n`;
+  const mangledOnDisk = `---\nname: quickgo-database\ndescription: "use for querying drug targets"\n---\n# QuickGO\nQuery GO terms.\n`;
+  fs.writeFileSync(path.join(pSkillDir, "SKILL.md"), mangledOnDisk, "utf8");
+  const vDir = path.join(fakeHome, ".gemini", "config", "skill-vault");
+  fs.mkdirSync(vDir, { recursive: true });
+  const manifestKey = "~/.gemini/config/plugins/genomics/skills/quickgo_database/SKILL.md";
+  fs.writeFileSync(
+    path.join(vDir, "vault-manifest.json"),
+    JSON.stringify({
+      version: "11.0.0",
+      movedSlugs: [],
+      originalFrontmatters: {
+        [manifestKey]: `---\nname: quickgo-database\ndescription: ${JSON.stringify(quickgoDesc)}\n---\n`
+      }
+    }),
+    "utf8"
+  );
+  const healedOut = optimizeVault({ homeDir: fakeHome, agent: "antigravity", keepHot: 15, slimFrontmatter: true, dryRun: false });
+  assert.ok(healedOut.slimmedCount >= 1, "Expected Case B heal to fix mangled description");
+  const healedFm = parseFrontmatter(fs.readFileSync(path.join(pSkillDir, "SKILL.md"), "utf8"));
+  assert.equal(isMangledSlimDescription(healedFm.description), false, `Healed desc still mangled: ${healedFm.description}`);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(vDir, "vault-manifest.json"), "utf8")).originalFrontmatters[manifestKey].includes("Query Gene Ontology"), true, "Original backup must stay untouched");
+  restoreVault({ homeDir: fakeHome, agent: "antigravity", dryRun: false });
+  assert.equal(fs.readFileSync(path.join(pSkillDir, "SKILL.md"), "utf8"), trueOriginal, "restoreVault must restore true original byte-for-byte");
+
+  // 3. extractBodyKeywords indexes merged *-suite Markdown routing tables
+  const suiteMd = [
+    "---",
+    "name: frontend-suite",
+    'description: "Unified frontend suite merging 3 skills."',
+    "---",
+    "# frontend-suite (Unified Super-Skill — 3 Merged Skills)",
+    "",
+    "## Sub-Skill Router (Read Full Reference On Demand)",
+    "",
+    "| Sub-Skill | Quality | When to Load Reference | Full Reference |",
+    "|---|---:|---|---|",
+    "| `frontend-slides` | 9/10 | Create animation-rich HTML presentations and slide decks | [SKILL.md](references/frontend-slides/SKILL.md) |",
+    "| `frontend-design-direction` | 9/10 | Build modern websites, landing pages, and responsive interfaces | [SKILL.md](references/frontend-design-direction/SKILL.md) |"
+  ].join("\n");
+  const suiteKws = extractBodyKeywords(suiteMd);
+  for (const expected of ["websites", "landing", "interfaces", "presentations"]) {
+    assert.ok(suiteKws.includes(expected), `Expected '${expected}' in suite table keywords: ${JSON.stringify(suiteKws)}`);
+  }
+
+  // 4. Multi-agent indexing & recall across Claude/Cursor vaults + Cursor/Claude MCP configs + abstention + absolute paths
+  const agCfg = path.join(fakeHome, ".gemini", "config");
+  const clDir = path.join(fakeHome, ".claude");
+  const cuDir = path.join(fakeHome, ".cursor");
+  fs.mkdirSync(path.join(agCfg, "skills", "frontend-suite"), { recursive: true });
+  fs.writeFileSync(path.join(agCfg, "skills", "frontend-suite", "SKILL.md"), suiteMd, "utf8");
+  fs.mkdirSync(path.join(clDir, "skill-vault", "claude-exclusive"), { recursive: true });
+  fs.writeFileSync(
+    path.join(clDir, "skill-vault", "claude-exclusive", "SKILL.md"),
+    '---\nname: claude-exclusive\ndescription: "Database migration planner for PostgreSQL schemas."\n---\n# Claude Exclusive\nRun dry-run migrations first.\n',
+    "utf8"
+  );
+  fs.mkdirSync(path.join(cuDir, "skill-vault", "cursor-exclusive"), { recursive: true });
+  fs.writeFileSync(
+    path.join(cuDir, "skill-vault", "cursor-exclusive", "SKILL.md"),
+    '---\nname: cursor-exclusive\ndescription: "Kubernetes ingress TLS debugging helper."\n---\n# Cursor Exclusive\nCheck cert-manager status.\n',
+    "utf8"
+  );
+  fs.mkdirSync(path.join(agCfg, "skills", "ecommerce-design"), { recursive: true });
+  fs.writeFileSync(
+    path.join(agCfg, "skills", "ecommerce-design", "SKILL.md"),
+    '---\nname: ecommerce-design\ndescription: "Design ecommerce shoe store catalogs, product pages, and checkout UI."\n---\n# Ecommerce\n- ALWAYS show clear prices, sizes, and stock status on product cards.\n',
+    "utf8"
+  );
+  fs.mkdirSync(path.join(agCfg, "skills", "mortgage-comparison"), { recursive: true });
+  fs.writeFileSync(
+    path.join(agCfg, "skills", "mortgage-comparison", "SKILL.md"),
+    '---\nname: mortgage-comparison\ndescription: "Compare home loan rates, down payment, and website quotes."\n---\n# Mortgage\nUse APR.\n',
+    "utf8"
+  );
+  fs.mkdirSync(path.join(agCfg, "skills", "event-tickets"), { recursive: true });
+  fs.writeFileSync(
+    path.join(agCfg, "skills", "event-tickets", "SKILL.md"),
+    '---\nname: event-tickets\ndescription: "Find concert tickets, seats, and website checkout."\n---\n# Tickets\nConfirm event date.\n',
+    "utf8"
+  );
+  for (let i = 1; i <= 50; i++) {
+    const d = path.join(agCfg, "skills", `filler-v141-${i}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), `---\nname: filler-v141-${i}\ndescription: "Generic filler helper ${i} for unrelated domain ${i}."\n---\n`, "utf8");
+  }
+  fs.writeFileSync(
+    path.join(cuDir, "mcp.json"),
+    JSON.stringify({ mcpServers: { "cursor-db": { command: "node", args: ["db.js"], description: "Cursor SQL schema inspector" } } }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(fakeHome, ".claude.json"),
+    JSON.stringify({ mcpServers: { "claude-search": { command: "node", args: ["s.js"], description: "Claude web research server" } } }),
+    "utf8"
+  );
+
+  installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["antigravity", "claude-code", "cursor"] });
+
+  // Eager MCP tools only on Antigravity; clean { command, args } on Claude Code
+  const agMcpCfg = JSON.parse(fs.readFileSync(path.join(agCfg, "mcp_config.json"), "utf8"));
+  assert.equal(agMcpCfg.mcpServers["search-first"]?.tools?.search_capabilities?.eager, true);
+  assert.equal(agMcpCfg.mcpServers["search-first"]?.tools?.get_skill_instructions?.eager, true);
+  const clMcpCfg = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude.json"), "utf8"));
+  assert.equal(clMcpCfg.mcpServers["search-first"]?.tools, undefined);
+
+  // Zero Antigravity-only <skills> tag in standing rule or SKILL.md
+  const clRule = fs.readFileSync(path.join(clDir, "CLAUDE.md"), "utf8");
+  assert.equal(clRule.includes("<skills>"), false, "Standing rule must be agent-agnostic (no <skills> tag)");
+  assert.ok(clRule.includes("search-first search"), "Standing rule must mention CLI fallback");
+  const skillMdText = fs.readFileSync(path.join(REPO_ROOT, "skills", "search-first", "SKILL.md"), "utf8");
+  assert.equal(skillMdText.includes("<skills>"), false, "SKILL.md must be agent-agnostic (no <skills> tag)");
+
+  const idx = scanCapabilities({ homeDir: fakeHome, cwd: fakeHome });
+  assert.ok(idx.docs.some((d) => d.id === "claude-exclusive"), "Must index ~/.claude/skill-vault");
+  assert.ok(idx.docs.some((d) => d.id === "cursor-exclusive"), "Must index ~/.cursor/skill-vault");
+  assert.ok(idx.docs.some((d) => d.id === "mcp:cursor-db"), "Must index ~/.cursor/mcp.json");
+  assert.ok(idx.docs.some((d) => d.id === "mcp:claude-search"), "Must index ~/.claude.json");
+  assert.equal(idx.docs.some((d) => d.id === "mcp:search-first"), false, "Must skip indexing itself");
+
+  const agHookDir = path.join(agCfg, "skills", "search-first", "hook");
+  fs.writeFileSync(path.join(agHookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+  const handleRpc = createMcpHandler({ homeDir: fakeHome, dataDir: agHookDir, defaultCwd: fakeHome });
+
+  // Shoe store query demotes mortgage-comparison & event-tickets and returns absolute forward-slash paths + topPreview
+  const shoeResp = JSON.parse(
+    handleRpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "search_capabilities", arguments: { query: "ecommerce shoe store website checkout payment catalog", limit: 5 } }
+    }).result.content[0].text
+  );
+  assert.equal(shoeResp.matches[0]?.id, "ecommerce-design");
+  assert.equal(shoeResp.matches[0]?.path.startsWith("~"), false, `Expected absolute path, got ${shoeResp.matches[0]?.path}`);
+  assert.equal(shoeResp.matches[0]?.path.includes("\\"), false, `Expected forward-slash path, got ${shoeResp.matches[0]?.path}`);
+  assert.ok(shoeResp.topPreview && shoeResp.topPreview.includes("prices"), `Expected topPreview: ${shoeResp.topPreview}`);
+  assert.equal(shoeResp.matches.slice(0, 2).some((m) => m.id === "mortgage-comparison" || m.id === "event-tickets"), false);
+
+  // Unrelated query abstains cleanly with noMatch: true (no trigram noise padding)
+  const missResp = JSON.parse(
+    handleRpc({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "search_capabilities", arguments: { query: "windows drive c low disk space cleanup storage temp files", limit: 5 } }
+    }).result.content[0].text
+  );
+  assert.equal(missResp.count, 0, `Expected abstention on unrelated query, got: ${JSON.stringify(missResp.matches)}`);
+  assert.equal(missResp.noMatch, true);
+
+  // get_skill_instructions resolves Claude vault skill by ID and Cursor vault skill by full SKILL.md path
+  const clRead = handleRpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_skill_instructions", arguments: { skill_id: "claude-exclusive" } } });
+  assert.ok(clRead.result.content[0].text.includes("dry-run migrations"));
+  const cuPath = path.join(cuDir, "skill-vault", "cursor-exclusive", "SKILL.md").replace(/\\/g, "/");
+  const cuRead = handleRpc({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "get_skill_instructions", arguments: { skill_id: cuPath } } });
+  assert.ok(cuRead.result.content[0].text.includes("cert-manager status"));
+
+  // 5. Universal CLI commands `search` and `read` work without MCP
+  const cliEnv = { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, SEARCH_FIRST_HOME: fakeHome };
+  const cliSearch = JSON.parse(
+    execFileSync(process.execPath, [path.join(REPO_ROOT, "bin", "search-first.mjs"), "search", "postgresql schema migration database", "--limit", "3"], {
+      env: cliEnv,
+      encoding: "utf8"
+    })
+  );
+  assert.ok(cliSearch.matches.some((m) => m.id === "claude-exclusive"), `CLI search failed: ${JSON.stringify(cliSearch)}`);
+  const cliRead = execFileSync(process.execPath, [path.join(REPO_ROOT, "bin", "search-first.mjs"), "read", "claude-exclusive"], {
+    env: cliEnv,
+    encoding: "utf8"
+  });
+  assert.ok(cliRead.includes("dry-run migrations"));
+
+  // 6. Antigravity PreInvocation skips invocationNum > 0 and numeric choices, deduplicates session banner; PostToolUse returns {} and records verifiedSkillReads
+  const agHook = path.join(agCfg, "hooks", "search_first_pre_invocation.mjs");
+  const agPostHook = path.join(agCfg, "hooks", "search_first_post_tool_use.mjs");
+  const runAgPre = (payload) =>
+    JSON.parse(execFileSync(process.execPath, [agHook], { input: JSON.stringify(payload), encoding: "utf8", env: { ...process.env, SEARCH_FIRST_HOME: fakeHome } }));
+
+  assert.deepEqual(runAgPre({ conversationId: "s1", invocationNum: 1, lastUserInput: "fix login bug" }).injectSteps, []);
+  assert.deepEqual(runAgPre({ conversationId: "s1", invocationNum: 0, lastUserInput: "1 3" }).injectSteps, []);
+  const firstTurn = runAgPre({ conversationId: "s2", invocationNum: 0, lastUserInput: "build an ecommerce shoe store" }).injectSteps[0].systemMessage.systemMessage;
+  assert.equal(firstTurn.includes("<skills>"), false);
+  assert.ok(firstTurn.includes("Vaulted skills live outside prompt"));
+  const secondTurn = runAgPre({ conversationId: "s2", invocationNum: 0, lastUserInput: "now optimize the database queries" }).injectSteps[0].systemMessage.systemMessage;
+  assert.ok(secondTurn.length < firstTurn.length && secondTurn.includes("search_capabilities"), `Expected compact repeat nudge, got: ${secondTurn}`);
+
+  const postOut = execFileSync(process.execPath, [agPostHook], {
+    input: JSON.stringify({ toolCall: { name: "read_file", args: { Path: path.join(agCfg, "skills", "ecommerce-design", "SKILL.md") } } }),
+    encoding: "utf8",
+    env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+  });
+  assert.equal(postOut, "{}", "Antigravity PostToolUse must ALWAYS output valid protojson {}");
+  const telFinal = JSON.parse(fs.readFileSync(path.join(agHookDir, "telemetry.json"), "utf8"));
+  assert.ok(telFinal.skills["ecommerce-design"]?.verifiedOpened >= 1, "Antigravity PostToolUse must record verifiedOpened");
+
+  fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("v14.2 Universal 5-Pillar Team Workflow: multi-role scout, recommendedInstalls, Step-5 Prune handoff, batch get_skill_instructions & ambiguous 1-word ID guard", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-v142-"));
+  const agCfg = path.join(fakeHome, ".gemini", "config");
+  const clDir = path.join(fakeHome, ".claude");
+  fs.mkdirSync(clDir, { recursive: true });
+  const mk = (slug, desc, body) => {
+    const d = path.join(agCfg, "skills", slug);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(
+      path.join(d, "SKILL.md"),
+      `---\nname: ${slug}\ndescription: ${JSON.stringify(desc)}\n---\n# ${slug}\n${body}\n`,
+      "utf8"
+    );
+  };
+  mk("frontend-suite", "Unified frontend suite merging 3 skills.", "# frontend-suite (Unified Super-Skill)\n## Sub-Skill Router\n| Sub-Skill | Quality | When to Load Reference | Full Reference |\n|---|---:|---|---|\n| `frontend-ui` | 9/10 | Build modern RTL responsive web UI and storefronts | [SKILL.md](references/a/SKILL.md) |\n- ALWAYS design accessible responsive layouts.");
+  mk("ecommerce-design", "Design ecommerce shoe store catalogs, product cards, and carts.", "- ALWAYS show shoe prices, sizes, and clear call-to-action buttons.");
+  mk("logo-design", "Design minimal vector SVG logos and brand identities.", "- ALWAYS export clean geometric vector SVG wordmarks.");
+  mk("clean", "Minimal whitespace visual design system with quiet neutral shells.", "- Use ample whitespace and restrained typography.");
+  mk("clean-minimal-beige-light-mode", "Clean minimal beige light-mode design system with low contrast.", "- Use beige neutral surfaces.");
+  mk("gdocs", "Google Docs smart chip and recipe template extractor.", "- Extract chip tables and recipe docs.");
+  mk("systematic-debugging", "Use when encountering any bug, test failure, or unexpected behavior, before proposing fixes.", "- Investigate root cause first.");
+  mk("fixing-motion-performance", "Audit and fix animation performance issues and reference layout thrashing.", "- Check compositor layers.");
+  for (let i = 1; i <= 45; i++) {
+    mk(`filler-v142-${i}`, `Unrelated generic helper workflow number ${i} for specialty domain ${i}.`, "- Generic helper note.");
+  }
+
+  // Install one plugin (`figma`) so recommendedInstalls omits installed figma while suggesting uninstalled stripe + vercel
+  const figDir = path.join(agCfg, "plugins", "figma");
+  fs.mkdirSync(figDir, { recursive: true });
+  fs.writeFileSync(path.join(figDir, "plugin.json"), JSON.stringify({ name: "figma", description: "Figma design plugin." }), "utf8");
+
+  installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["antigravity", "claude-code"] });
+  const idx = scanCapabilities({ homeDir: fakeHome, cwd: fakeHome });
+  const agHookDir = path.join(agCfg, "skills", "search-first", "hook");
+  const clHookDir = path.join(clDir, "skills", "search-first", "hook");
+  fs.writeFileSync(path.join(agHookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+  fs.writeFileSync(path.join(clHookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+
+  const handleRpc = createMcpHandler({ homeDir: fakeHome, dataDir: agHookDir, defaultCwd: fakeHome });
+
+  // 1. Multi-role team scout: all 3 roles represented, topPreview is null, pendingScout persisted
+  const scoutResp = JSON.parse(
+    handleRpc({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "search_capabilities",
+        arguments: {
+          queries: ["frontend rtl web storefront ui", "ecommerce shoe catalog cart", "brand logo svg design"],
+          mode: "scout",
+          limit: 6
+        }
+      }
+    }).result.content[0].text
+  );
+  assert.equal(scoutResp.mode, "scout");
+  assert.equal(scoutResp.topPreview, null, "Scout mode must omit topPreview body text");
+  assert.equal(scoutResp.roles.length, 3);
+  assert.ok(scoutResp.lanes.skills.includes("frontend-suite"), `Missing frontend-suite: ${JSON.stringify(scoutResp.lanes)}`);
+  assert.ok(scoutResp.lanes.skills.includes("ecommerce-design"), `Missing ecommerce-design: ${JSON.stringify(scoutResp.lanes)}`);
+  assert.ok(scoutResp.lanes.skills.includes("logo-design"), `Missing logo-design: ${JSON.stringify(scoutResp.lanes)}`);
+  const tcAfterScout = JSON.parse(fs.readFileSync(path.join(agHookDir, "turn-cache.json"), "utf8"));
+  assert.ok(tcAfterScout.pendingScout?.ts > 0, "Scout must persist pendingScout marker");
+
+  // 2. Universal offline recommendedInstalls suggests uninstalled stripe & vercel, skips installed figma
+  const recs = findRecommendedInstalls("online stripe card payment vercel deployment figma mockup", idx, { maxItems: 5 });
+  assert.ok(recs.some((r) => r.id === "stripe"), `Expected stripe recommendation: ${JSON.stringify(recs)}`);
+  assert.ok(recs.some((r) => r.id === "vercel"), `Expected vercel recommendation: ${JSON.stringify(recs)}`);
+  assert.equal(recs.some((r) => r.id === "figma"), false, "Installed figma must NOT be recommended again");
+
+  // 3. Stateful Step-5 Prune hook handoff fires even on numeric choice reply "1 2" and clears pendingScout
+  const agHook = path.join(agCfg, "hooks", "search_first_pre_invocation.mjs");
+  const clHook = path.join(clDir, "hooks", "search_first_user_prompt_submit.mjs");
+  const step5Ag = JSON.parse(
+    execFileSync(process.execPath, [agHook], {
+      input: JSON.stringify({ conversationId: "s-p5", invocationNum: 0, lastUserInput: "1 2" }),
+      encoding: "utf8",
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+    })
+  );
+  const step5Msg = step5Ag.injectSteps?.[0]?.systemMessage?.systemMessage || "";
+  assert.ok(step5Msg.includes("STEP 5 PRUNE"), `Expected STEP 5 PRUNE on numeric reply after scout: ${step5Msg}`);
+  // Subsequent numeric reply MUST go silent because pendingScout was consumed
+  const afterConsumed = JSON.parse(
+    execFileSync(process.execPath, [agHook], {
+      input: JSON.stringify({ conversationId: "s-p5", invocationNum: 0, lastUserInput: "1 2" }),
+      encoding: "utf8",
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+    })
+  );
+  assert.deepEqual(afterConsumed.injectSteps, [], "Consumed pendingScout must not repeat STEP 5 PRUNE");
+
+  // Mirror Step-5 check on Claude Code hook
+  fs.writeFileSync(path.join(clHookDir, "turn-cache.json"), JSON.stringify({ entries: {}, pendingScout: { ts: Date.now(), count: 3 } }), "utf8");
+  const step5Cl = JSON.parse(
+    execFileSync(process.execPath, [clHook], {
+      input: JSON.stringify({ session_id: "c-p5", prompt: "1 2" }),
+      encoding: "utf8",
+      env: { ...process.env, SEARCH_FIRST_HOME: fakeHome }
+    })
+  );
+  assert.ok(step5Cl.hookSpecificOutput?.additionalContext.includes("STEP 5 PRUNE"));
+
+  // 4. Batch get_skill_instructions({ skill_ids, section: "core" }) loads multiple skills in one call and increments verifiedSkillReads
+  fs.writeFileSync(path.join(agHookDir, "turn-cache.json"), JSON.stringify({ entries: {}, pendingScout: { ts: Date.now(), count: 3 } }), "utf8");
+  const telBefore = JSON.parse(fs.readFileSync(path.join(agHookDir, "telemetry.json"), "utf8")).verifiedSkillReads || 0;
+  const batchResp = handleRpc({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "get_skill_instructions", arguments: { skill_ids: ["ecommerce-design", "logo-design"], section: "core" } }
+  });
+  const batchText = batchResp.result.content[0].text;
+  assert.ok(batchText.includes("=== SKILL: ecommerce-design") && batchText.includes("=== SKILL: logo-design"));
+  assert.ok(batchText.includes("shoe prices") && batchText.includes("vector SVG"));
+  const telAfter = JSON.parse(fs.readFileSync(path.join(agHookDir, "telemetry.json"), "utf8")).verifiedSkillReads;
+  assert.equal(telAfter - telBefore, 2, "Batch load must increment verifiedSkillReads for each loaded skill");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(agHookDir, "turn-cache.json"), "utf8")).pendingScout, null, "Batch load must clear pendingScout");
+
+  // 5. CLI `--role` multi-role search and batch `read` work without MCP
+  const cliEnv = { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, SEARCH_FIRST_HOME: fakeHome };
+  const cliRole = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [path.join(REPO_ROOT, "bin", "search-first.mjs"), "search", "--role", "ecommerce shoe catalog", "--role", "brand logo svg", "--mode", "scout"],
+      { env: cliEnv, encoding: "utf8" }
+    )
+  );
+  assert.equal(cliRole.mode, "scout");
+  assert.ok(cliRole.lanes.skills.includes("ecommerce-design") && cliRole.lanes.skills.includes("logo-design"));
+  const cliBatch = execFileSync(
+    process.execPath,
+    [path.join(REPO_ROOT, "bin", "search-first.mjs"), "read", "ecommerce-design", "logo-design", "--section", "core"],
+    { env: cliEnv, encoding: "utf8" }
+  );
+  assert.ok(cliBatch.includes("=== SKILL: ecommerce-design") && cliBatch.includes("=== SKILL: logo-design"));
+
+  // 6. Ambiguous single-word skill ID guard: `clean` matches UI queries but abstains on Windows disk cleanup
+  const cleanUi = JSON.parse(
+    handleRpc({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "search_capabilities", arguments: { query: "clean minimal whitespace ui design" } }
+    }).result.content[0].text
+  );
+  assert.ok(cleanUi.matches.some((m) => m.id === "clean"), `Expected clean on UI query: ${JSON.stringify(cleanUi.matches)}`);
+
+  const diskMiss = JSON.parse(
+    handleRpc({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "search_capabilities", arguments: { query: "windows drive c low disk space clean storage" } }
+    }).result.content[0].text
+  );
+  assert.equal(diskMiss.count, 0, `Expected abstention on Windows disk cleanup, got: ${JSON.stringify(diskMiss.matches)}`);
+  assert.equal(diskMiss.noMatch, true);
+
+  const beigeHit = JSON.parse(
+    handleRpc({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "search_capabilities", arguments: { query: "clean minimal beige light mode design system" } }
+    }).result.content[0].text
+  );
+  assert.equal(beigeHit.matches[0]?.id, "clean-minimal-beige-light-mode", `Expected clean-minimal-beige-light-mode #1, got: ${JSON.stringify(beigeHit.matches)}`);
+
+  const cookieMiss = JSON.parse(
+    handleRpc({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "search_capabilities", arguments: { query: "bake chocolate chip cookies recipe oven temperature" } }
+    }).result.content[0].text
+  );
+  assert.equal(cookieMiss.count, 0, `Expected abstention on cookie recipe, got: ${JSON.stringify(cookieMiss.matches)}`);
+  assert.equal(cookieMiss.noMatch, true);
+
+  const debugHit = JSON.parse(
+    handleRpc({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "search_capabilities", arguments: { query: "fix TypeError null reference crash in login handler" } }
+    }).result.content[0].text
+  );
+  assert.equal(debugHit.matches[0]?.id, "systematic-debugging", `Expected systematic-debugging #1, got: ${JSON.stringify(debugHit.matches)}`);
+
+  fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("v14.2 Dynamic MCP/Subagent Budget Accounting, Adaptive Slimming & Lossless Re-Slim Restore", () => {
+  // 1. Empty home reports 0 subagentsTokens and 0 mcpToolsTokens (no hardcoded 3800)
+  const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-dyn-empty-"));
+  const emptyBudget = analyzeCustomizationBudget({ homeDir: emptyHome, agent: "antigravity" });
+  assert.equal(emptyBudget.subagentsTokens, 0);
+  assert.equal(emptyBudget.mcpToolsTokens, 0);
+  assert.equal(emptyBudget.otherOverheadTokens, 0);
+  fs.rmSync(emptyHome, { recursive: true, force: true });
+
+  // 2. Real subagent frontmatter + MCP server schemas measured dynamically + adaptive tightening keeps true original byte-for-byte
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-dyn-budget-"));
+  const agCfg = path.join(fakeHome, ".gemini", "config");
+  const agentsDir = path.join(agCfg, "agents");
+  const mcpCacheDir = path.join(fakeHome, ".gemini", "antigravity", "mcp", "demo-mcp");
+  fs.mkdirSync(agentsDir, { recursive: true });
+  fs.mkdirSync(mcpCacheDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(agentsDir, "reviewer.md"),
+    "---\nname: reviewer\ndescription: Audits pull requests and security boundaries thoroughly.\n---\n# Reviewer\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(agCfg, "mcp_config.json"),
+    JSON.stringify({
+      mcpServers: {
+        "demo-mcp": { command: "node", args: ["srv.mjs"], tools: { fast_lookup: { eager: true } } }
+      }
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(mcpCacheDir, "fast_lookup.json"),
+    JSON.stringify({ name: "fast_lookup", description: "Fast lookup tool schema for testing eager MCP accounting." }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(mcpCacheDir, "lazy_tool.json"),
+    JSON.stringify({ name: "lazy_tool", description: "Lazy tool schema." }),
+    "utf8"
+  );
+
+  // Add 240 plugin skills whose 105-char slim descriptions exceed 80% of 20k budget to trigger adaptive slimming (76 or 62 chars)
+  const sampleOrigins = {};
+  for (let i = 1; i <= 240; i++) {
+    const slug = `plug-skill-${i}`;
+    const d = path.join(agCfg, "plugins", "bigpack", "skills", slug);
+    fs.mkdirSync(d, { recursive: true });
+    const orig = `---\nname: ${slug}\ndescription: "Use when handling specialized workflow task ${i} across complex distributed cloud services, schemas, and pipelines with full audit safety."\n---\n# ${slug}\nBody ${i}\n`;
+    const fp = path.join(d, "SKILL.md");
+    fs.writeFileSync(fp, orig, "utf8");
+    if (i <= 3) sampleOrigins[fp] = orig;
+  }
+
+  const before = analyzeCustomizationBudget({ homeDir: fakeHome, agent: "antigravity" });
+  assert.ok(before.subagentsTokens > 0, `Expected real subagentsTokens > 0, got ${before.subagentsTokens}`);
+  assert.ok(before.mcpToolsTokens > 0, `Expected real mcpToolsTokens > 0, got ${before.mcpToolsTokens}`);
+  assert.ok(before.projected.slimMaxChars <= 76, `Expected adaptive slimMaxChars <= 76, got ${before.projected.slimMaxChars}`);
+
+  const opt1 = optimizeVault({ homeDir: fakeHome, agent: "antigravity", dryRun: false });
+  assert.ok(opt1.slimmedCount >= 240);
+  // Second optimize pass (re-check stability / idempotence) must NOT corrupt original backup!
+  optimizeVault({ homeDir: fakeHome, agent: "antigravity", dryRun: false });
+
+  const samplePath = Object.keys(sampleOrigins)[0];
+  const slimmedFm = parseFrontmatter(fs.readFileSync(samplePath, "utf8"));
+  assert.ok(slimmedFm.description.length <= 76, `Expected slimmed desc <= 76 chars, got ${slimmedFm.description.length}: ${slimmedFm.description}`);
+
+  restoreVault({ homeDir: fakeHome, agent: "antigravity", dryRun: false });
+  for (const [fp, orig] of Object.entries(sampleOrigins)) {
+    assert.equal(fs.readFileSync(fp, "utf8"), orig, `restoreVault must restore untouched original byte-for-byte: ${fp}`);
+  }
+
+  fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("v14.3 NOCA Role-Aware Skills, Verification Section, Paged Offset Recall & NOCA_SKILLS_DIR", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-v143-noca-"));
+  const nocaDir = fs.mkdtempSync(path.join(os.tmpdir(), "sf-noca-skills-"));
+  const agCfg = path.join(fakeHome, ".gemini", "config");
+  fs.mkdirSync(agCfg, { recursive: true });
+  const prevNoca = process.env.NOCA_SKILLS_DIR;
+  process.env.NOCA_SKILLS_DIR = nocaDir;
+
+  try {
+    const planDir = path.join(nocaDir, "release-planner");
+    const execDir = path.join(nocaDir, "browser-checkout");
+    fs.mkdirSync(planDir, { recursive: true });
+    fs.mkdirSync(execDir, { recursive: true });
+
+    const longBody = "Detailed step guidance for browser checkout validation. ".repeat(65);
+    fs.writeFileSync(
+      path.join(planDir, "SKILL.md"),
+      [
+        "---",
+        "name: release-planner",
+        'description: "Plan staged browser and terminal release rollouts with explicit checkpoints."',
+        "kind: planning",
+        "profiles: [browser_use, terminal_use]",
+        "---",
+        "# Release Planner",
+        "Decompose release work into small verifiable steps.",
+        "## Verification",
+        "- Confirm staging smoke check returns HTTP 200.",
+        "- Verify rollback tag exists before publishing."
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(execDir, "SKILL.md"),
+      [
+        "---",
+        "name: browser-checkout",
+        'description: "Execute browser checkout regression flows and capture state screenshots."',
+        "kind: execution",
+        "profiles:",
+        "  - browser_use",
+        "---",
+        "# Browser Checkout",
+        longBody,
+        "## Verification",
+        "- Assert order confirmation badge is visible."
+      ].join("\n"),
+      "utf8"
+    );
+
+    installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["antigravity"] });
+    const hookDir = path.join(agCfg, "skills", "search-first", "hook");
+    const idx = scanCapabilities({ homeDir: fakeHome, cwd: fakeHome });
+    const pDoc = idx.docs.find((d) => d.id === "release-planner");
+    const eDoc = idx.docs.find((d) => d.id === "browser-checkout");
+    assert.ok(pDoc && eDoc, "NOCA_SKILLS_DIR skills must be indexed");
+    assert.equal(pDoc.skillKind, "planning");
+    assert.deepEqual(pDoc.profiles, ["browser_use", "terminal_use"]);
+    assert.equal(eDoc.skillKind, "execution");
+    assert.deepEqual(eDoc.profiles, ["browser_use"]);
+
+    fs.writeFileSync(path.join(hookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+    const handleRpc = createMcpHandler({ homeDir: fakeHome, dataDir: hookDir, defaultCwd: fakeHome });
+
+    // Role filtering in search_capabilities
+    const planOnly = JSON.parse(
+      handleRpc({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "search_capabilities",
+          arguments: { query: "browser release checkout", skill_kind: "planning", profile: "browser_use" }
+        }
+      }).result.content[0].text
+    );
+    assert.ok(planOnly.matches.some((m) => m.id === "release-planner"));
+    assert.equal(planOnly.matches.some((m) => m.id === "browser-checkout"), false);
+
+    // Verification-only extraction
+    const verOnly = handleRpc({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "get_skill_instructions", arguments: { skill_id: "release-planner", section: "verification" } }
+    }).result.content[0].text;
+    assert.ok(verOnly.includes("Confirm staging smoke check returns HTTP 200."));
+    assert.equal(verOnly.includes("Decompose release work"), false);
+
+    // Paged reading with offset
+    const page1 = handleRpc({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "get_skill_instructions", arguments: { skill_id: "browser-checkout", section: "full", max_chars: 600, offset: 0 } }
+    }).result.content[0].text;
+    assert.ok(page1.includes("[PAGINATED: chars 0..600 of"));
+    const page2 = handleRpc({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "get_skill_instructions", arguments: { skill_id: "browser-checkout", section: "full", max_chars: 600, offset: 600 } }
+    }).result.content[0].text;
+    assert.ok(page2.includes("[PAGINATED: chars 600..1200 of"));
+    assert.notEqual(page1.slice(0, 200), page2.slice(0, 200));
+  } finally {
+    if (prevNoca === undefined) delete process.env.NOCA_SKILLS_DIR;
+    else process.env.NOCA_SKILLS_DIR = prevNoca;
+    fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    fs.rmSync(nocaDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("v14.3 NOCA Deterministic Controls: Exact-Call PreToolUse Gate, Evidence-Gated Completion, Redacted Audit Trail & Bundle Symlink Audit", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-v143-ctrl-"));
+  const clDir = path.join(fakeHome, ".claude");
+  fs.mkdirSync(clDir, { recursive: true });
+  installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["claude-code"] });
+
+  const clHookDir = path.join(clDir, "skills", "search-first", "hook");
+  const preToolHook = path.join(clDir, "hooks", "search_first_pre_tool_use.mjs");
+  const approvalsPath = path.join(clHookDir, "approvals.json");
+  const auditPath = path.join(clHookDir, "audit-events.jsonl");
+  const env = { ...process.env, SEARCH_FIRST_HOME: fakeHome };
+
+  // Verify settings.json registered PreToolUse cleanly
+  const clSettings = JSON.parse(fs.readFileSync(path.join(clDir, "settings.json"), "utf8"));
+  assert.ok(Array.isArray(clSettings.hooks?.PreToolUse) && clSettings.hooks.PreToolUse.length >= 1);
+
+  // 1. Safe command exits silently
+  const safeOut = execFileSync(process.execPath, [preToolHook], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm test" }, session_id: "s1" }),
+    encoding: "utf8",
+    env
+  });
+  assert.equal(safeOut, "");
+
+  // 2. Unapproved publish command is deterministically DENIED & logged
+  const denyOut1 = JSON.parse(
+    execFileSync(process.execPath, [preToolHook], {
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm publish --access public" }, session_id: "s1" }),
+      encoding: "utf8",
+      env
+    })
+  );
+  assert.equal(denyOut1.hookSpecificOutput?.hookEventName, "PreToolUse");
+  assert.equal(denyOut1.hookSpecificOutput?.permissionDecision, "deny");
+  assert.ok(denyOut1.hookSpecificOutput?.permissionDecisionReason.includes("confirm-before-publish"));
+
+  // 3. Exact-call approval authorizes ONLY the exact command string, ONCE
+  issueExactCallApproval(approvalsPath, { toolName: "Bash", argsOrCommand: "npm publish --access public" });
+  const mutatedDeny = JSON.parse(
+    execFileSync(process.execPath, [preToolHook], {
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm publish --tag beta" }, session_id: "s1" }),
+      encoding: "utf8",
+      env
+    })
+  );
+  assert.equal(mutatedDeny.hookSpecificOutput?.permissionDecision, "deny", "Mutated command must NOT reuse exact-call approval");
+
+  const allowedOnce = execFileSync(process.execPath, [preToolHook], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm publish --access public" }, session_id: "s1" }),
+    encoding: "utf8",
+    env
+  });
+  assert.equal(allowedOnce, "", "Exact approved command must pass once");
+
+  const replayDeny = JSON.parse(
+    execFileSync(process.execPath, [preToolHook], {
+      input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm publish --access public" }, session_id: "s1" }),
+      encoding: "utf8",
+      env
+    })
+  );
+  assert.equal(replayDeny.hookSpecificOutput?.permissionDecision, "deny", "Single-use approval must NOT allow replay");
+
+  // 4. Audit trail redacts secrets recursively
+  appendAuditEvent(auditPath, { event: "secret_probe", note: "key sk-live-1234567890abcdef123456 leaked", sessionId: "s2" });
+  const rawAudit = fs.readFileSync(auditPath, "utf8");
+  assert.equal(rawAudit.includes("sk-live-1234567890abcdef123456"), false, "Raw secret must never persist in audit-events.jsonl");
+  assert.ok(readAuditEvents(auditPath, { sessionId: "s2" }).some((e) => e.note.includes("[REDACTED_KEY]")));
+
+  // 5. Evidence-gated completion rejects missing evidence & unresolved blocked calls
+  const isolatedAudit = path.join(fakeHome, "evidence-test.jsonl");
+  assert.equal(verifyCompletionEvidence(isolatedAudit, { requirements: ["unit-tests"] }).complete, false);
+  recordCompletionEvidence(isolatedAudit, { type: "test", ref: "unit-tests", ok: true, summary: "94/94 pass" });
+  assert.equal(verifyCompletionEvidence(isolatedAudit, { requirements: ["unit-tests"] }).complete, true);
+  appendAuditEvent(isolatedAudit, { event: "pre_tool_blocked", callHash: "abc123", ruleId: "confirm-before-publish" });
+  assert.equal(verifyCompletionEvidence(isolatedAudit, { requirements: ["unit-tests"] }).complete, false);
+  appendAuditEvent(isolatedAudit, { event: "approval_consumed", callHash: "abc123", approvalId: "apr_abc123" });
+  assert.equal(verifyCompletionEvidence(isolatedAudit, { requirements: ["unit-tests"] }).complete, true);
+
+  // 6. Strict bundle metadata audit (+ symlink detection when OS allows symlink creation)
+  const badBundle = path.join(fakeHome, "Bad_Name");
+  fs.mkdirSync(path.join(badBundle, "references"), { recursive: true });
+  fs.writeFileSync(
+    path.join(badBundle, "SKILL.md"),
+    "---\nname: different-name\ndescription: Short.\nkind: invalid\n---\n# Test\n",
+    "utf8"
+  );
+  const strictRes = auditSkillBundle(badBundle, { strict: true });
+  assert.equal(strictRes.ok, false);
+  assert.ok(strictRes.defects.includes("strict-name-mismatch"));
+  assert.ok(strictRes.defects.includes("strict-invalid-kind"));
+  const targetOutside = path.join(fakeHome, "outside.txt");
+  fs.writeFileSync(targetOutside, "secret", "utf8");
+  try {
+    fs.symlinkSync(targetOutside, path.join(badBundle, "references", "escape.txt"));
+    const symRes = auditSkillBundle(badBundle, { strict: false });
+    assert.ok(symRes.defects.some((d) => d.startsWith("symlink-in-bundle:")));
+  } catch {
+    // Windows without Developer Mode/Admin may disallow symlink creation
+  }
+
+  // 7. Uninstall removes PreToolUse hook cleanly
+  uninstallAll({ homeDir: fakeHome });
+  assert.equal(fs.existsSync(preToolHook), false);
+  const cleanedSettings = JSON.parse(fs.readFileSync(path.join(clDir, "settings.json"), "utf8"));
+  assert.equal((cleanedSettings.hooks?.PreToolUse || []).length, 0);
 
   fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });

@@ -346,3 +346,298 @@ export function untrustWorkspace(trustFilePath, cwd) {
   }
   return { removed: false };
 }
+
+// --- v14.3.0 NOCA-Inspired Deterministic Controls: Exact-Call Approvals, Redacted Audit Log & Evidence-Gated Completion ---
+
+function stableCanonicalJson(value) {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return "[" + value.map(stableCanonicalJson).join(",") + "]";
+  }
+  const keys = Object.keys(value).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + stableCanonicalJson(value[k])).join(",") + "}";
+}
+
+export function computeActionCallHash(toolName, argsOrCommand) {
+  return sha256Text(
+    stableCanonicalJson({
+      tool: String(toolName || "").trim(),
+      args: argsOrCommand ?? ""
+    })
+  );
+}
+
+function loadApprovalsStore(storePath) {
+  if (!storePath || !fs.existsSync(storePath)) {
+    return { version: "14.3.0", approvals: {} };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+    return {
+      version: "14.3.0",
+      approvals: parsed?.approvals && typeof parsed.approvals === "object" ? parsed.approvals : {}
+    };
+  } catch {
+    return { version: "14.3.0", approvals: {} };
+  }
+}
+
+export function issueExactCallApproval(
+  storePath,
+  { toolName, argsOrCommand, ttlMs = 300_000, singleUse = true, approvedBy = "user" } = {}
+) {
+  const now = Date.now();
+  const data = loadApprovalsStore(storePath);
+  const cutoff = now - 24 * 60 * 60 * 1000;
+  for (const [k, v] of Object.entries(data.approvals)) {
+    if (!v || (v.expiresAt && v.expiresAt < cutoff) || (v.consumedAt && v.consumedAt < cutoff)) {
+      delete data.approvals[k];
+    }
+  }
+  const callHash = computeActionCallHash(toolName, argsOrCommand);
+  const rawPreview =
+    typeof argsOrCommand === "string" ? argsOrCommand : JSON.stringify(argsOrCommand ?? "");
+  const entry = {
+    id: `apr_${callHash.slice(0, 12)}`,
+    callHash,
+    toolName: String(toolName || ""),
+    preview: redactSecretsAndPII(rawPreview).slice(0, 160),
+    approvedBy: String(approvedBy || "user"),
+    singleUse: Boolean(singleUse),
+    createdAt: now,
+    expiresAt: now + Math.max(1000, Number(ttlMs) || 300_000),
+    consumedAt: null
+  };
+  data.approvals[callHash] = entry;
+  writeAtomicSecure(storePath, JSON.stringify(data, null, 2) + "\n");
+  return entry;
+}
+
+export function consumeExactCallApproval(
+  storePath,
+  { toolName, argsOrCommand, now = Date.now() } = {}
+) {
+  const callHash = computeActionCallHash(toolName, argsOrCommand);
+  const data = loadApprovalsStore(storePath);
+  const entry = data.approvals[callHash];
+  if (!entry) {
+    return { approved: false, callHash, reason: "missing-approval" };
+  }
+  if (entry.expiresAt && now > entry.expiresAt) {
+    return { approved: false, callHash, reason: "expired-approval" };
+  }
+  if (entry.singleUse && entry.consumedAt) {
+    return { approved: false, callHash, reason: "already-consumed" };
+  }
+  if (entry.singleUse) {
+    entry.consumedAt = now;
+    data.approvals[callHash] = entry;
+    writeAtomicSecure(storePath, JSON.stringify(data, null, 2) + "\n");
+  }
+  return { approved: true, callHash, approvalId: entry.id };
+}
+
+export function listExactCallApprovals(storePath, { now = Date.now() } = {}) {
+  const data = loadApprovalsStore(storePath);
+  return Object.values(data.approvals)
+    .filter((entry) => entry && (!entry.expiresAt || now <= entry.expiresAt) && (!entry.singleUse || !entry.consumedAt))
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+export function evaluateDestructiveToolCall(toolName, toolInput) {
+  const cmd =
+    typeof toolInput === "string"
+      ? toolInput
+      : String(toolInput?.command || toolInput?.CommandLine || toolInput?.cmd || "");
+  const callHash = computeActionCallHash(toolName, cmd || toolInput);
+  if (!cmd.trim()) {
+    return { blocked: false, ruleId: null, reason: null, callHash, command: "" };
+  }
+  if (containsRawSecret(cmd)) {
+    return {
+      blocked: true,
+      ruleId: "protect-secrets-and-tokens",
+      reason: "Command contains a raw secret, API key, token, or credential.",
+      callHash,
+      command: cmd
+    };
+  }
+  if (/\b(?:npm|yarn|pnpm)\s+publish\b|\bgh\s+release\s+create\b|\btwine\s+upload\b|\bcargo\s+publish\b/i.test(cmd)) {
+    return {
+      blocked: true,
+      ruleId: "confirm-before-publish",
+      reason: "Publishing packages or public releases requires explicit exact-call approval.",
+      callHash,
+      command: cmd
+    };
+  }
+  if (
+    /\bgit\s+(?:reset\s+--hard|push\s+(?:--force|-f)\b|clean\s+-[a-z]*f)|\b(?:drop\s+(?:table|database|schema)|truncate\s+table)\b|\brm\s+-[a-z]*r[a-z]*f\s+(?:\/|~|\$HOME|\*)/i.test(
+      cmd
+    )
+  ) {
+    return {
+      blocked: true,
+      ruleId: "confirm-destructive-git-or-db",
+      reason: "Destructive git, database, or filesystem command requires explicit exact-call approval.",
+      callHash,
+      command: cmd
+    };
+  }
+  return { blocked: false, ruleId: null, reason: null, callHash, command: cmd };
+}
+
+function sanitizeAuditValue(val, depth = 0) {
+  if (depth > 4) return "[depth-limit]";
+  if (typeof val === "string") return redactSecretsAndPII(val).slice(0, 400);
+  if (val === null || typeof val === "number" || typeof val === "boolean") return val;
+  if (Array.isArray(val)) return val.slice(0, 20).map((item) => sanitizeAuditValue(item, depth + 1));
+  if (typeof val === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(val).slice(0, 30)) {
+      out[k] = sanitizeAuditValue(v, depth + 1);
+    }
+    return out;
+  }
+  return String(val).slice(0, 120);
+}
+
+export function appendAuditEvent(auditPath, event = {}) {
+  if (!auditPath) return null;
+  const dir = path.dirname(auditPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    if (fs.existsSync(auditPath) && fs.statSync(auditPath).size > 2 * 1024 * 1024) {
+      const prevPath = `${auditPath}.prev`;
+      if (fs.existsSync(prevPath)) fs.rmSync(prevPath, { force: true });
+      fs.renameSync(auditPath, prevPath);
+    }
+  } catch {
+    // non-fatal rotation failure
+  }
+  const safeEvent = sanitizeAuditValue(event && typeof event === "object" ? event : {});
+  const record = {
+    ts: new Date().toISOString(),
+    ...safeEvent
+  };
+  fs.appendFileSync(auditPath, JSON.stringify(record) + "\n", { encoding: "utf8", mode: 0o600 });
+  return record;
+}
+
+export function readAuditEvents(auditPath, { limit = 50, sessionId = null, eventType = null } = {}) {
+  if (!auditPath || !fs.existsSync(auditPath)) return [];
+  try {
+    const lines = fs.readFileSync(auditPath, "utf8").split(/\r?\n/);
+    const matched = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (sessionId && parsed.sessionId !== sessionId) continue;
+        if (eventType && parsed.event !== eventType) continue;
+        matched.push(parsed);
+      } catch {
+        // skip malformed JSONL line
+      }
+    }
+    const maxItems = Math.max(1, Number(limit) || 50);
+    return matched.slice(-maxItems);
+  } catch {
+    return [];
+  }
+}
+
+export function recordCompletionEvidence(
+  auditPath,
+  { type, ref, ok = true, summary = "", sessionId = null } = {}
+) {
+  const safeType = String(type || "check");
+  const safeRef = String(ref || "");
+  const evidenceId = `ev_${sha256Text(`${Date.now()}:${safeType}:${safeRef}:${Math.random()}`).slice(0, 12)}`;
+  appendAuditEvent(auditPath, {
+    event: "evidence",
+    evidenceId,
+    type: safeType,
+    ref: safeRef,
+    ok: Boolean(ok),
+    summary: String(summary || "").slice(0, 240),
+    sessionId
+  });
+  return { evidenceId, type: safeType, ref: safeRef, ok: Boolean(ok) };
+}
+
+export function verifyCompletionEvidence(
+  auditPath,
+  { requirements = [], sessionId = null, sinceMs = 3_600_000 } = {}
+) {
+  const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 3_600_000);
+  const events = readAuditEvents(auditPath, { limit: 500, sessionId }).filter((ev) => {
+    const t = Date.parse(ev.ts || "");
+    return Number.isNaN(t) ? true : t >= cutoff;
+  });
+
+  const okEvidence = events.filter((ev) => ev.event === "evidence" && ev.ok === true);
+  const resolvedRefs = new Set();
+  for (const ev of events) {
+    if (ev.event === "approval_consumed" && ev.callHash) resolvedRefs.add(ev.callHash);
+    if (ev.event === "evidence" && ev.ok === true && ev.ref) resolvedRefs.add(String(ev.ref));
+  }
+
+  const unresolvedActions = [];
+  for (const ev of events) {
+    if (ev.event === "pre_tool_blocked" && (!ev.callHash || !resolvedRefs.has(ev.callHash))) {
+      unresolvedActions.push({
+        event: ev.event,
+        ruleId: ev.ruleId || null,
+        callHash: ev.callHash || null,
+        ts: ev.ts
+      });
+    } else if (ev.event === "evidence" && ev.ok === false && (!ev.ref || !resolvedRefs.has(String(ev.ref)))) {
+      unresolvedActions.push({
+        event: ev.event,
+        type: ev.type || null,
+        ref: ev.ref || null,
+        ts: ev.ts
+      });
+    }
+  }
+
+  const reqs = Array.isArray(requirements)
+    ? requirements.map((r) => String(r || "").trim()).filter(Boolean)
+    : [];
+  const satisfied = [];
+  const missing = [];
+  for (const req of reqs) {
+    const reqLower = req.toLowerCase();
+    const hit = okEvidence.find((ev) => {
+      const evRef = String(ev.ref || "").toLowerCase();
+      return (
+        ev.evidenceId === req ||
+        evRef === reqLower ||
+        (evRef && evRef.includes(reqLower)) ||
+        String(ev.type || "").toLowerCase() === reqLower
+      );
+    });
+    if (hit) {
+      satisfied.push({ requirement: req, evidenceId: hit.evidenceId, type: hit.type, ref: hit.ref });
+    } else {
+      missing.push(req);
+    }
+  }
+
+  const complete =
+    missing.length === 0 &&
+    unresolvedActions.length === 0 &&
+    (reqs.length === 0 ? okEvidence.length > 0 : true);
+
+  return {
+    complete,
+    satisfied,
+    missing,
+    unresolvedActions,
+    evidenceCount: okEvidence.length
+  };
+}

@@ -15,7 +15,7 @@
 
 <div dir="rtl">
 
-# search-first (v14.0.0)
+# search-first (v14.3.0)
 
 أداة **بدون أي مكتبات خارجية (`0 dependencies`)** توجّه كل رسالة إلى المهارة أو الـ Plugin أو سيرفر الـ MCP المناسب، وتقلّل استهلاك التوكنز الناتج عن وجود مئات المهارات داخل وكلاء الذكاء الاصطناعي.
 
@@ -26,7 +26,7 @@
 </p>
 
 <p align="center" id="measured-results">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 89 اختبار ناجح، 92.0% دقة holdout v2، زمن توجيه 8-10ms" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 94 اختبار ناجح، 100.0% holdout v2، زمن توجيه 6-7ms" width="100%"></picture>
 </p>
 
 <div dir="rtl">
@@ -44,11 +44,12 @@
 
 | الميزة | اللي بتاخده |
 | :--- | :--- |
-| **توجيه Model-First (3 مستويات)** | الـ hooks بتشتغل افتراضياً بنظام **Model-First** (تلميح `~34 tok` / `134` حرف، بدون قراءة `skill-index.json`): **T0** دردشة عادية تجاوب مباشرة؛ **T1** طلب صغير ينادي `search_capabilities ← get_skill_instructions (1–2)`؛ **T2** مشروع كبير يعمل **Scout** (+`search_marketplace`) ← يستدعي **`ask_question` في نفس الدور** ← **Prune** ويحذف الزيادة ← يحمّل آخر `1–3` مهارات فقط. تقدر ترجع للوضع القديم عبر `SEARCH_FIRST_MODE=legacy`. |
-| **MCP متوازن من 3 مسارات** | `search_capabilities` بيشتغل بـ BM25 إنجليزي صافي (ويرجع للعربي لو مفيش كلمات ASCII)، وبيرجّع `lanes` متوازنة (`skills` / `plugins` / `mcps`) مع حدود جودة متكيّفة وتذكير `nextStep` لفصل الاستكشاف عن التحميل. |
-| **الخزنة (Vault)** | بتنقل المهارات قليلة الاستخدام بره الكتالوج النشط وتختصر الوصف، لكنها تفضل قابلة للبحث والتحميل عند الطلب. |
-| **الدمج (Merge)** | بيدمج المهارات المتشابهة في مهارة واحدة `*-suite` مع الاحتفاظ بالأصول في `references/`. |
-| **حواجز أمان (Guardrails)** | بتنبّه أو توقف قبل النشر، المسح، `git reset --hard`، أو لصق أي أسرار/مفاتيح. |
+| **توجيه Model-First (3 مستويات — شامل كل الإيجنتس)** | عبر MCP أو CLI: **T0** دردشة عادية تجاوب مباشرة؛ **T1** طلب صغير يعمل `search_capabilities ← get_skill_instructions (1–2)`؛ **T2** مشروع كبير يعمل **Team Scout** (`queries[]` و`mode: "scout"` + `recommendedInstalls`) ← يسأل 2–4 أسئلة في نفس الدور ← **Prune** (`[SF \| STEP 5 PRUNE]`) ← يحمّل آخر `1–3` مهارات دفعة واحدة. |
+| **MCP من 3 مسارات + تقسيم صفحات** | `search_capabilities` يوازن بين `skills`/`plugins`/`mcps` ويدعم `skill_kind` (`planning`/`execution`) و`profile` و`NOCA_SKILLS_DIR` ويمتنع بـ `noMatch: true`. `get_skill_instructions` يدعم `section: "full" \| "core" \| "verification"` و`offset` للصفحات الطويلة. |
+| **ضوابط حتمية مستوحاة من NOCA** | موافقات SHA-256 لمرة واحدة (`search-first approve`) مع بوابة `PreToolUse` (`Bash`) في Claude Code، سجل **`audit-events.jsonl`** منقّح من الأسرار (`audit-log`)، تحقق إغلاق بدليل **`verify_completion`** (`verify-evidence`)، وفحص حزم المهارات ضد الـ symlinks (`audit --strict`). |
+| **الخزنة (Vault)** | تقيس توكنز `skills` و`mcp` و`subagents` فعلياً من الهارد، تنقل المهارات قليلة الاستخدام لـ `skill-vault/`، وتقلّص الوصف بتكيّف (`105 → 76 → 62`) مع استرجاع حرفي byte-for-byte. |
+| **الدمج (Merge)** | بيدمج المهارات المتشابهة في مهارة واحدة `*-suite` مع الاحتفاظ بالأصول في `references/` وفهرسة جداول التوجيه. |
+| **حواجز أمان (Guardrails)** | بتنبّه أو توقف قبل النشر، المسح، `git reset --hard`، أو لصق أي أسرار (ومنْع حتمي على Claude Code `PreToolUse`). |
 | **تقرير العائد (ROI)** | أمر `search-first roi` بيقيس التوكنز قبل وبعد وتقدير التوفير الشهري. |
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
@@ -90,22 +91,20 @@ search-first undo --yes              # استرجاع كامل بالبايت و
 
 | القياس | النتيجة | طريقة القياس |
 | :--- | :--- | :--- |
-| حجم الكتالوج | `~15,608 / 20,000` توكن (`78%`، `0` مستبعد، `896` مخزن؛ `1,144` قدرة مفهرسة) | `npm run doctor` |
+| حجم الكتالوج | `~16,608 / 20,000` توكن (`83%`، `0` مستبعد \| `skills=12,605`، `mcp=3,848`، `subagents=155`، `vaulted=896`؛ `1,171` قدرة مفهرسة) | `npm run doctor` |
 | دقة التوجيه (tuned — `legacy`) | `32/32` (`100.0%`)، Top-1 `23/24` (`95.8%`)، `0` FP | `npm run eval` |
-| دقة التوجيه (holdout سابق — `legacy`) | `52/52` (`100.0%`)، Top-1 `38/47` (`80.9%`)، `0` FP | `npm run eval:holdout` |
-| دقة التوجيه (holdout v2 معزول — `legacy`) | `46/50` (`92.0%`)، Top-1 `31/36` (`86.1%`)، `1` FP | `eval --file evals/holdout_v2.json` |
-| زمن التوجيه الدافئ (Warm) | `7.65–10.01 ms` متوسط (`p95 30.62–37.74 ms`) | اختبارات `eval` |
-| زمن الـ hook البارد (`model-first` مقابل `legacy`) | `87.7–96.8 ms` مقابل `202–232 ms` في `legacy` (شامل فتح `node.exe`) | `SEARCH_FIRST_STATELESS=1` |
-| حجم تلميح `model-first` | `134` حرف (`~34` توكن) في المهام، و`0` توكن في التحيات والخطوات المتكررة | قياس الهوك لايف |
-| الاختبارات وCI | **`89/89` ناجح (`0` فشل)** · **9/9 CI أخضر** | `npm test` · run `#51270041619` (`ubuntu`/`windows`/`macos` × Node `18`/`20`/`22`) |
+| دقة التوجيه (holdout — `legacy`) | `52/52` (`100.0%`)، Top-1 `38/47` (`80.9%`)، `0` FP | `npm run eval:holdout` |
+| دقة التوجيه (holdout v2 — `legacy`) | `50/50` (`100.0%`)، Top-1 `31/36` (`86.1%`)، `0` FP | `eval --file evals/holdout_v2.json` |
+| زمن التوجيه الدافئ (Warm) | `5.81–7.26 ms` متوسط (`p95 23.35–35.38 ms`) | اختبارات `eval` |
+| حجم الفهرس | `711.0 KB` فهرس معكوس + `91.3 KB` fast-path | `npm run up` |
+| الاختبارات وCI | **`94/94` ناجح (`0` فشل)** · CI سابق على `v14.0.0`: `9/9` أخضر | `npm test` · run `#51270041619` |
 
 ## الوكلاء المدعومون والحدود المعروفة
 
-- **Antigravity:** تم التحقق من `PreInvocation` hook والقواعد العالمية وسيرفر MCP (7 أدوات) عبر JSON-RPC. شات الـ GUI التفاعلي لم يُختبر آليًا.
-- **Claude Code:** تم التحقق من hook وتثبيت المهارة و`mcp list` (`Connected`). تنفيذ `claude.exe -p` توقف بسبب hook قديم في إعدادات الجهاز.
-- **Cursor, Windsurf, Gemini CLI, Codex, Cline, Roo Code, OpenCode:** مربوطة عبر MCP وملفات القواعد ومغطاة باختبارات المثبّت (غير مجرّبة حيًا داخل كل منتج).
-- منشورة على `npm` باسم [`search-first-agent`](https://www.npmjs.com/package/search-first-agent)؛ **CI ناجح `9/9`** على Linux وmacOS وWindows (Node `18`/`20`/`22`)، والتجربة التفاعلية على Windows 11 مع Node `v25.2.1`.
-- بعد أي تحديث، اعمل Reload للـ IDE / MCP server عشان العملية الشغالة في الذاكرة تحمّل `v14.0.0`.
+- **Antigravity:** `PreInvocation` و`PostToolUse` (`read_file`) وسيرفر MCP (8 أدوات، `eager` للبحث والتحميل) مُعدّة ومختبرة محلياً. اعمل **Reload Window** بعد التحديث.
+- **Claude Code:** `UserPromptSubmit` و`PostToolUse` (`Read`) وبوابة **`PreToolUse` (`Bash`)** الحتمية بـ SHA-256 وسيرفر MCP (8 أدوات) مختبرة عبر اختبارات الهوك المعزولة.
+- **NOCA (`NOCA_SKILLS_DIR`), Cursor, Windsurf, Gemini CLI, Codex, Cline, Roo Code, OpenCode:** مدعومة عبر MCP وCLI (`search`/`read`/`approve`/`audit-log`/`verify-evidence`) وملفات القواعد؛ راجع جدول **"Where the Boundary Ends"** في [SECURITY.md](./SECURITY.md).
+- منشورة على `npm` باسم [`search-first-agent`](https://www.npmjs.com/package/search-first-agent) (**`14.3.0`**).
 
 ## المساهمة والأمان والترخيص
 

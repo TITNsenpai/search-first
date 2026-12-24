@@ -173,10 +173,52 @@ export function parseFrontmatter(content) {
     }
   }
 
+  const skillKindMatch = block.match(/^kind:\s*["']?(planning|execution)["']?\s*$/im);
+  const skillKind = skillKindMatch ? skillKindMatch[1].toLowerCase() : "";
+
+  const profiles = [];
+  const seenProfiles = new Set();
+  const pushProfile = (rawProf) => {
+    const cleaned = String(rawProf || "").trim().replace(/^["']|["']$/g, "").trim().toLowerCase();
+    if (!cleaned || seenProfiles.has(cleaned)) return;
+    seenProfiles.add(cleaned);
+    profiles.push(cleaned);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const pm = lines[i].match(/^([ \t]*)profiles:\s*(.*)$/i);
+    if (!pm) continue;
+    const baseIndent = pm[1].length;
+    const inlineVal = pm[2].trim();
+    if (inlineVal) {
+      const unwrapped =
+        inlineVal.startsWith("[") && inlineVal.endsWith("]")
+          ? inlineVal.slice(1, -1)
+          : inlineVal;
+      for (const part of unwrapped.split(",")) pushProfile(part);
+    } else {
+      while (i + 1 < lines.length) {
+        const nextLine = lines[i + 1];
+        if (!nextLine.trim()) {
+          i++;
+          continue;
+        }
+        const itemMatch = nextLine.match(/^([ \t]+)-\s+(.+)$/);
+        if (itemMatch && itemMatch[1].length >= baseIndent) {
+          pushProfile(itemMatch[2]);
+          i++;
+        } else {
+          break;
+        }
+      }
+    }
+  }
+
   return {
     name: nameMatch ? nameMatch[1].trim() : "",
     description: desc.trim(),
-    tags
+    tags,
+    skillKind,
+    profiles
   };
 }
 
@@ -267,21 +309,46 @@ export function extractBodyKeywords(
     .trim();
   if (!body) return [];
 
-  const window = body.slice(0, maxChars);
+  const isMergedSuite = /Unified Super-Skill|Sub-Skill Router/i.test(body);
+  const effectiveMaxChars = isMergedSuite ? Math.max(maxChars, 3200) : maxChars;
+  const effectiveMaxKeywords = isMergedSuite ? Math.max(maxKeywords, 32) : maxKeywords;
+
+  const window = body.slice(0, effectiveMaxChars);
   const lines = window.split(/\r?\n/);
   const snippets = [];
+  const suiteTableSnippets = [];
   let inWhenOrOverview = true; // Capture top intro paragraph + H1 before first unrelated section
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
-    if (/^\|[\s:-]+\|/.test(trimmed) || /^\|.*\|$/.test(trimmed)) continue;
+    if (/^\|\s*[-:]+[\s|:-]*$/.test(trimmed)) continue;
+    if (/^\|\s*(?:sub-skill|skill|name|method|metric|feature)\s*\|/i.test(trimmed)) continue;
+    if (/^\|.*\|$/.test(trimmed)) {
+      if (isMergedSuite || inWhenOrOverview) {
+        const cleanedRow = trimmed
+          .replace(/\[SKILL\.md\]\([^)]+\)/gi, " ")
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+          .replace(/\b\d+\/10\b/g, " ")
+          .replace(/https?:\/\/\S+/g, " ")
+          .replace(/[|`*_]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (cleanedRow.length >= 12) {
+          if (isMergedSuite) suiteTableSnippets.push(cleanedRow);
+          else snippets.push(cleanedRow);
+        }
+      }
+      continue;
+    }
 
     const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (hMatch) {
       const level = hMatch[1].length;
       const headingText = hMatch[2].replace(/[*_`]/g, "").trim();
-      snippets.push(headingText);
+      if (!isMergedSuite || !/Unified Super-Skill|Sub-Skill Router|Full Reference/i.test(headingText)) {
+        snippets.push(headingText);
+      }
       if (level >= 2) {
         inWhenOrOverview = /^(overview|summary|when to use|what it does|capabilities|features|purpose|about|usage)/i.test(headingText);
       }
@@ -301,7 +368,7 @@ export function extractBodyKeywords(
 
   // Extract deeper H1-H3 headings beyond `maxChars` without scanning huge prose/code bodies
   // Prioritize H1-H2 section headings before H3 subheadings so major later sections are always captured.
-  const tail = body.slice(maxChars);
+  const tail = body.slice(effectiveMaxChars);
   const deepH12 = [];
   const deepH3 = [];
   if (tail) {
@@ -314,7 +381,7 @@ export function extractBodyKeywords(
   }
   const deepHeadingSnippets = [...deepH12, ...deepH3];
 
-  if (snippets.length === 0 && deepHeadingSnippets.length === 0) return [];
+  if (snippets.length === 0 && suiteTableSnippets.length === 0 && deepHeadingSnippets.length === 0) return [];
 
   const extractSurface = (text, budget, limit) => {
     if (!text) return [];
@@ -336,13 +403,14 @@ export function extractBodyKeywords(
     return picked;
   };
 
-  const windowKws = extractSurface(snippets.join(" "), maxChars, maxKeywords);
-  const deepKws = extractSurface(deepHeadingSnippets.join(" "), 1600, maxKeywords);
+  const windowText = (suiteTableSnippets.length > 0 ? [...suiteTableSnippets, ...snippets] : snippets).join(" ");
+  const windowKws = extractSurface(windowText, effectiveMaxChars, effectiveMaxKeywords);
+  const deepKws = extractSurface(deepHeadingSnippets.join(" "), 1600, effectiveMaxKeywords);
 
-  if (deepKws.length === 0) return windowKws.slice(0, maxKeywords);
+  if (deepKws.length === 0) return windowKws.slice(0, effectiveMaxKeywords);
 
-  const deepReserve = Math.min(deepKws.length, Math.max(4, Math.floor(maxKeywords * 0.35)));
-  const windowPrimary = Math.max(0, maxKeywords - deepReserve);
+  const deepReserve = Math.min(deepKws.length, Math.max(4, Math.floor(effectiveMaxKeywords * 0.35)));
+  const windowPrimary = Math.max(0, effectiveMaxKeywords - deepReserve);
   const out = [];
   const seen = new Set();
 
@@ -353,14 +421,14 @@ export function extractBodyKeywords(
     }
   }
   for (const tok of deepKws) {
-    if (out.length >= maxKeywords) break;
+    if (out.length >= effectiveMaxKeywords) break;
     if (!seen.has(tok)) {
       seen.add(tok);
       out.push(tok);
     }
   }
   for (const tok of windowKws.slice(windowPrimary)) {
-    if (out.length >= maxKeywords) break;
+    if (out.length >= effectiveMaxKeywords) break;
     if (!seen.has(tok)) {
       seen.add(tok);
       out.push(tok);
@@ -374,9 +442,18 @@ export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { 
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "config", "skills") },
     { kind: "skill", scope: "vault", dir: path.join(homeDir, ".gemini", "config", "skill-vault") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".claude", "skills") },
+    { kind: "skill", scope: "vault", dir: path.join(homeDir, ".claude", "skill-vault") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".cursor", "skills") },
+    { kind: "skill", scope: "vault", dir: path.join(homeDir, ".cursor", "skill-vault") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".agents", "skills") },
-    { kind: "skill", scope: "global", dir: path.join(homeDir, ".cursor", "skills") }
+    { kind: "skill", scope: "vault", dir: path.join(homeDir, ".agents", "skill-vault") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".codeium", "windsurf", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".noca-agent", "skills") }
   ];
+  if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {
+    roots.push({ kind: "skill", scope: "global", dir: path.resolve(process.env.NOCA_SKILLS_DIR.trim()) });
+  }
   if (includeWorkspace && cwd) {
     roots.push({ kind: "skill", scope: "workspace", dir: path.join(cwd, ".agents", "skills") });
   }
@@ -501,6 +578,8 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
         vendor: prefix || "",
         quality,
         workspaceOrigin: scope === "workspace",
+        skillKind: fm.skillKind || undefined,
+        profiles: Array.isArray(fm.profiles) && fm.profiles.length > 0 ? fm.profiles : undefined,
         idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
         description: compactSummary(description, 92),
         path: scope === "workspace" ? `.agents/skills/${entry.name}/SKILL.md` : encodeCompactPath(candidateFile, homeDir, { isSkill: true }),
@@ -682,12 +761,20 @@ export function scanCapabilities({
     }
   }
 
-  // 4. Fallback global mcp_config.json
-  const mcpConfigPath = path.join(homeDir, ".gemini", "config", "mcp_config.json");
-  if (fs.existsSync(mcpConfigPath)) {
+  // 4. Fallback global MCP configs across all supported agents
+  const mcpConfigPaths = [
+    path.join(homeDir, ".gemini", "config", "mcp_config.json"),
+    path.join(homeDir, ".claude.json"),
+    path.join(homeDir, ".cursor", "mcp.json"),
+    path.join(homeDir, ".codeium", "windsurf", "mcp_config.json"),
+    path.join(homeDir, ".gemini", "settings.json")
+  ];
+  for (const mcpConfigPath of mcpConfigPaths) {
+    if (!fs.existsSync(mcpConfigPath)) continue;
     try {
       const mcp = JSON.parse(fs.readFileSync(mcpConfigPath, "utf8"));
       for (const [serverId, cfg] of Object.entries(mcp.mcpServers || {})) {
+        if (serverId === "search-first") continue;
         const mcpId = `mcp:${serverId}`;
         if (seen.has(mcpId) || seen.has(serverId)) continue;
         const desc = sanitizeMcpConfigSummary(cfg);
@@ -748,6 +835,8 @@ export function scanCapabilities({
     };
     if (kind !== "skill") rec.kind = kind;
     if (d.vendor) rec.vendor = d.vendor;
+    if (d.skillKind) rec.skillKind = d.skillKind;
+    if (Array.isArray(d.profiles) && d.profiles.length > 0) rec.profiles = d.profiles;
     if (Array.isArray(d.idTokens)) rec.idTokens = d.idTokens;
     if (typeof d.quality === "number" && d.quality !== 6) rec.q = d.quality;
     if (d.concepts && d.concepts.length > 0) {

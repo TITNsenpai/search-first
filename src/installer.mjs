@@ -21,10 +21,10 @@ import { writeAtomicSecure } from "./security.mjs";
 
 const RULE_MARKER = "<!-- search-first:standing-rule -->";
 const STANDING_RULE_BLOCK = `${RULE_MARKER}
-- **Search-First (Model-First 3-Tier Workflow):** Classify each message first:
-  - **T0 (chat/opinion/general Q):** answer directly, no tool call.
-  - **T1 (small specific task):** call \`search_capabilities\` (5-12 English keywords), load 1-2 best skills via \`get_skill_instructions\`, execute and verify.
-  - **T2 (broad/team-sized build, e.g. a website or app):** (1) Analyze → (2) **Scout** titles/descriptions only via \`search_capabilities\` + \`search_marketplace\` (do NOT load full \`SKILL.md\` yet) → (3) **Clarify immediately:** invoke the \`ask_question\` tool IN THE SAME TURN with 2-4 high-impact scoping questions and \`(Recommended)\` defaults — NEVER end a turn saying "answer these questions" without actually calling \`ask_question\` (only list numbered options inline if no \`ask_question\` tool exists) → (4) After user answers, **Re-check & Prune** unused tools (re-search if new needs appear) to save tokens → (5) Briefly state final loadout + plan, then call \`get_skill_instructions\` ONLY on the final 1-3 skills → (6) Execute & verify → (7) Deliver honestly (what was tested vs not); call \`record_skill_feedback\` if the user corrects a pick.
+- **Search-First (Model-First 3-Tier Workflow — Universal Multi-Agent):** Hundreds of skills may live in \`skill-vault/\` outside your visible system prompt — never assume your preloaded skill list is complete. Classify each message first:
+  - **T0 (chat/opinion/general Q):** answer directly, no lookup.
+  - **T1 (small specific task):** search installed capabilities via MCP \`search_capabilities\` (5-12 English keywords; or CLI \`search-first search "<keywords>"\` if MCP is unavailable), load 1-2 best skills via \`get_skill_instructions\` (supports \`section: "full" | "core" | "verification"\` and \`offset\`; or \`search-first read <id>\` / your file-read tool on the returned absolute \`path\`), then execute and verify. If \`noMatch: true\`, do not force an irrelevant skill.
+  - **T2 (broad/team-sized build, e.g. a website or app):** (1) Analyze → (2) **Team Scout** titles/descriptions only via \`search_capabilities\` with multi-role \`queries: [...]\` and \`mode: "scout"\` (or CLI \`search-first search --role ... --mode scout\`) + inspect \`recommendedInstalls\` (+ any host catalog tool like \`search_marketplace\`) — do NOT load full \`SKILL.md\` yet → (3) **Clarify immediately:** ask 2-4 high-impact scoping questions with \`(Recommended)\` defaults IN THE SAME TURN using your interactive question tool (e.g. \`ask_question\` / \`AskUserQuestion\`) or numbered options inline if no question tool exists — NEVER end a turn saying "answer these questions" without actually presenting/calling them → (4) After user answers, **Re-check & Prune** unused tools (re-search if new needs appear) to save tokens → (5) Briefly state final loadout + plan, batch-load ONLY the final 1-3 skills via \`get_skill_instructions({ skill_ids: [...] })\` (or \`search-first read id1 id2\`), execute & verify (using \`verify_completion\` / \`search-first verify-evidence\` when evidence-gating applies) → (6) Deliver honestly (tested vs not); call \`record_skill_feedback\` if the user corrects a pick.
   - Set \`SEARCH_FIRST_MODE=legacy\` only for old heuristic hook routing. Start EVERY reply with \`Skills/Tools/Plugins used: <names>\` or \`No specific skill/plugin fits this — answering from general knowledge\`.
 ${RULE_MARKER}`;
 
@@ -291,17 +291,24 @@ function removeRuleBlock(filePath) {
   return true;
 }
 
-function upsertMcpServerEntry(mcpJsonPath, nodeBin, mcpEntryScript) {
+function upsertMcpServerEntry(mcpJsonPath, nodeBin, mcpEntryScript, { agentId = "" } = {}) {
   const loaded = readConfigJsonSafe(mcpJsonPath);
   if (!loaded.ok) return false;
   const cfg = loaded.data;
   if (!cfg.mcpServers || typeof cfg.mcpServers !== "object") {
     cfg.mcpServers = {};
   }
-  cfg.mcpServers["search-first"] = {
+  const entry = {
     command: nodeBin,
     args: [mcpEntryScript.replace(/\\/g, "/")]
   };
+  if (agentId === "antigravity") {
+    entry.tools = {
+      search_capabilities: { eager: true },
+      get_skill_instructions: { eager: true }
+    };
+  }
+  cfg.mcpServers["search-first"] = entry;
   writeAtomicSecure(mcpJsonPath, JSON.stringify(cfg, null, 2) + "\n");
   return true;
 }
@@ -364,13 +371,19 @@ export function installAll({
       if (agent.id === "antigravity" && agent.hooksJson) {
         const hookSrc = path.join(repoRoot, "hooks", "antigravity", "pre_invocation.mjs");
         const hookDst = path.join(agent.hooksDir, "search_first_pre_invocation.mjs");
+        const postSrc = path.join(repoRoot, "hooks", "antigravity", "post_tool_use.mjs");
+        const postDst = path.join(agent.hooksDir, "search_first_post_tool_use.mjs");
         fs.mkdirSync(agent.hooksDir, { recursive: true });
         fs.copyFileSync(hookSrc, hookDst);
         chmodExecutableSafe(hookDst);
+        if (fs.existsSync(postSrc)) {
+          fs.copyFileSync(postSrc, postDst);
+          chmodExecutableSafe(postDst);
+        }
         const loadedHooks = readConfigJsonSafe(agent.hooksJson);
         if (loadedHooks.ok) {
           const hooksCfg = loadedHooks.data;
-          hooksCfg["search-first-planner"] = {
+          const plannerEntry = {
             PreInvocation: [
               {
                 type: "command",
@@ -379,8 +392,23 @@ export function installAll({
               }
             ]
           };
+          if (fs.existsSync(postDst)) {
+            plannerEntry.PostToolUse = [
+              {
+                matcher: "read_file",
+                hooks: [
+                  {
+                    type: "command",
+                    command: `${quotedNode} "${postDst.replace(/\\/g, "/")}"`,
+                    timeout: 5
+                  }
+                ]
+              }
+            ];
+          }
+          hooksCfg["search-first-planner"] = plannerEntry;
           writeAtomicSecure(agent.hooksJson, JSON.stringify(hooksCfg, null, 2) + "\n");
-          actions.push(`[${agent.id}] hook  -> ${hookDst} (registered in hooks.json)`);
+          actions.push(`[${agent.id}] hook  -> ${hookDst} (+ PostToolUse read_file verifier in hooks.json)`);
         } else {
           actions.push(`[${agent.id}] WARN: skipped modifying malformed ${agent.hooksJson} (preserved untouched)`);
         }
@@ -391,12 +419,18 @@ export function installAll({
         const hookDst = path.join(agent.hooksDir, "search_first_user_prompt_submit.mjs");
         const postSrc = path.join(repoRoot, "hooks", "claude", "post_tool_use.mjs");
         const postDst = path.join(agent.hooksDir, "search_first_post_tool_use.mjs");
+        const preToolSrc = path.join(repoRoot, "hooks", "claude", "pre_tool_use.mjs");
+        const preToolDst = path.join(agent.hooksDir, "search_first_pre_tool_use.mjs");
         fs.mkdirSync(agent.hooksDir, { recursive: true });
         fs.copyFileSync(hookSrc, hookDst);
         chmodExecutableSafe(hookDst);
         if (fs.existsSync(postSrc)) {
           fs.copyFileSync(postSrc, postDst);
           chmodExecutableSafe(postDst);
+        }
+        if (fs.existsSync(preToolSrc)) {
+          fs.copyFileSync(preToolSrc, preToolDst);
+          chmodExecutableSafe(preToolDst);
         }
 
         const loadedSettings = readConfigJsonSafe(agent.settingsJson);
@@ -443,8 +477,29 @@ export function installAll({
             });
           }
 
+          // Deterministic PreToolUse Exact-Call Approval Gate on Bash
+          if (fs.existsSync(preToolDst)) {
+            if (!Array.isArray(settingsCfg.hooks.PreToolUse)) {
+              settingsCfg.hooks.PreToolUse = [];
+            }
+            const preToolCmd = `${quotedNode} "${preToolDst.replace(/\\/g, "/")}"`;
+            settingsCfg.hooks.PreToolUse = settingsCfg.hooks.PreToolUse.filter(
+              (entry) =>
+                !(
+                  Array.isArray(entry?.hooks) &&
+                  entry.hooks.some(
+                    (h) => typeof h?.command === "string" && h.command.includes("search_first_pre_tool_use.mjs")
+                  )
+                )
+            );
+            settingsCfg.hooks.PreToolUse.push({
+              matcher: "Bash",
+              hooks: [{ type: "command", command: preToolCmd }]
+            });
+          }
+
           writeAtomicSecure(agent.settingsJson, JSON.stringify(settingsCfg, null, 2) + "\n");
-          actions.push(`[${agent.id}] hook  -> ${hookDst} (+ PostToolUse closed-loop verifier in settings.json)`);
+          actions.push(`[${agent.id}] hook  -> ${hookDst} (+ PreToolUse exact-call gate + PostToolUse verifier in settings.json)`);
         } else {
           actions.push(`[${agent.id}] WARN: skipped modifying malformed ${agent.settingsJson} (preserved untouched)`);
         }
@@ -453,7 +508,7 @@ export function installAll({
       // Register zero-dependency MCP server for hook-less / MCP-first agents (Cursor, Windsurf, Gemini CLI)
       if (agent.mcpJson) {
         const mcpEntry = path.join(engineDst, "mcp_entry.mjs");
-        const ok = upsertMcpServerEntry(agent.mcpJson, nodeBin, mcpEntry);
+        const ok = upsertMcpServerEntry(agent.mcpJson, nodeBin, mcpEntry, { agentId: agent.id });
         actions.push(
           ok
             ? `[${agent.id}] mcp   -> ${agent.mcpJson} (search-first stdio server)`
@@ -522,10 +577,12 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false } = {}) {
     }
 
     if (agent.id === "antigravity") {
-      const hookDst = path.join(agent.hooksDir, "search_first_pre_invocation.mjs");
-      if (fs.existsSync(hookDst)) {
-        actions.push(`[${agent.id}] remove hook -> ${hookDst}`);
-        if (!dryRun) fs.rmSync(hookDst, { force: true });
+      for (const fname of ["search_first_pre_invocation.mjs", "search_first_post_tool_use.mjs"]) {
+        const hookDst = path.join(agent.hooksDir, fname);
+        if (fs.existsSync(hookDst)) {
+          actions.push(`[${agent.id}] remove hook -> ${hookDst}`);
+          if (!dryRun) fs.rmSync(hookDst, { force: true });
+        }
       }
       if (agent.hooksJson && fs.existsSync(agent.hooksJson)) {
         actions.push(`[${agent.id}] unregister hook -> ${agent.hooksJson}`);
@@ -542,7 +599,7 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false } = {}) {
     }
 
     if (agent.id === "claude-code") {
-      for (const fname of ["search_first_user_prompt_submit.mjs", "search_first_post_tool_use.mjs"]) {
+      for (const fname of ["search_first_user_prompt_submit.mjs", "search_first_post_tool_use.mjs", "search_first_pre_tool_use.mjs"]) {
         const hookDst = path.join(agent.hooksDir, fname);
         if (fs.existsSync(hookDst)) {
           actions.push(`[${agent.id}] remove hook -> ${hookDst}`);
@@ -575,6 +632,18 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false } = {}) {
                     Array.isArray(entry?.hooks) &&
                     entry.hooks.some(
                       (h) => typeof h?.command === "string" && h.command.includes("search_first_post_tool_use.mjs")
+                    )
+                  )
+              );
+              changed = true;
+            }
+            if (Array.isArray(cfg?.hooks?.PreToolUse)) {
+              cfg.hooks.PreToolUse = cfg.hooks.PreToolUse.filter(
+                (entry) =>
+                  !(
+                    Array.isArray(entry?.hooks) &&
+                    entry.hooks.some(
+                      (h) => typeof h?.command === "string" && h.command.includes("search_first_pre_tool_use.mjs")
                     )
                   )
               );

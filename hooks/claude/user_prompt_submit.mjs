@@ -37,10 +37,17 @@ const LOCK_PATH = path.join(HOOK_DIR, "sync.lock");
 const SYNC_CHECKED_PATH = path.join(HOOK_DIR, "sync.checked");
 
 const CACHE_TTL_MS = 3 * 60 * 1000;
+const SESSION_BANNER_TTL_MS = 15 * 60 * 1000;
+const PENDING_SCOUT_TTL_MS = 20 * 60 * 1000;
 const SYNC_THROTTLE_MS = 60_000;
 const MAX_CACHE_ENTRIES = 48;
+const NUMERIC_CHOICE_RE = /^\s*\d+(?:[\s,،]+\d+)*\s*$/;
 const MODEL_FIRST_NUDGE =
-  "[SF] T0 chat: answer. T1 specific: search_capabilities->load 1-2. T2 broad: scout(+marketplace)->call ask_question->prune->load final.";
+  "[SF] Vaulted skills live outside prompt! T0 chat: answer. T1: search_capabilities->load 1-2. T2 broad: scout(+marketplace)->call ask_question/inline Qs->prune->load.";
+const MODEL_FIRST_REPEAT_NUDGE =
+  "[SF] Task? T1: search_capabilities->load 1-2. T2 broad: scout(queries)->ask Qs->prune->batch load.";
+const STEP5_PRUNE_NUDGE =
+  "[SF | STEP 5 PRUNE] User answered! Review scouted tools: DROP unused ones to save tokens, re-search only new needs, then batch-load ONLY final 1-3 skills via get_skill_instructions(skill_ids).";
 
 const FAST_SIMPLE_SET = new Set([
   "hi", "hello", "hey", "thanks", "thank", "ok", "okay", "yes", "no", "cool", "great", "done", "continue",
@@ -93,7 +100,7 @@ function writeJsonAtomic(filePath, obj) {
   }
 }
 
-function saveRingCacheFast(cacheKey) {
+function saveRingCacheFast(cacheKey, scopeKey = "", { updateBannerTs = false, clearPendingScout = false } = {}) {
   const now = Date.now();
   const prev = readJsonSafe(TURN_CACHE_PATH);
   const entries = {};
@@ -106,13 +113,59 @@ function saveRingCacheFast(cacheKey) {
   const keys = Object.keys(entries).sort((a, b) => entries[b] - entries[a]);
   const pruned = {};
   for (const k of keys.slice(0, MAX_CACHE_ENTRIES)) pruned[k] = entries[k];
-  writeJsonAtomic(TURN_CACHE_PATH, { entries: pruned });
+
+  const sessions = {};
+  if (prev?.sessions && typeof prev.sessions === "object") {
+    for (const [k, ts] of Object.entries(prev.sessions)) {
+      if (typeof ts === "number" && now - ts < SESSION_BANNER_TTL_MS) sessions[k] = ts;
+    }
+  }
+  if (updateBannerTs && scopeKey) sessions[scopeKey] = now;
+  const sKeys = Object.keys(sessions).sort((a, b) => sessions[b] - sessions[a]);
+  const prunedSessions = {};
+  for (const k of sKeys.slice(0, MAX_CACHE_ENTRIES)) prunedSessions[k] = sessions[k];
+
+  const pendingScout = clearPendingScout ? null : prev?.pendingScout || null;
+  writeJsonAtomic(TURN_CACHE_PATH, { entries: pruned, sessions: prunedSessions, pendingScout });
+}
+
+function consumePendingScout() {
+  const prev = readJsonSafe(TURN_CACHE_PATH);
+  const ts = prev?.pendingScout?.ts;
+  return typeof ts === "number" && Date.now() - ts < PENDING_SCOUT_TTL_MS;
+}
+
+function hasRecentSessionBanner(scopeKey) {
+  if (!scopeKey) return false;
+  const prev = readJsonSafe(TURN_CACHE_PATH);
+  const ts = prev?.sessions?.[scopeKey];
+  return typeof ts === "number" && Date.now() - ts < SESSION_BANNER_TTL_MS;
+}
+
+async function maybeTriggerAutoSync() {
+  if (STATELESS) return;
+  try {
+    const newestCheck = Math.max(statMtimeSafe(INDEX_PATH), statMtimeSafe(SYNC_CHECKED_PATH));
+    if (newestCheck > 0 && Date.now() - newestCheck < SYNC_THROTTLE_MS) return;
+    const autosyncMod = await importIfExists("autosync.mjs");
+    const workerPath = path.join(ENGINE_DIR, "sync_worker.mjs");
+    if (!autosyncMod || !fs.existsSync(workerPath)) return;
+    autosyncMod.touchSyncCheckStamp?.(SYNC_CHECKED_PATH);
+    if (autosyncMod.isIndexStale(INDEX_PATH, { homeDir: HOME })) {
+      autosyncMod.triggerBackgroundSync(workerPath, {
+        lockPath: LOCK_PATH,
+        env: { SEARCH_FIRST_HOME: HOME, SEARCH_FIRST_INDEX_PATH: INDEX_PATH }
+      });
+    }
+  } catch {
+    // non-fatal
+  }
 }
 
 function recordModelFirstTelemetry({ blocked = false, injectedTokens = 0 } = {}) {
   const prev = readJsonSafe(TELEMETRY_PATH) || {};
   const data = {
-    version: "14.0.0",
+    version: "14.2.0",
     totalTurns: (prev.totalTurns || 0) + 1,
     fastPathRuleHits: prev.fastPathRuleHits || 0,
     fullIndexHits: prev.fullIndexHits || 0,
@@ -228,7 +281,7 @@ function findLiteralSkillIds(prompt) {
   return seen;
 }
 
-function runModelFirst(prompt, cwd, cacheKey) {
+async function runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActive = false } = {}) {
   const rulesConfig = readJsonSafe(RULES_PATH);
   const guardrails = checkGuardrailsFast(prompt, rulesConfig, cwd);
   const literalIds = findLiteralSkillIds(prompt);
@@ -243,7 +296,17 @@ function runModelFirst(prompt, cwd, cacheKey) {
     }
   }
 
-  let additionalContext = MODEL_FIRST_NUDGE;
+  const repeatSession =
+    !pendingScoutActive &&
+    !STATELESS &&
+    guardrails.length === 0 &&
+    literalIds.length === 0 &&
+    hasRecentSessionBanner(scopeKey);
+  let additionalContext = pendingScoutActive
+    ? STEP5_PRUNE_NUDGE
+    : repeatSession
+      ? MODEL_FIRST_REPEAT_NUDGE
+      : MODEL_FIRST_NUDGE;
   if (literalIds.length > 0) additionalContext += ` (seen: ${literalIds.join(", ")})`;
   if (guardrails.length > 0) {
     const guardLine = `[SF | level ${maxLevel}] ${guardrails.map((g) => g.message).join(" | ")}`;
@@ -251,7 +314,11 @@ function runModelFirst(prompt, cwd, cacheKey) {
   }
 
   if (!STATELESS) {
-    saveRingCacheFast(cacheKey);
+    await maybeTriggerAutoSync();
+    saveRingCacheFast(cacheKey, scopeKey, {
+      updateBannerTs: !repeatSession && !pendingScoutActive,
+      clearPendingScout: pendingScoutActive
+    });
     recordModelFirstTelemetry({
       blocked: maxLevel === "BLOCK",
       injectedTokens: Math.ceil(additionalContext.length / 4)
@@ -367,19 +434,22 @@ async function run() {
   const raw = readStdinSafe();
   const { prompt, cwd, scopeKey } = extractContext(raw);
 
-  // 1. Instant <1ms Zero-Token Fast Gate on greetings & short confirmations (silent empty stdout)
-  if (fastIsSimple(prompt)) return;
+  const pendingScoutActive =
+    !STATELESS && MODE !== "legacy" && Boolean(String(prompt || "").trim()) && consumePendingScout();
+
+  // 1. Instant <1ms Zero-Token Fast Gate on greetings, short confirmations & numeric choice replies (unless awaiting Step-5 Prune!)
+  if (!pendingScoutActive && (fastIsSimple(prompt) || (MODE !== "legacy" && NUMERIC_CHOICE_RE.test(String(prompt || ""))))) return;
 
   // 2. <1.5ms Multi-Session 48-Slot Ring Turn Dedup (before importing ESM modules; silent empty stdout)
   const cacheKey = fnv1a(
     `${scopeKey}|${prompt}|${cwd}|${statMtimeSafe(RULES_PATH)}|${statMtimeSafe(LEARNED_PATH)}`
   );
-  if (!STATELESS && fastCheckRingCache(cacheKey)) return;
+  if (!STATELESS && !pendingScoutActive && fastCheckRingCache(cacheKey)) return;
 
   // Model-First default: deterministic guardrails + compact nudge, zero index parsing / dictionary guesses
   if (MODE !== "legacy") {
     try {
-      runModelFirst(prompt, cwd, cacheKey);
+      await runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActive });
     } catch {
       // Fail silent (empty stdout)
     }

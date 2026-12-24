@@ -17,11 +17,20 @@ export function getWatchedRoots(homeDir = os.homedir()) {
     path.join(homeDir, ".gemini", "config", "skills"),
     path.join(homeDir, ".gemini", "config", "skill-vault"),
     path.join(homeDir, ".gemini", "config", "plugins"),
+    path.join(homeDir, ".gemini", "config", "config.json"),
     path.join(homeDir, ".gemini", "antigravity", "mcp"),
     path.join(homeDir, ".gemini", "config", "mcp_config.json"),
     path.join(homeDir, ".claude", "skills"),
+    path.join(homeDir, ".claude", "skill-vault"),
+    path.join(homeDir, ".claude.json"),
     path.join(homeDir, ".cursor", "skills"),
-    path.join(homeDir, ".agents", "skills")
+    path.join(homeDir, ".cursor", "skill-vault"),
+    path.join(homeDir, ".cursor", "mcp.json"),
+    path.join(homeDir, ".agents", "skills"),
+    path.join(homeDir, ".agents", "skill-vault"),
+    path.join(homeDir, ".codeium", "windsurf", "skills"),
+    path.join(homeDir, ".codeium", "windsurf", "mcp_config.json"),
+    path.join(homeDir, ".gemini", "skills")
   ];
 }
 

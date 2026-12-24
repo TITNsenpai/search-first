@@ -20,15 +20,40 @@ const targetFastPaths = path.join(path.dirname(targetIndex), "skill-paths.json")
 const lockPath = process.env.SEARCH_FIRST_LOCK_PATH || path.resolve(__dirname, "..", "hook", "sync.lock");
 
 try {
-  try {
-    autoHealActiveVault({ homeDir, agent: "antigravity" });
-  } catch {
-    // non-fatal
+  for (const ag of ["antigravity", "claude-code", "cursor"]) {
+    try {
+      autoHealActiveVault({ homeDir, agent: ag });
+    } catch {
+      // non-fatal per-agent vault heal
+    }
   }
   const index = scanCapabilities({ homeDir, includeWorkspace: false });
   const fastPaths = buildFastPathMap(index);
-  writeAtomicSecure(targetIndex, JSON.stringify(index));
-  writeAtomicSecure(targetFastPaths, JSON.stringify(fastPaths));
+  const indexJson = JSON.stringify(index);
+  const fastJson = JSON.stringify(fastPaths);
+  writeAtomicSecure(targetIndex, indexJson);
+  writeAtomicSecure(targetFastPaths, fastJson);
+
+  // Propagate refreshed index to all installed agent hook directories
+  const primaryHookDir = path.resolve(path.dirname(targetIndex));
+  const agentHookDirs = [
+    path.join(homeDir, ".gemini", "config", "skills", "search-first", "hook"),
+    path.join(homeDir, ".claude", "skills", "search-first", "hook"),
+    path.join(homeDir, ".cursor", "skills", "search-first", "hook"),
+    path.join(homeDir, ".codeium", "windsurf", "skills", "search-first", "hook"),
+    path.join(homeDir, ".agents", "skills", "search-first", "hook"),
+    path.join(homeDir, ".gemini", "skills", "search-first", "hook")
+  ];
+  for (const hookDir of agentHookDirs) {
+    if (!fs.existsSync(hookDir)) continue;
+    if (path.resolve(hookDir) === primaryHookDir) continue;
+    try {
+      writeAtomicSecure(path.join(hookDir, "skill-index.json"), indexJson);
+      writeAtomicSecure(path.join(hookDir, "skill-paths.json"), fastJson);
+    } catch {
+      // non-fatal
+    }
+  }
 } catch {
   // Silent background failure; next turn will retry after lock release
 } finally {

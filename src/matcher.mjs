@@ -895,6 +895,7 @@ function semanticSearch(
         reason: doc.description || "Matched via domain semantic frame",
         score: rankedScore,
         semanticScore: rankedScore,
+        domainIdMatch: idDomainTie > 0,
         source: "semantic",
         matched: matchedLabels
       });
@@ -1292,7 +1293,9 @@ export function matchCapabilities(
       }
     }
 
-    const hadSkillBeforeSemantic = [...merged.values()].some((c) => (c.kind || "skill") === "skill");
+    const preSemSkills = [...merged.values()].filter((c) => (c.kind || "skill") === "skill");
+    const hadSkillBeforeSemantic = preSemSkills.length > 0;
+    const topPreSemanticSkillScore = preSemSkills.reduce((m, c) => Math.max(m, c.score || 0), 0);
     const semHits = semanticSearch(prompt, bm25Index, limit * 2, {
       intent,
       enrichedPrompt,
@@ -1305,7 +1308,10 @@ export function matchCapabilities(
         existing.semanticScore = hit.semanticScore;
         if (!existing.source.includes("semantic")) existing.source = `${existing.source}+semantic`;
         if (!existing.path && hit.path) existing.path = hit.path;
-      } else if (!hadSkillBeforeSemantic) {
+      } else if (
+        !hadSkillBeforeSemantic ||
+        (hit.domainIdMatch && hit.semanticScore >= 8.5 && topPreSemanticSkillScore < 13.0)
+      ) {
         merged.set(hit.id, hit);
       }
     }

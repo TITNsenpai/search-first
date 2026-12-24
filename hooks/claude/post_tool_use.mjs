@@ -20,6 +20,7 @@ const ENGINE_DIR = path.join(SKILL_DIR, "engine");
 
 const TELEMETRY_PATH = path.join(HOOK_DIR, "telemetry.json");
 const USAGE_PATH = path.join(HOOK_DIR, "usage-memory.json");
+const AUDIT_PATH = path.join(HOOK_DIR, "audit-events.jsonl");
 
 function extractSkillSlugFromPath(filePath) {
   if (!filePath || typeof filePath !== "string") return null;
@@ -152,6 +153,14 @@ async function run() {
     }
     if (memMod) {
       memMod.recordSkillUsage(USAGE_PATH, skillId);
+    }
+    if (secMod?.recordCompletionEvidence) {
+      secMod.recordCompletionEvidence(AUDIT_PATH, {
+        type: "skill_read",
+        ref: skillId,
+        ok: true,
+        summary: `Read SKILL.md for ${skillId}`
+      });
     }
   } catch {
     // fail silent

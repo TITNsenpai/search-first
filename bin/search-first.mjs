@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * search-first v10.0.0 CLI
+ * search-first v14.2.0 CLI
  * Commands: up | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
  */
 
@@ -15,11 +15,11 @@ import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillUsage, rec
 import { detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
-import { startMcpStdioServer, resolveDataPaths } from "../src/mcp_server.mjs";
+import { startMcpStdioServer, resolveDataPaths, createMcpHandler } from "../src/mcp_server.mjs";
 import { resolveSkillFile, extractSkillCore } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, SEARCH_FIRST_VERSION, SEARCH_FIRST_SHORT_VERSION } from "../src/capsule.mjs";
 import { computeRoi, formatRoiMarkdown } from "../src/roi.mjs";
-import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault } from "../src/vault.mjs";
+import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault } from "../src/vault.mjs";
 import { detectSimilarSkillClusters, mergeSimilarClusters, restoreMergedClusters } from "../src/consolidator.mjs";
 import { buildInsightsReport } from "../src/telemetry.mjs";
 import {
@@ -27,7 +27,12 @@ import {
   writeAtomicSecure,
   trustWorkspace,
   untrustWorkspace,
-  isWorkspaceTrusted
+  isWorkspaceTrusted,
+  issueExactCallApproval,
+  listExactCallApprovals,
+  readAuditEvents,
+  recordCompletionEvidence,
+  verifyCompletionEvidence
 } from "../src/security.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -43,6 +48,8 @@ const USAGE_PATH = path.join(HOOK_DIR, "usage-memory.json");
 const INDEX_PATH = path.join(HOOK_DIR, "skill-index.json");
 const TELEMETRY_PATH = path.join(HOOK_DIR, "telemetry.json");
 const TRUST_PATH = path.join(HOOK_DIR, "trusted-workspaces.json");
+const APPROVALS_PATH = path.join(HOOK_DIR, "approvals.json");
+const AUDIT_PATH = path.join(HOOK_DIR, "audit-events.jsonl");
 const BENCHMARK_PATH = path.join(REPO_ROOT, "evals", "benchmark.json");
 const LEDGER_PATH = path.join(REPO_ROOT, "evals", "ledger.md");
 
@@ -150,11 +157,27 @@ function formatExplainLines(res, { indent = "" } = {}) {
   return lines;
 }
 
+function resolveDefaultVaultAgent() {
+  const detected = detectAgents().map((a) => a.id);
+  for (const ag of ["antigravity", "claude-code", "cursor"]) {
+    if (detected.includes(ag)) return ag;
+  }
+  return "antigravity";
+}
+
 if (!cmd || cmd === "--help" || cmd === "-h") {
   console.log(`search-first v${SEARCH_FIRST_VERSION} — Auto-Skill Merger, Sub-10ms Fast Path, Zero-Trust Vault & Closed-Loop Orchestrator
 
 Quickest Start (One Command):
   search-first up                        Auto-heal SKILL.md + deduplicate rules + install + build 2-tier index + verify
+  search-first search "<keywords>"       CLI capability scout (--role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
+  search-first read <id|path>...         CLI SKILL.md loader (single or batch; --section full|core|verification --offset N --max-chars N)
+  search-first approve --tool <name> --command "<exact cmd>" [--ttl N] | --list
+                                         Single-use SHA-256 exact-call approval for PreToolUse gate
+  search-first audit-log [--limit N] [--event <type>]
+                                         Inspect redacted append-only audit-events.jsonl trail
+  search-first verify-evidence [--require <ref>...] [--record <type>:<ref>:<ok>]
+                                         Evidence-gated completion check against recorded observations
   search-first vault optimize [--yes]    (preview by default) Eliminate "20,000 Customization Token Budget Exceeded" (0 excluded skills!)
   search-first merge --dry-run           Preview overlapping skill clusters to merge into unified Super-Skills!
 
@@ -223,6 +246,12 @@ if (cmd === "up") {
   console.log(`2/4 Installing search-first v${SEARCH_FIRST_SHORT_VERSION} across detected AI agents...`);
   const inst = installAll({ repoRoot: REPO_ROOT });
   console.log(`    Agents configured: ${inst.agents.join(", ") || "none"}`);
+  for (const ag of ["antigravity", "claude-code", "cursor"]) {
+    const healed = autoHealActiveVault({ agent: ag });
+    if (healed.active && (healed.movedCount > 0 || healed.slimmedCount > 0)) {
+      console.log(`    [${ag}] vault auto-heal: moved=${healed.movedCount}, slimmed=${healed.slimmedCount}`);
+    }
+  }
 
   console.log("3/4 Building macro-compressed Inverted Index...");
   const { index, kb } = runSyncAndPropagate();
@@ -435,7 +464,8 @@ if (cmd === "up") {
   console.log(`Recorded negative feedback penalty for "${skillId}":`, rec);
 } else if (cmd === "audit") {
   const fix = args.includes("--fix");
-  const report = auditAllSkills({ fix });
+  const strict = args.includes("--strict");
+  const report = auditAllSkills({ fix, strict });
   const ruleAudit = auditGlobalRules({ fix });
   console.log(
     `Scanned ${report.totalScanned} SKILL.md files | broken=${report.brokenCount} | fixed=${report.fixedCount} | remaining=${report.remainingBrokenCount}`
@@ -509,11 +539,143 @@ if (cmd === "up") {
   }
   const u = uninstallAll({ dryRun: dry });
   console.log(`${dry ? "[PREVIEW - nothing changed; add --yes to apply] " : ""}undo: merged suites restored=${m.restoredClusters} (${m.restoredSkills} skills) | vaulted skills restored=${vSkills} | frontmatters restored=${vFm} | agents cleaned=${u.agents.join(", ") || "none"}`);
+} else if (cmd === "search") {
+  const kindIdx = args.indexOf("--kind");
+  const limIdx = args.indexOf("--limit");
+  const modeIdx = args.indexOf("--mode");
+  const skIdx = args.indexOf("--skill-kind");
+  const profIdx = args.indexOf("--profile");
+  const kind = kindIdx >= 0 ? args[kindIdx + 1] : "all";
+  const limit = limIdx >= 0 ? Number(args[limIdx + 1]) || 8 : 8;
+  const mode = modeIdx >= 0 ? args[modeIdx + 1] : "auto";
+  const skillKind = skIdx >= 0 ? args[skIdx + 1] : undefined;
+  const profile = profIdx >= 0 ? args[profIdx + 1] : undefined;
+  const roleQueries = [];
+  const queryParts = [];
+  for (let i = 0; i < args.length; i++) {
+    if (
+      args[i] === "--kind" ||
+      args[i] === "--limit" ||
+      args[i] === "--mode" ||
+      args[i] === "--skill-kind" ||
+      args[i] === "--profile"
+    ) {
+      i++;
+      continue;
+    }
+    if (args[i] === "--role") {
+      if (args[i + 1]) roleQueries.push(args[i + 1]);
+      i++;
+      continue;
+    }
+    queryParts.push(args[i]);
+  }
+  const query = queryParts.join(" ").trim();
+  const handleRpc = createMcpHandler({ dataDir: HOOK_DIR });
+  const callArgs = { kind, limit, mode };
+  if (skillKind) callArgs.skill_kind = skillKind;
+  if (profile) callArgs.profile = profile;
+  if (roleQueries.length > 0) callArgs.queries = roleQueries;
+  if (query) callArgs.query = query;
+  const resp = handleRpc({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "search_capabilities", arguments: callArgs }
+  });
+  console.log(resp?.result?.content?.[0]?.text || JSON.stringify(resp));
+} else if (cmd === "read" || cmd === "get") {
+  const maxIdx = args.indexOf("--max-chars");
+  const secIdx = args.indexOf("--section");
+  const offIdx = args.indexOf("--offset");
+  const maxChars = maxIdx >= 0 ? Number(args[maxIdx + 1]) : undefined;
+  const section = secIdx >= 0 ? args[secIdx + 1] : "full";
+  const offset = offIdx >= 0 ? Number(args[offIdx + 1]) || 0 : 0;
+  const idParts = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--max-chars" || args[i] === "--section" || args[i] === "--offset") {
+      i++;
+      continue;
+    }
+    idParts.push(args[i]);
+  }
+  if (idParts.length === 0) {
+    console.error("Usage: search-first read <skill_id|path>... [--section full|core|verification] [--offset N] [--max-chars N]");
+    process.exit(1);
+  }
+  const handleRpc = createMcpHandler({ dataDir: HOOK_DIR });
+  const callArgs =
+    idParts.length > 1
+      ? { skill_ids: idParts, section, offset }
+      : { skill_id: idParts[0], section, offset };
+  if (maxChars && maxChars > 0) callArgs.max_chars = maxChars;
+  const resp = handleRpc({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "get_skill_instructions", arguments: callArgs }
+  });
+  const text = resp?.result?.content?.[0]?.text || "";
+  if (resp?.result?.isError) {
+    console.error(text);
+    process.exit(1);
+  }
+  process.stdout.write(text);
+} else if (cmd === "approve") {
+  if (args.includes("--list")) {
+    console.log(JSON.stringify(listExactCallApprovals(APPROVALS_PATH), null, 2));
+  } else {
+    const toolIdx = args.indexOf("--tool");
+    const cmdIdx = args.indexOf("--command");
+    const ttlIdx = args.indexOf("--ttl");
+    const toolName = toolIdx >= 0 ? args[toolIdx + 1] : "Bash";
+    const command = cmdIdx >= 0 ? args[cmdIdx + 1] : "";
+    const ttlMs = ttlIdx >= 0 ? Math.max(1000, (Number(args[ttlIdx + 1]) || 300) * 1000) : 300_000;
+    if (!command) {
+      console.error('Usage: search-first approve --tool Bash --command "<exact command>" [--ttl 300] | --list');
+      process.exit(1);
+    }
+    const entry = issueExactCallApproval(APPROVALS_PATH, { toolName, argsOrCommand: command, ttlMs });
+    for (const agent of detectAgents()) {
+      const hDir = path.join(agent.skillsDir, "search-first", "hook");
+      if (fs.existsSync(hDir)) {
+        const target = path.join(hDir, "approvals.json");
+        if (path.resolve(target) !== path.resolve(APPROVALS_PATH)) {
+          issueExactCallApproval(target, { toolName, argsOrCommand: command, ttlMs });
+        }
+      }
+    }
+    console.log(JSON.stringify(entry, null, 2));
+  }
+} else if (cmd === "audit-log") {
+  const limIdx = args.indexOf("--limit");
+  const evIdx = args.indexOf("--event");
+  const limit = limIdx >= 0 ? Number(args[limIdx + 1]) || 30 : 30;
+  const eventType = evIdx >= 0 ? args[evIdx + 1] : null;
+  console.log(JSON.stringify(readAuditEvents(AUDIT_PATH, { limit, eventType }), null, 2));
+} else if (cmd === "verify-evidence") {
+  const reqs = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--require" && args[i + 1]) {
+      reqs.push(args[i + 1]);
+      i++;
+    } else if (args[i] === "--record" && args[i + 1]) {
+      const parts = args[i + 1].split(":");
+      const type = parts[0] || "check";
+      const ref = parts[1] || "";
+      const ok = parts[2] !== "false";
+      recordCompletionEvidence(AUDIT_PATH, { type, ref, ok, summary: `CLI recorded ${type}:${ref}` });
+      i++;
+    }
+  }
+  const report = verifyCompletionEvidence(AUDIT_PATH, { requirements: reqs });
+  console.log(JSON.stringify(report, null, 2));
+  process.exit(report.complete ? 0 : 1);
 } else if (cmd === "roi") {
   const num = (flag, d) => { const i = args.indexOf(flag); return i >= 0 && Number(args[i + 1]) > 0 ? Number(args[i + 1]) : d; };
   const agentIdx = args.indexOf("--agent");
   const r = computeRoi({
-    agent: agentIdx >= 0 ? args[agentIdx + 1] : "antigravity",
+    agent: agentIdx >= 0 ? args[agentIdx + 1] : resolveDefaultVaultAgent(),
     pricePerMTok: num("--price", 3),
     turnsPerDay: num("--turns", 100),
     routingTokensPerTurn: runTokenProfile().avgFirstTurnTokens
@@ -534,7 +696,7 @@ if (cmd === "up") {
   const keepIdx = args.indexOf("--keep");
   const keepHot = keepIdx >= 0 ? Number(args[keepIdx + 1]) || 15 : 15;
   const agentIdx = args.indexOf("--agent");
-  const agent = agentIdx >= 0 ? args[agentIdx + 1] : "antigravity";
+  const agent = agentIdx >= 0 ? args[agentIdx + 1] : resolveDefaultVaultAgent();
 
   if (sub === "status") {
     const report = analyzeCustomizationBudget({ agent, keepHot });
