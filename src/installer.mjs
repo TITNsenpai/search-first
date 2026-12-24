@@ -30,6 +30,7 @@ ${RULE_MARKER}`;
 
 const ENGINE_FILES = [
   "security.mjs",
+  "contracts.mjs",
   "intent.mjs",
   "normalize.mjs",
   "semantic.mjs",

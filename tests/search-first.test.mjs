@@ -79,6 +79,14 @@ import { installAll, uninstallAll, initProject } from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules, auditSkillBundle } from "../src/auditor.mjs";
 import { createMcpHandler } from "../src/mcp_server.mjs";
+import {
+  parseSkillContract,
+  parseContractBlock,
+  validateContract,
+  lintSkillContracts,
+  buildTaskState,
+  evaluateContractFit
+} from "../src/contracts.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RULES = JSON.parse(
@@ -3764,4 +3772,131 @@ test("v14.3 NOCA Deterministic Controls: Exact-Call PreToolUse Gate, Evidence-Ga
   assert.equal((cleanedSettings.hooks?.PreToolUse || []).length, 0);
 
   fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+test("v15.0 Phase 1: Skill Contract parser, validator, linter, anti-trigger exclusion & contract-fit ranking", () => {
+  // 1. Contract-less skill stays backward compatible
+  const plain = parseSkillContract("---\nname: plain\ndescription: Plain skill.\n---\n# Plain\n", { skillId: "plain" });
+  assert.equal(plain.hasContract, false);
+  assert.equal(plain.valid, true);
+  assert.equal(plain.contract, null);
+  assert.ok(plain.skillHash.length === 16);
+
+  // 2. JSON contract in frontmatter and YAML contract in fenced block both parse
+  const jsonSkill = [
+    "---",
+    "name: json-c",
+    'description: "JSON contract demo."',
+    'contract: {"version":"1.0","precedence":60,"triggers":{"keywords":["widget"],"file_types":[".wg"]},"anti_triggers":{"keywords":["legacy"]},"verify":[{"id":"v1","kind":"engine","type":"file_exists","path":"out.wg"}]}',
+    "---",
+    "# Body"
+  ].join("\n");
+  const jp = parseSkillContract(jsonSkill, { skillId: "json-c" });
+  assert.equal(jp.hasContract, true);
+  assert.equal(jp.valid, true);
+  assert.equal(jp.source, "frontmatter");
+  assert.equal(jp.contract.precedence, 60);
+  assert.deepEqual(jp.contract.triggers.file_types, [".wg"]);
+
+  // 3. Validator rejects malformed syntax, unsafe regex, duplicate ids, uncheckable verify items
+  const badJson = parseContractBlock("{ bad json", { format: "json" });
+  assert.equal(badJson.ok, false);
+  const badVal = validateContract(
+    {
+      unknown_key: 1,
+      precedence: 1500,
+      triggers: { error_patterns: ["(a+)+$"] },
+      verify: [
+        { id: "dup", kind: "engine", type: "checklist" },
+        { id: "dup", kind: "attested", type: "checklist", prompt: "ok" },
+        { id: "miss-path", kind: "engine", type: "file_exists" },
+        { id: "downgrade", kind: "attested", type: "command_exit_0", prompt: "fake" },
+        { id: "no-prompt", kind: "attested", type: "checklist" }
+      ]
+    },
+    { skillId: "bad-c" }
+  );
+  assert.equal(badVal.valid, false);
+  assert.ok(badVal.errors.some((e) => e.includes("unknown contract top-level key")));
+  assert.ok(badVal.errors.some((e) => e.includes("precedence")));
+  assert.ok(badVal.errors.some((e) => e.includes("unsafe or invalid regex")));
+  assert.ok(badVal.errors.some((e) => e.includes("uncheckable-verify-item")));
+  assert.ok(badVal.warnings.some((w) => w.code === "missing-anti-triggers"));
+
+  // 4. Real fixtures & search-first's own SKILL.md lint cleanly with 100% anti-trigger coverage
+  const fixDir = path.join(REPO_ROOT, "evals", "fixtures", "contracts");
+  const fixLint = lintSkillContracts({ dirs: [fixDir], strict: true });
+  assert.equal(fixLint.ok, true, JSON.stringify(fixLint, null, 2));
+  assert.equal(fixLint.withContract, 4);
+  assert.equal(fixLint.antiTriggerCoveragePct, 100);
+  const sfRaw = fs.readFileSync(path.join(REPO_ROOT, "skills", "search-first", "SKILL.md"), "utf8");
+  const sfContract = parseSkillContract(sfRaw, { skillId: "search-first" });
+  assert.equal(sfContract.hasContract, true);
+  assert.equal(sfContract.valid, true, JSON.stringify(sfContract.errors));
+
+  // CLI `contract lint --dir evals/fixtures/contracts --strict --json`
+  const cliLint = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [path.join(REPO_ROOT, "bin", "search-first.mjs"), "contract", "lint", "--dir", fixDir, "--strict", "--json"],
+      { encoding: "utf8" }
+    )
+  );
+  assert.equal(cliLint.ok, true);
+  assert.equal(cliLint.invalidCount, 0);
+
+  // 5. Anti-trigger hard exclusion & contract-fit ranking beating a keyword-stuffed decoy
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sf-p1-rank-"));
+  try {
+    const decoyDir = path.join(tmp, "lexical-decoy");
+    fs.mkdirSync(decoyDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(decoyDir, "SKILL.md"),
+      [
+        "---",
+        "name: lexical-decoy",
+        'description: "Postgres SQL migration schema migration database migration postgres sql tables migration tool."',
+        "---",
+        "# Lexical Decoy",
+        "Postgres SQL migration database schema migration sql migration."
+      ].join("\n"),
+      "utf8"
+    );
+    fs.writeFileSync(path.join(tmp, "firestore.rules"), "service cloud.firestore {}\n", "utf8");
+
+    const idx = scanCapabilities({ homeDir: tmp, cwd: tmp, extraDirs: [fixDir, tmp] });
+
+    // Contract-fit beats keyword-stuffed lexical decoy on sql migration task state
+    const matchSql = matchCapabilities("run postgres sql migration on schema.sql", {
+      bm25Index: idx,
+      cwd: tmp
+    });
+    assert.equal(matchSql.candidates[0]?.id, "sql-migration-pro", `Got: ${JSON.stringify(matchSql.candidates.map((c) => c.id))}`);
+    assert.ok(matchSql.candidates[0]?.contractFitScore > 0);
+    assert.ok(matchSql.explanation.includes("sql-migration-pro"));
+    assert.ok(matchSql.explanation.includes("contract ["));
+    // Anti-trigger on firestore-rules-guard MUST hard-exclude it for .sql migration tasks even though firestore.rules sits in cwd!
+    assert.equal(matchSql.candidates.some((c) => c.id === "firestore-rules-guard"), false);
+    assert.ok(matchSql.prunedByContract?.some((p) => p.id === "firestore-rules-guard"));
+
+    // Verify rankCapabilities also prioritizes contract fit and hard-excludes anti-triggers
+    const rankMeta = {};
+    const rankedSql = rankCapabilities("postgres sql migration schema.sql", idx, { cwd: tmp, outMeta: rankMeta });
+    assert.equal(rankedSql[0]?.id, "sql-migration-pro");
+    assert.equal(rankedSql.some((d) => d.id === "firestore-rules-guard"), false);
+    assert.ok(rankMeta.excludedByAntiTrigger.some((e) => e.id === "firestore-rules-guard"));
+    assert.ok(rankMeta.explanation.includes("sql-migration-pro"));
+
+    // Exact anti-trigger exclusion even when the skill's own ID/keywords appear
+    const excludedState = buildTaskState("apply firestore rules for sql migration on schema.sql", { cwd: tmp });
+    const fsParsed = parseSkillContract(
+      fs.readFileSync(path.join(fixDir, "firestore-rules-guard", "SKILL.md"), "utf8"),
+      { skillId: "firestore-rules-guard" }
+    );
+    const exFit = evaluateContractFit(fsParsed.contract, excludedState);
+    assert.equal(exFit.excluded, true);
+    assert.ok(exFit.excludedBy.startsWith("anti_triggers."));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

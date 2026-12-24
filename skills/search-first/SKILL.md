@@ -30,3 +30,35 @@ Hundreds of specialized skills may live in `skill-vault/` (or `NOCA_SKILLS_DIR`)
 - Set `SEARCH_FIRST_MODE=legacy` only if you explicitly want the old v13.3 BM25 hook injector.
 - Verify factual claims via web search before answering factual premises.
 - **Mandatory First Line (Every Reply):** `Skills/Tools/Plugins used: <items>` OR `No specific skill/plugin fits this — answering from general knowledge`.
+
+```yaml contract
+version: "1.0"
+precedence: 60
+triggers:
+  keywords: ["search-first", "skill routing", "skill vault", "customization budget", "20000 tokens", "توجيه المهارات", "توكنز المهارات", "خزنة المهارات", "tarteb maharat"]
+  file_types: [".search-first.json"]
+  error_patterns: ["Customization token budget exceeded", "excluded from context"]
+  signals: ["search-first"]
+anti_triggers:
+  keywords: ["chocolate chip cookies", "oven temperature", "وصفة طبخ", "اكتب مهارة جديدة", "author a skill"]
+  file_types: []
+  patterns: []
+requires:
+  files: []
+  tools: []
+  permissions: []
+  skills: []
+produces:
+  files: []
+  artifacts: ["routing-loadout", "verification-report"]
+verify:
+  - id: skill-manifest-present
+    kind: engine
+    type: file_exists
+    path: "SKILL.md"
+  - id: loadout-announced
+    kind: attested
+    type: checklist
+    prompt: "Confirm the reply announces the loaded skills/tools/plugins or admits lookup was skipped."
+conflicts: []
+```

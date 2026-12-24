@@ -52,6 +52,7 @@ import {
   recordCompletionEvidence,
   verifyCompletionEvidence
 } from "./security.mjs";
+import { buildTaskState, evaluateContractFit, explainContractPick } from "./contracts.mjs";
 
 const PROTOCOL_DEFAULT = "2024-11-05";
 
@@ -70,6 +71,10 @@ const TOOLS = [
         cwd: {
           type: "string",
           description: "Optional active workspace directory path for stack fingerprinting"
+        },
+        task_signals: {
+          type: "object",
+          description: "Optional task state signals: { files, recent_errors, tools, phase }"
         }
       },
       required: ["prompt"]
@@ -175,6 +180,10 @@ const TOOLS = [
         profile: {
           type: "string",
           description: "Optional target profile filter (e.g. browser_use, terminal_use)"
+        },
+        task_signals: {
+          type: "object",
+          description: "Optional task state signals: { files, recent_errors, tools, phase }"
         },
         limit: { type: "integer", description: "Max results (default 10)" }
       },
@@ -391,12 +400,43 @@ function getRankDocVectors(idx) {
 export function rankCapabilities(
   query,
   idx,
-  { kind = null, limit = 8, allowNgramFallback = true, minScore = 0, minMatchedSlots = 1 } = {}
+  {
+    kind = null,
+    limit = 8,
+    allowNgramFallback = true,
+    minScore = 0,
+    minMatchedSlots = 1,
+    cwd = null,
+    workspaceContext = null,
+    taskSignals = null,
+    outMeta = null
+  } = {}
 ) {
   const docs = idx?.docs || [];
   const q = String(query || "").trim();
   if (!q) return docs.filter((d) => !kind || (d.kind || "skill") === kind).slice(0, limit);
   if (docs.length === 0) return [];
+
+  // Phase 1 — Task State & Contract-Fit pre-evaluation (anti-trigger hard exclusion)
+  const hasAnyContract = docs.some((d) => Boolean(d?.contract));
+  const taskState = hasAnyContract ? buildTaskState(q, { cwd, workspaceContext, taskSignals }) : null;
+  const contractFitByIdx = new Map();
+  const excludedByAntiTrigger = [];
+  const excludedIdxSet = new Set();
+  if (hasAnyContract && taskState) {
+    for (let di = 0; di < docs.length; di++) {
+      const d = docs[di];
+      if (!d?.contract) continue;
+      if (kind && (d.kind || "skill") !== kind) continue;
+      const fit = evaluateContractFit(d.contract, taskState);
+      if (fit.excluded) {
+        excludedIdxSet.add(di);
+        excludedByAntiTrigger.push({ id: d.id, excludedBy: fit.excludedBy, reason: `anti-trigger: ${fit.excludedBy}` });
+      } else {
+        contractFitByIdx.set(di, fit);
+      }
+    }
+  }
 
   // Pure-English BM25 when the model sends English keywords; Arabic fallback only if 0 ASCII words exist.
   const hasAsciiWords = /[a-zA-Z]{2,}/.test(q);
@@ -488,6 +528,7 @@ export function rankCapabilities(
   const seenDocIndices = new Set();
 
   for (const [di, bySlot] of docSlotScores.entries()) {
+    if (excludedIdxSet.has(di)) continue;
     const d = docs[di];
     seenDocIndices.add(di);
     const matchedSlots = bySlot.size;
@@ -597,8 +638,26 @@ export function rankCapabilities(
       continue;
     }
     const reqSlots = numSlots >= minMatchedSlots ? minMatchedSlots : 1;
-    if (total >= minScore && (matchedSlots >= reqSlots || fullIdHit)) {
-      scored.push({ d, sc: total, fullIdHit });
+    const cFit = contractFitByIdx.get(di) || null;
+    if (cFit && cFit.hasTriggerHit && cFit.fitScore > 0) {
+      total += 25 + cFit.fitScore;
+    } else if (cFit && cFit.missingPreconditions?.length > 0 && cFit.fitScore < 0) {
+      total += cFit.fitScore;
+    }
+    if ((cFit && cFit.hasTriggerHit && cFit.fitScore > 0) || (total >= minScore && (matchedSlots >= reqSlots || fullIdHit))) {
+      scored.push({ d, sc: total, fullIdHit, cFit, matchedTokens: [...bySlot.keys()].map((si) => [...slots[si].keys()][0]).filter(Boolean) });
+    }
+  }
+
+  // Include contracted docs whose file_types / error_patterns / signals matched taskState even with 0 BM25 overlap
+  if (hasAnyContract && taskState) {
+    for (const [di, cFit] of contractFitByIdx.entries()) {
+      if (seenDocIndices.has(di) || excludedIdxSet.has(di)) continue;
+      if (!cFit.hasTriggerHit || cFit.fitScore <= 0) continue;
+      const d = docs[di];
+      if (!d || (kind && (d.kind || "skill") !== kind)) continue;
+      seenDocIndices.add(di);
+      scored.push({ d, sc: 25 + cFit.fitScore, fullIdHit: false, cFit, matchedTokens: cFit.matchedClauses });
     }
   }
 
@@ -611,12 +670,30 @@ export function rankCapabilities(
       scored.length = 0;
     } else {
       const floor = Math.max(3.8, topSc * 0.3);
-      const filtered = scored.filter((item) => item.sc >= floor || item.fullIdHit);
+      const filtered = scored.filter(
+        (item) => item.sc >= floor || item.fullIdHit || (item.cFit && item.cFit.hasTriggerHit && item.cFit.fitScore > 0)
+      );
       scored.length = 0;
       scored.push(...filtered);
     }
   }
-  const results = scored.slice(0, limit).map(({ d }) => d);
+  const topScored = scored.slice(0, limit);
+  const results = topScored.map(({ d }) => d);
+  if (outMeta && typeof outMeta === "object") {
+    const annotate = (item) => ({
+      id: item.d.id,
+      score: Number(item.sc.toFixed(3)),
+      contractFitScore: item.cFit ? item.cFit.fitScore : 0,
+      matchedContractClauses: item.cFit?.matchedClauses || [],
+      missingPreconditions: item.cFit?.missingPreconditions || [],
+      matched: item.matchedTokens || []
+    });
+    const winnerAnn = topScored[0] ? annotate(topScored[0]) : null;
+    const runnerAnn = topScored[1] ? annotate(topScored[1]) : null;
+    outMeta.excludedByAntiTrigger = excludedByAntiTrigger;
+    outMeta.byId = new Map(topScored.map((item) => [item.d.id, annotate(item)]));
+    outMeta.explanation = winnerAnn ? explainContractPick(winnerAnn, runnerAnn, excludedByAntiTrigger) : "";
+  }
 
   if (allowNgramFallback && results.length === 0) {
     const qVec = computeCharNgramVector(q);
@@ -624,7 +701,7 @@ export function rankCapabilities(
       const docVecs = getRankDocVectors(idx);
       const fallback = [];
       for (let di = 0; di < docs.length; di++) {
-        if (seenDocIndices.has(di)) continue;
+        if (seenDocIndices.has(di) || excludedIdxSet.has(di)) continue;
         const d = docs[di];
         if (!d || (kind && (d.kind || "skill") !== kind)) continue;
         const sim = charNgramCosine(qVec, docVecs[di]);
@@ -710,7 +787,9 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         bm25Index,
         workspaceOverlay,
         workspaceContext,
-        usageMemory
+        usageMemory,
+        cwd,
+        taskSignals: args.task_signals || null
       });
 
       let recalledCore = "";
@@ -934,14 +1013,29 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         }
         return d.path ? expandHomePath(decodeCompactPath(d.path), homeDir).replace(/\\/g, "/") : null;
       };
-      const compact = (d) => ({
-        id: d.id,
-        kind: d.kind || "skill",
-        path: toAbsPath(d),
-        description: String(d.description || "").slice(0, descCap),
-        ...(d.skillKind ? { skillKind: d.skillKind } : {}),
-        ...(Array.isArray(d.profiles) && d.profiles.length > 0 ? { profiles: d.profiles } : {})
-      });
+      const compact = (d) => {
+        const meta = rankMeta.byId?.get(d.id);
+        return {
+          id: d.id,
+          kind: d.kind || "skill",
+          path: toAbsPath(d),
+          description: String(d.description || "").slice(0, descCap),
+          ...(d.skillKind ? { skillKind: d.skillKind } : {}),
+          ...(Array.isArray(d.profiles) && d.profiles.length > 0 ? { profiles: d.profiles } : {}),
+          ...(d.contractHash ? { contractHash: d.contractHash } : {}),
+          ...(meta?.contractFitScore > 0 ? { contractFitScore: meta.contractFitScore } : {}),
+          ...(meta?.matchedContractClauses?.length ? { matchedContractClauses: meta.matchedContractClauses } : {}),
+          ...(meta?.missingPreconditions?.length ? { missingPreconditions: meta.missingPreconditions } : {})
+        };
+      };
+      const rankMeta = { excludedByAntiTrigger: [], byId: new Map(), explanation: "" };
+      const wsContextForRank = detectWorkspaceContext(defaultCwd);
+      const rankOptsBase = {
+        cwd: defaultCwd,
+        workspaceContext: wsContextForRank,
+        taskSignals: args.task_signals || null,
+        outMeta: rankMeta
+      };
       const skillKindFilter =
         args.skill_kind === "planning" || args.skill_kind === "execution" ? args.skill_kind : null;
       const profileFilter = args.profile ? String(args.profile).trim().toLowerCase() : null;
@@ -963,9 +1057,9 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       } else if (!isMultiRole) {
         const q = roleQueries[0];
         if (kindFilter) {
-          merged = rankCapabilities(q, idx, { kind: kindFilter, limit: searchLim });
+          merged = rankCapabilities(q, idx, { ...rankOptsBase, kind: kindFilter, limit: searchLim });
         } else {
-          const topAll = rankCapabilities(q, idx, { kind: null, limit: searchLim });
+          const topAll = rankCapabilities(q, idx, { ...rankOptsBase, kind: null, limit: searchLim });
           const topPlugins = rankCapabilities(q, idx, {
             kind: "plugin",
             limit: 2,
@@ -992,7 +1086,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         const perRoleLists = [];
         roles = [];
         for (const rq of roleQueries) {
-          const baseList = rankCapabilities(rq, idx, { kind: kindFilter, limit: perRoleLimit });
+          const baseList = rankCapabilities(rq, idx, { ...rankOptsBase, kind: kindFilter, limit: perRoleLimit });
           let roleCombined = baseList;
           if (!kindFilter) {
             const pBonus = rankCapabilities(rq, idx, {
@@ -1068,6 +1162,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
                 matches: [],
                 lanes,
                 ...(roles ? { roles } : {}),
+                ...(rankMeta.excludedByAntiTrigger?.length ? { prunedByContract: rankMeta.excludedByAntiTrigger } : {}),
                 recommendedInstalls,
                 nextStep:
                   "No installed skill matched well — check recommendedInstalls / your host marketplace if an external service is needed, or proceed directly without forcing an irrelevant skill."
@@ -1093,6 +1188,8 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
               matches,
               lanes,
               ...(roles ? { roles } : {}),
+              ...(rankMeta.explanation ? { explanation: rankMeta.explanation } : {}),
+              ...(rankMeta.excludedByAntiTrigger?.length ? { prunedByContract: rankMeta.excludedByAntiTrigger } : {}),
               recommendedInstalls,
               topPreview,
               nextStep

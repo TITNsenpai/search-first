@@ -38,6 +38,7 @@ import {
 import { assessAmbiguity } from "./clarifier.mjs";
 import { decodeCompactPath } from "./recall.mjs";
 import { boundPromptForRouting, isSafeRegexPattern } from "./security.mjs";
+import { buildTaskState, evaluateContractFit, explainContractPick } from "./contracts.mjs";
 
 const LEVEL_RANK = { SUGGEST: 1, WARN: 2, BLOCK: 3 };
 const ARABIC_CHAR_RE = /[\u0600-\u06ff]/;
@@ -968,7 +969,7 @@ export function detectMarketplaceHints(normalizedPrompt, bm25Index) {
   return uninstalled;
 }
 
-function finalizeBreakdown(candidates, intent) {
+function finalizeBreakdown(candidates, intent, { prunedByContract = [], explanation = "" } = {}) {
   return {
     intentMode: intent.mode,
     hasConcreteTechAnchor: intent.hasConcreteTechAnchor,
@@ -976,11 +977,16 @@ function finalizeBreakdown(candidates, intent) {
     disableFuzzyTypo: intent.disableFuzzyTypo,
     evidenceMultiplier: intent.evidenceMultiplier,
     suppressedTerms: [...intent.suppressedTerms],
+    explanation: explanation || undefined,
+    prunedByContract: prunedByContract.length > 0 ? prunedByContract : undefined,
     candidates: candidates.map((c) => ({
       id: c.id,
       kind: c.kind || "skill",
       source: c.source,
       score: c.score,
+      contractFitScore: c.contractFitScore ?? undefined,
+      matchedContractClauses: c.matchedContractClauses?.length ? c.matchedContractClauses : undefined,
+      missingPreconditions: c.missingPreconditions?.length ? c.missingPreconditions : undefined,
       distinctSourceHits: c.distinctSourceHits ?? undefined,
       distinctDomainHits: c.distinctDomainHits ?? undefined,
       ruleScore: c.ruleScore ?? undefined,
@@ -1008,7 +1014,9 @@ export function matchCapabilities(
     maxCandidates = 3,
     fastPathOnly = false,
     precomputedIntent = null,
-    precomputedRuleResult = null
+    precomputedRuleResult = null,
+    cwd = null,
+    taskSignals = null
   } = {}
 ) {
   const start = performance.now();
@@ -1355,6 +1363,77 @@ export function matchCapabilities(
     }
   }
 
+  // Phase 1 — Contract-Fit Evaluation & Anti-Trigger Hard Exclusion
+  const prunedByContract = [];
+  const hasAnyContract =
+    !fastPathOnly &&
+    ((Array.isArray(bm25Index?.docs) && bm25Index.docs.some((d) => Boolean(d?.contract))) ||
+      (Array.isArray(workspaceOverlay) && workspaceOverlay.some((d) => Boolean(d?.contract))));
+
+  if (hasAnyContract && !isNonActionable) {
+    const taskState = buildTaskState(prompt, { cwd, workspaceContext, taskSignals });
+    const contractDocMap = new Map();
+    for (const d of bm25Index?.docs || []) {
+      if (d?.contract) contractDocMap.set(d.id, d);
+    }
+    for (const d of workspaceOverlay || []) {
+      if (d?.contract && !contractDocMap.has(d.id)) contractDocMap.set(d.id, d);
+    }
+
+    // Evaluate all contracted docs so file_type/error_pattern triggers match even without description token hits
+    for (const [docId, doc] of contractDocMap.entries()) {
+      const fit = evaluateContractFit(doc.contract, taskState);
+      if (fit.excluded) {
+        prunedByContract.push({ id: docId, excludedBy: fit.excludedBy, reason: `anti-trigger: ${fit.excludedBy}` });
+        merged.delete(docId);
+        continue;
+      }
+      if (fit.hasTriggerHit && fit.fitScore > 0) {
+        const contractPriority = Number((30 + fit.fitScore).toFixed(3));
+        if (merged.has(docId)) {
+          const ex = merged.get(docId);
+          ex.score = Number((ex.score + contractPriority).toFixed(3));
+          ex.contractFitScore = fit.fitScore;
+          ex.matchedContractClauses = fit.matchedClauses;
+          ex.missingPreconditions = fit.missingPreconditions;
+          if (!ex.source.includes("contract")) ex.source = `contract+${ex.source}`;
+          if (!ex.path && doc.path) ex.path = decodeCompactPath(doc.path);
+          if (doc.contractHash) ex.contractHash = doc.contractHash;
+          if (doc.skillHash) ex.skillHash = doc.skillHash;
+        } else {
+          merged.set(docId, {
+            id: docId,
+            kind: doc.kind || "skill",
+            path: doc.path ? decodeCompactPath(doc.path) : null,
+            workspaceOrigin: Boolean(doc.workspaceOrigin),
+            level: "SUGGEST",
+            reason: doc.description || "Matched skill contract",
+            score: contractPriority,
+            contractFitScore: fit.fitScore,
+            matchedContractClauses: fit.matchedClauses,
+            missingPreconditions: fit.missingPreconditions,
+            contractHash: doc.contractHash,
+            skillHash: doc.skillHash,
+            source: "contract",
+            matched: fit.matchedClauses
+          });
+        }
+      } else if (merged.has(docId) && fit.missingPreconditions.length > 0) {
+        const ex = merged.get(docId);
+        ex.missingPreconditions = fit.missingPreconditions;
+        ex.contractFitScore = fit.fitScore;
+        ex.score = Number((ex.score + fit.fitScore).toFixed(3));
+      }
+    }
+
+    // Also guard any rule-hit doc that declares an anti-trigger
+    for (const [candId] of [...merged.entries()]) {
+      const doc = contractDocMap.get(candId);
+      if (!doc) continue;
+      if (prunedByContract.some((p) => p.id === candId)) merged.delete(candId);
+    }
+  }
+
   for (const cand of merged.values()) {
     let delta = 0;
     if (ctxSkills.has(cand.id)) {
@@ -1437,7 +1516,9 @@ export function matchCapabilities(
         ...(rulesConfig?.rules || []),
         ...(learnedRules?.rules || [])
       ];
+      const prunedIds = new Set(prunedByContract.map((p) => p.id));
       for (const rule of allRulesForSubGoal) {
+        if (prunedIds.has(rule.id)) continue;
         if (rule.requireActionable && clauseIntent.mode !== "actionable" && !clauseIntent.hasConcreteTechAnchor) {
           continue;
         }
@@ -1530,6 +1611,8 @@ export function matchCapabilities(
   const top1 = candidates[0];
   const top2 = candidates[1];
   const dominant = Boolean(top1 && top1.score >= 22 && (!top2 || top1.score - top2.score >= 6));
+  const explanation = top1 ? explainContractPick(top1, top2 || null, prunedByContract) : "";
+  if (top1 && !top1.explanation) top1.explanation = explanation;
 
   const runHeavyPost = !fastPathOnly || (dominant && top1.score >= 24 && subGoalAddedCount === 0);
   const marketplaceHints = !runHeavyPost || isNonActionable ? [] : detectMarketplaceHints(rulePrompt, bm25Index);
@@ -1564,7 +1647,9 @@ export function matchCapabilities(
     guardrails,
     marketplaceHints,
     projectType,
-    breakdown: finalizeBreakdown(candidates, intent),
+    explanation: explanation || undefined,
+    prunedByContract: prunedByContract.length > 0 ? prunedByContract : undefined,
+    breakdown: finalizeBreakdown(candidates, intent, { prunedByContract, explanation }),
     latencyMs: Number((performance.now() - start).toFixed(2))
   };
   if (fastPathOnly) {

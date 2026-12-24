@@ -27,6 +27,7 @@ import {
   sanitizeMcpConfigSummary,
   resolveSafeSkillPath
 } from "./security.mjs";
+import { parseSkillContract } from "./contracts.mjs";
 
 export const GENERIC_ID_TOKENS = new Set(["plugin", "mcp", "skill", "skills", "server"]);
 
@@ -559,7 +560,16 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
         scope === "plugin" && prefix
           ? `${prefix.replace(/[_-]+/g, " ")} ${entry.name.replace(/[_-]+/g, " ")} ${pluginMetaText}`.trim()
           : prefix;
-      const baseIndexText = `${id} ${baseName} ${pluginFolderTokens} ${tagText} ${indexDescription}`.replace(/\s+/g, " ").trim();
+      const contractParsed = parseSkillContract(raw, { skillId: id, filePath: safeFile });
+      const contractTriggerText =
+        contractParsed.hasContract && contractParsed.valid && contractParsed.contract
+          ? [
+              ...(contractParsed.contract.triggers?.keywords || []),
+              ...(contractParsed.contract.triggers?.file_types || []),
+              ...(contractParsed.contract.triggers?.signals || [])
+            ].join(" ")
+          : "";
+      const baseIndexText = `${id} ${baseName} ${pluginFolderTokens} ${tagText} ${indexDescription} ${contractTriggerText}`.replace(/\s+/g, " ").trim();
       const existingBaseSet = new Set(tokenize(baseIndexText, { forIndex: true }));
       const bodyKeywords = extractBodyKeywords(raw, {
         maxChars: 1400,
@@ -580,6 +590,10 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
         workspaceOrigin: scope === "workspace",
         skillKind: fm.skillKind || undefined,
         profiles: Array.isArray(fm.profiles) && fm.profiles.length > 0 ? fm.profiles : undefined,
+        skillHash: contractParsed.skillHash || undefined,
+        contract: contractParsed.hasContract && contractParsed.valid ? contractParsed.contract : undefined,
+        contractHash: contractParsed.hasContract && contractParsed.valid ? contractParsed.contractHash : undefined,
+        contractVersion: contractParsed.hasContract && contractParsed.valid ? contractParsed.contract.version : undefined,
         idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
         description: compactSummary(description, 92),
         path: scope === "workspace" ? `.agents/skills/${entry.name}/SKILL.md` : encodeCompactPath(candidateFile, homeDir, { isSkill: true }),
@@ -837,6 +851,12 @@ export function scanCapabilities({
     if (d.vendor) rec.vendor = d.vendor;
     if (d.skillKind) rec.skillKind = d.skillKind;
     if (Array.isArray(d.profiles) && d.profiles.length > 0) rec.profiles = d.profiles;
+    if (d.skillHash) rec.skillHash = d.skillHash;
+    if (d.contract) {
+      rec.contract = d.contract;
+      rec.contractHash = d.contractHash;
+      rec.contractVersion = d.contractVersion;
+    }
     if (Array.isArray(d.idTokens)) rec.idTokens = d.idTokens;
     if (typeof d.quality === "number" && d.quality !== 6) rec.q = d.quality;
     if (d.concepts && d.concepts.length > 0) {

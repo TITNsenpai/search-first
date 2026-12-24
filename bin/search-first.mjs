@@ -15,6 +15,7 @@ import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillUsage, rec
 import { detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
+import { lintSkillContracts } from "../src/contracts.mjs";
 import { startMcpStdioServer, resolveDataPaths, createMcpHandler } from "../src/mcp_server.mjs";
 import { resolveSkillFile, extractSkillCore } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, SEARCH_FIRST_VERSION, SEARCH_FIRST_SHORT_VERSION } from "../src/capsule.mjs";
@@ -35,11 +36,24 @@ import {
   verifyCompletionEvidence
 } from "../src/security.mjs";
 
+const rawCliArgs = process.argv.slice(2);
+const cmd = rawCliArgs[0];
+const args = [];
+let explicitDataDir = process.env.SEARCH_FIRST_DATA_DIR || null;
+for (let i = 1; i < rawCliArgs.length; i++) {
+  if (rawCliArgs[i] === "--data-dir" && rawCliArgs[i + 1]) {
+    explicitDataDir = path.resolve(rawCliArgs[i + 1]);
+    i++;
+    continue;
+  }
+  args.push(rawCliArgs[i]);
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const REPO_HOOK_DIR = path.join(REPO_ROOT, "skills", "search-first", "hook");
-const LIVE_HOOK_DIR = resolveDataPaths();
-const HOOK_DIR = fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : REPO_HOOK_DIR;
+const LIVE_HOOK_DIR = resolveDataPaths({ dataDir: explicitDataDir });
+const HOOK_DIR = explicitDataDir || (fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : REPO_HOOK_DIR);
 const RULES_PATH = fs.existsSync(path.join(HOOK_DIR, "skill-rules.json"))
   ? path.join(HOOK_DIR, "skill-rules.json")
   : path.join(REPO_HOOK_DIR, "skill-rules.json");
@@ -135,7 +149,8 @@ function runTokenProfile() {
   };
 }
 
-const [, , cmd, ...args] = process.argv;
+const [, , _unusedCmd] = process.argv;
+void _unusedCmd;
 
 function formatExplainLines(res, { indent = "" } = {}) {
   const bd = res.breakdown || {};
@@ -144,13 +159,22 @@ function formatExplainLines(res, { indent = "" } = {}) {
     `${indent}intentMode=${bd.intentMode || res.intentMode || "unknown"} (techAnchor=${Boolean(bd.hasConcreteTechAnchor)}, imperative=${Boolean(bd.hasImperativeTask)}, disableFuzzy=${Boolean(bd.disableFuzzyTypo)})`,
     `${indent}suppressedTerms=[${suppressed.join(", ")}]`
   ];
+  if (bd.explanation || res.explanation) {
+    lines.push(`${indent}explanation=${bd.explanation || res.explanation}`);
+  }
+  if (Array.isArray(bd.prunedByContract) && bd.prunedByContract.length > 0) {
+    lines.push(
+      `${indent}prunedByContract=[${bd.prunedByContract.map((p) => `${p.id}:${p.excludedBy}`).join(", ")}]`
+    );
+  }
   const cands = bd.candidates || [];
   if (cands.length === 0) {
     lines.push(`${indent}candidates=[]`);
   } else {
     for (const c of cands) {
+      const cMeta = c.contractFitScore !== undefined ? ` contractFit=${c.contractFitScore}` : "";
       lines.push(
-        `${indent}- ${c.id} (${c.kind}, source=${c.source}, score=${c.score}) | distinctSourceHits=${c.distinctSourceHits ?? "-"} distinctDomainHits=${c.distinctDomainHits ?? "-"} | ruleScore=${c.ruleScore ?? "-"} bm25Score=${c.bm25Score ?? "-"} semanticScore=${c.semanticScore ?? "-"} habitBoost=${c.habitBoost ?? "-"} contextBoost=${c.contextBoost ?? "-"} | matched=[${(c.matched || []).join(", ")}]`
+        `${indent}- ${c.id} (${c.kind}, source=${c.source}, score=${c.score})${cMeta} | distinctSourceHits=${c.distinctSourceHits ?? "-"} distinctDomainHits=${c.distinctDomainHits ?? "-"} | ruleScore=${c.ruleScore ?? "-"} bm25Score=${c.bm25Score ?? "-"} semanticScore=${c.semanticScore ?? "-"} habitBoost=${c.habitBoost ?? "-"} contextBoost=${c.contextBoost ?? "-"} | matched=[${(c.matched || []).join(", ")}]`
       );
     }
   }
@@ -172,6 +196,8 @@ Quickest Start (One Command):
   search-first up                        Auto-heal SKILL.md + deduplicate rules + install + build 2-tier index + verify
   search-first search "<keywords>"       CLI capability scout (--role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
   search-first read <id|path>...         CLI SKILL.md loader (single or batch; --section full|core|verification --offset N --max-chars N)
+  search-first contract lint [--dir <path>] [--strict] [--json]
+                                         Validate skill contracts, verify items & anti-trigger coverage
   search-first approve --tool <name> --command "<exact cmd>" [--ttl N] | --list
                                          Single-use SHA-256 exact-call approval for PreToolUse gate
   search-first audit-log [--limit N] [--event <type>]
@@ -621,6 +647,34 @@ if (cmd === "up") {
     process.exit(1);
   }
   process.stdout.write(text);
+} else if (cmd === "contract") {
+  const sub = args[0] || "lint";
+  if (sub !== "lint") {
+    console.error(`Unknown contract subcommand: ${sub} (expected: lint)`);
+    process.exit(1);
+  }
+  const strict = args.includes("--strict");
+  const jsonFlag = args.includes("--json");
+  const dirs = [];
+  for (let i = 1; i < args.length; i++) {
+    if (args[i] === "--dir" && args[i + 1]) {
+      dirs.push(path.resolve(args[i + 1]));
+      i++;
+    }
+  }
+  const report = lintSkillContracts({ dirs, strict });
+  if (jsonFlag) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(
+      `Contract lint | scanned=${report.totalSkills} | withContract=${report.withContract} (${report.contractCoveragePct}%) | invalid=${report.invalidCount} | uncheckableVerify=${report.uncheckableVerifyCount} | antiTriggerCoverage=${report.antiTriggerCoveragePct}%`
+    );
+    for (const issue of report.issues) {
+      for (const err of issue.errors) console.log(`  FAIL | ${err}`);
+      for (const warn of issue.warnings) console.log(`  WARN | ${warn.message}`);
+    }
+  }
+  process.exit(report.ok ? 0 : 1);
 } else if (cmd === "approve") {
   if (args.includes("--list")) {
     console.log(JSON.stringify(listExactCallApprovals(APPROVALS_PATH), null, 2));
