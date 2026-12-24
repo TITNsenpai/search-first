@@ -49,10 +49,18 @@ import {
   writeAtomicSecure,
   isWorkspaceTrusted,
   appendAuditEvent,
+  readAuditEvents,
   recordCompletionEvidence,
   verifyCompletionEvidence
 } from "./security.mjs";
-import { buildTaskState, evaluateContractFit, explainContractPick } from "./contracts.mjs";
+import {
+  buildTaskState,
+  evaluateContractFit,
+  explainContractPick,
+  parseSkillContract,
+  verifySkillContract,
+  arbitrateConflicts
+} from "./contracts.mjs";
 
 const PROTOCOL_DEFAULT = "2024-11-05";
 
@@ -215,7 +223,7 @@ const TOOLS = [
   {
     name: "verify_completion",
     description:
-      "Evidence-gated completion check: optionally record an observed check (`record_evidence`) and verify every requirement has recorded ok=true evidence with zero unresolved blocked actions.",
+      "Evidence-gated completion check: optionally record an observed check (`record_evidence`), verify contracts of loaded skills (`skills`, `attestations`, `override_reason`), detect unresolved conflicts, and verify every requirement has ok=true evidence.",
     inputSchema: {
       type: "object",
       properties: {
@@ -223,6 +231,28 @@ const TOOLS = [
           type: "array",
           items: { type: "string" },
           description: "Required evidence IDs, refs, or check types"
+        },
+        skills: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional loaded skill IDs to verify contracts for (defaults to session skill_read events)"
+        },
+        cwd: { type: "string", description: "Optional workspace root for engine contract checks" },
+        attestations: {
+          type: "object",
+          description: "Map of '<checkId>' or '<skillId>:<checkId>' -> evidence string for attested items"
+        },
+        allow_commands: {
+          type: "boolean",
+          description: "Allow executing safe engine command_exit_0 verify checks"
+        },
+        override_reason: {
+          type: "string",
+          description: "Explicit reason (>=8 chars) recorded in audit-events.jsonl if overriding a failed contract"
+        },
+        resolved_conflicts: {
+          type: "boolean",
+          description: "Set true when the human has already resolved surfaced skill conflicts"
         },
         session_id: { type: "string", description: "Optional session ID filter" },
         record_evidence: {
@@ -872,6 +902,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
             ? Math.max(2500, Math.floor(12000 / ids.length))
             : 8000;
         const blocks = [];
+        const loadedForArbitration = [];
         let loadedCount = 0;
         for (const skillId of ids) {
           const doc = idx.docs?.find((d) => d.id === skillId);
@@ -881,6 +912,13 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
             continue;
           }
           const content = loadOneSkill(skillId, file, doc, perSkillBudget);
+          try {
+            const rawSkill = fs.readFileSync(file, "utf8");
+            const parsedC = parseSkillContract(rawSkill, { skillId, filePath: file });
+            loadedForArbitration.push({ id: skillId, contract: parsedC.contract, rawContent: rawSkill });
+          } catch {
+            loadedForArbitration.push({ id: skillId, contract: doc?.contract || null, rawContent: "" });
+          }
           recordSkillUsage(usagePath, skillId);
           recordVerifiedSkillOpen(telPath, skillId);
           recordCompletionEvidence(auditPath, {
@@ -894,6 +932,20 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         }
         if (loadedCount === 0) {
           return { isError: true, content: [{ type: "text", text: `None of the requested skills were found: ${ids.join(", ")}` }] };
+        }
+        if (loadedForArbitration.length >= 2) {
+          const rulesCfg = fs.existsSync(rulesPath) ? JSON.parse(fs.readFileSync(rulesPath, "utf8")) : null;
+          const arb = arbitrateConflicts(loadedForArbitration, { rulesConfig: rulesCfg });
+          if (arb.resolved.length > 0 || arb.unresolved.length > 0) {
+            const cLines = ["=== CONFLICT ARBITRATION ==="];
+            for (const r of arb.resolved) {
+              cLines.push(`RESOLVED: ${r.between.join(" vs ")} -> winner: ${r.winner} (${r.rule}; ${r.reason})`);
+            }
+            for (const u of arb.unresolved) {
+              cLines.push(`UNRESOLVED: ${u.humanQuestion}`);
+            }
+            blocks.push(cLines.join("\n"));
+          }
         }
         updatePendingScoutState(hookDir, null);
         return { content: [{ type: "text", text: blocks.join("\n\n") }] };
@@ -1238,6 +1290,8 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
     if (name === "verify_completion") {
       const auditPath = path.join(hookDir, "audit-events.jsonl");
       const sessionId = args.session_id ? String(args.session_id) : null;
+      const targetCwd = args.cwd ? path.resolve(String(args.cwd)) : defaultCwd;
+      const wsTrusted = isWorkspaceTrusted(trustPath, targetCwd);
       let recorded = null;
       if (args.record_evidence && typeof args.record_evidence === "object") {
         recorded = recordCompletionEvidence(auditPath, {
@@ -1248,9 +1302,59 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
           sessionId
         });
       }
+
+      // Collect loaded skills (explicit list or session `skill_read` audit events)
+      const explicitSkills = Array.isArray(args.skills)
+        ? args.skills.map((s) => String(s || "").trim()).filter(Boolean)
+        : null;
+      const loadedSkillIds = new Set(explicitSkills || []);
+      if (!explicitSkills) {
+        const recent = readAuditEvents(auditPath, { limit: 200, sessionId });
+        for (const ev of recent) {
+          if (ev.event === "evidence" && ev.type === "skill_read" && ev.ref) {
+            loadedSkillIds.add(String(ev.ref));
+          }
+        }
+      }
+
+      const idx = getOrBuildIndex(targetCwd);
+      const contractResults = [];
+      const loadedForArb = [];
+      for (const sid of loadedSkillIds) {
+        const doc = idx.docs?.find((d) => d.id === sid);
+        const file = resolveSkillFile(sid, { docPath: doc?.path, homeDir, cwd: targetCwd });
+        if (!file && !doc?.contract) continue;
+        const ver = verifySkillContract(file || { id: sid, contract: doc.contract, workspaceOrigin: doc.workspaceOrigin }, {
+          skillId: sid,
+          cwd: targetCwd,
+          auditPath,
+          attestations: args.attestations && typeof args.attestations === "object" ? args.attestations : {},
+          allowCommands: Boolean(args.allow_commands),
+          workspaceTrusted: wsTrusted,
+          sessionId
+        });
+        if (ver.hasContract) contractResults.push(ver);
+        if (file && fs.existsSync(file)) {
+          try {
+            const raw = fs.readFileSync(file, "utf8");
+            const pc = parseSkillContract(raw, { skillId: sid, filePath: file });
+            loadedForArb.push({ id: sid, contract: pc.contract, rawContent: raw });
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const rulesCfg = fs.existsSync(rulesPath) ? JSON.parse(fs.readFileSync(rulesPath, "utf8")) : null;
+      const arb = arbitrateConflicts(loadedForArb, { rulesConfig: rulesCfg });
+      const unresolvedConflicts = args.resolved_conflicts ? [] : arb.unresolved;
+
       const verification = verifyCompletionEvidence(auditPath, {
         requirements: Array.isArray(args.requirements) ? args.requirements : [],
-        sessionId
+        sessionId,
+        contractResults,
+        unresolvedConflicts,
+        overrideReason: args.override_reason ? String(args.override_reason) : ""
       });
       return {
         content: [

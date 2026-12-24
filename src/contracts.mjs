@@ -13,10 +13,16 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { spawnSync } from "child_process";
 import {
   isSafeRegexPattern,
   sha256Text,
-  resolveSafeSkillPath
+  resolveSafeSkillPath,
+  evaluateDestructiveToolCall,
+  appendAuditEvent,
+  readAuditEvents,
+  recordCompletionEvidence,
+  redactSecretsAndPII
 } from "./security.mjs";
 import {
   normalizeText,
@@ -1205,5 +1211,603 @@ export function lintSkillContracts({
         errors: e.errors,
         warnings: e.warnings
       }))
+  };
+}
+
+// ============================================================================
+// Phase 2 — Compliance Verification & Deterministic Conflict Arbitration
+// ============================================================================
+
+function resolveContainedFile(cwd, relPath) {
+  if (!cwd || !relPath) return null;
+  if (path.isAbsolute(relPath)) {
+    const absRoot = path.resolve(cwd);
+    const absTarget = path.resolve(relPath);
+    const normRoot = (process.platform === "win32" ? absRoot.toLowerCase() : absRoot).replace(/[\\/]+$/, "");
+    const normTarget = process.platform === "win32" ? absTarget.toLowerCase() : absTarget;
+    return normTarget.startsWith(normRoot + path.sep) ? absTarget : null;
+  }
+  const absRoot = path.resolve(cwd);
+  const absTarget = path.resolve(absRoot, relPath);
+  const normRoot = (process.platform === "win32" ? absRoot.toLowerCase() : absRoot).replace(/[\\/]+$/, "");
+  const normTarget = process.platform === "win32" ? absTarget.toLowerCase() : absTarget;
+  if (normTarget === normRoot || normTarget.startsWith(normRoot + path.sep)) {
+    return absTarget;
+  }
+  return null;
+}
+
+function findGlobExtMatch(cwd, extPattern, maxDepth = 3) {
+  const ext = extPattern.startsWith("*.") ? extPattern.slice(1).toLowerCase() : extPattern.toLowerCase();
+  const walk = (dir, depth) => {
+    if (depth > maxDepth) return null;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    for (const e of entries) {
+      if (e.name === "node_modules" || e.name === ".git") continue;
+      const full = path.join(dir, e.name);
+      if (e.isFile() && e.name.toLowerCase().endsWith(ext)) return full;
+      if (e.isDirectory()) {
+        const hit = walk(full, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+  return walk(cwd, 0);
+}
+
+/**
+ * Verifies a skill's contract checks deterministically against `cwd`, `auditPath`,
+ * and agent-provided `attestations`. Never fakes engine checks as attested or
+ * reports "pass" without concrete evidence.
+ */
+export function verifySkillContract(
+  skillDocOrFile,
+  {
+    skillId = null,
+    cwd = process.cwd(),
+    auditPath = null,
+    attestations = {},
+    allowCommands = false,
+    workspaceTrusted = false,
+    sessionId = null
+  } = {}
+) {
+  let resolvedId = skillId || "unknown";
+  let parsed = null;
+  let workspaceOrigin = false;
+
+  if (typeof skillDocOrFile === "string") {
+    resolvedId = skillId || path.basename(path.dirname(skillDocOrFile));
+    if (!fs.existsSync(skillDocOrFile)) {
+      return {
+        skillId: resolvedId,
+        hasContract: false,
+        status: "fail",
+        checks: [],
+        summary: `Skill file not found: ${skillDocOrFile}`
+      };
+    }
+    const raw = fs.readFileSync(skillDocOrFile, "utf8");
+    parsed = parseSkillContract(raw, { skillId: resolvedId, filePath: skillDocOrFile });
+  } else if (skillDocOrFile && typeof skillDocOrFile === "object") {
+    resolvedId = skillId || skillDocOrFile.id || skillDocOrFile.skillId || "unknown";
+    workspaceOrigin = Boolean(skillDocOrFile.workspaceOrigin);
+    if (skillDocOrFile.contract) {
+      parsed = {
+        skillId: resolvedId,
+        hasContract: true,
+        valid: true,
+        contract: skillDocOrFile.contract,
+        contractHash: skillDocOrFile.contractHash || null,
+        skillHash: skillDocOrFile.skillHash || null,
+        errors: []
+      };
+    } else if (skillDocOrFile.filePath && fs.existsSync(skillDocOrFile.filePath)) {
+      const raw = fs.readFileSync(skillDocOrFile.filePath, "utf8");
+      parsed = parseSkillContract(raw, { skillId: resolvedId, filePath: skillDocOrFile.filePath });
+    } else {
+      parsed = {
+        skillId: resolvedId,
+        hasContract: false,
+        valid: true,
+        contract: null,
+        contractHash: null,
+        skillHash: skillDocOrFile.skillHash || null,
+        errors: []
+      };
+    }
+  } else {
+    return {
+      skillId: resolvedId,
+      hasContract: false,
+      status: "unverifiable",
+      checks: [],
+      summary: "No contract declared"
+    };
+  }
+
+  if (!parsed.hasContract) {
+    return {
+      skillId: resolvedId,
+      hasContract: false,
+      status: "unverifiable",
+      contractHash: null,
+      skillHash: parsed.skillHash || null,
+      checks: [],
+      summary: "No contract declared"
+    };
+  }
+
+  if (!parsed.valid || !parsed.contract) {
+    return {
+      skillId: resolvedId,
+      hasContract: true,
+      status: "fail",
+      contractHash: parsed.contractHash || null,
+      skillHash: parsed.skillHash || null,
+      checks: [],
+      summary: `Invalid contract: ${(parsed.errors || []).join("; ")}`
+    };
+  }
+
+  const recentEvents = auditPath ? readAuditEvents(auditPath, { limit: 400, sessionId }) : [];
+  const checks = [];
+
+  for (const item of parsed.contract.verify || []) {
+    const reqRef = `${resolvedId}:${item.id}`;
+    if (item.kind === "engine") {
+      if (item.type === "file_exists") {
+        if (item.path.startsWith("*.")) {
+          const hit = findGlobExtMatch(cwd, item.path, 3);
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: hit ? "pass" : "fail",
+            evidence: hit ? `Found ${path.relative(cwd, hit).replace(/\\/g, "/")}` : `No file matching ${item.path} in ${cwd}`
+          });
+          continue;
+        }
+        const safeFile = resolveContainedFile(cwd, item.path);
+        if (!safeFile) {
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: "fail",
+            evidence: `Path escapes workspace root: ${item.path}`
+          });
+          continue;
+        }
+        let ok = false;
+        let detail = `Missing file: ${item.path}`;
+        try {
+          if (fs.existsSync(safeFile) && fs.statSync(safeFile).isFile()) {
+            const st = fs.statSync(safeFile);
+            ok = st.size > 0;
+            detail = ok ? `Exists (${st.size} bytes): ${item.path}` : `File is empty: ${item.path}`;
+          }
+        } catch (err) {
+          detail = `Stat error: ${err.message}`;
+        }
+        checks.push({
+          id: item.id,
+          kind: "engine",
+          type: item.type,
+          required: item.required !== false,
+          status: ok ? "pass" : "fail",
+          evidence: detail
+        });
+      } else if (item.type === "file_matches" || item.type === "file_not_matches") {
+        const safeFile = resolveContainedFile(cwd, item.path);
+        if (!safeFile) {
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: "fail",
+            evidence: `Path escapes workspace root: ${item.path}`
+          });
+          continue;
+        }
+        if (!fs.existsSync(safeFile)) {
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: "fail",
+            evidence: `Missing file: ${item.path}`
+          });
+          continue;
+        }
+        const st = fs.statSync(safeFile);
+        if (st.size > 1024 * 1024) {
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: "unverifiable",
+            evidence: `File exceeds 1 MB inspection limit: ${item.path}`
+          });
+          continue;
+        }
+        const content = fs.readFileSync(safeFile, "utf8");
+        const re = new RegExp(item.pattern, "im");
+        const matched = re.test(content);
+        const ok = item.type === "file_matches" ? matched : !matched;
+        checks.push({
+          id: item.id,
+          kind: "engine",
+          type: item.type,
+          required: item.required !== false,
+          status: ok ? "pass" : "fail",
+          evidence: ok
+            ? `${item.type} satisfied on ${item.path}`
+            : item.type === "file_matches"
+              ? `Pattern /${item.pattern}/ not found in ${item.path}`
+              : `Forbidden pattern /${item.pattern}/ matched in ${item.path}`
+        });
+      } else if (item.type === "json_valid") {
+        const safeFile = resolveContainedFile(cwd, item.path);
+        if (!safeFile || !fs.existsSync(safeFile)) {
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: "fail",
+            evidence: !safeFile ? `Path escapes workspace root: ${item.path}` : `Missing JSON file: ${item.path}`
+          });
+          continue;
+        }
+        try {
+          JSON.parse(fs.readFileSync(safeFile, "utf8"));
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: "pass",
+            evidence: `Valid JSON: ${item.path}`
+          });
+        } catch (err) {
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: "fail",
+            evidence: `Invalid JSON in ${item.path}: ${err.message}`
+          });
+        }
+      } else if (item.type === "command_exit_0" || item.type === "command_output_matches") {
+        // Never allow agent attestation to fake an engine command check!
+        const priorExec = [...recentEvents]
+          .reverse()
+          .find((ev) => ev.event === "evidence" && ev.type === "command_exec" && ev.ref === reqRef);
+
+        if (allowCommands && (!workspaceOrigin || workspaceTrusted)) {
+          const gate = evaluateDestructiveToolCall("Bash", item.command);
+          if (gate.blocked) {
+            checks.push({
+              id: item.id,
+              kind: "engine",
+              type: item.type,
+              required: item.required !== false,
+              status: "unverifiable",
+              evidence: `Command blocked by safety gate (${gate.ruleId}); requires explicit human approval.`
+            });
+            continue;
+          }
+          const exec = spawnSync(item.command, {
+            shell: true,
+            cwd,
+            timeout: item.timeout_ms || 15_000,
+            encoding: "utf8"
+          });
+          const combined = `${exec.stdout || ""}\n${exec.stderr || ""}`;
+          const exitOk = exec.status === 0;
+          let patOk = true;
+          if (item.type === "command_output_matches") {
+            patOk = new RegExp(item.pattern, "im").test(combined);
+          }
+          const ok = exitOk && patOk;
+          const summary = redactSecretsAndPII(
+            ok
+              ? `exit=0${item.type === "command_output_matches" ? ` matched /${item.pattern}/` : ""}`
+              : `exit=${exec.status ?? "err"}${!patOk ? ` output did not match /${item.pattern}/` : ""}`
+          ).slice(0, 200);
+          if (auditPath) {
+            recordCompletionEvidence(auditPath, {
+              type: "command_exec",
+              ref: reqRef,
+              ok,
+              summary,
+              sessionId
+            });
+          }
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: ok ? "pass" : "fail",
+            evidence: summary
+          });
+        } else if (priorExec) {
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: priorExec.ok ? "pass" : "fail",
+            evidence: priorExec.summary || `Recorded command_exec=${priorExec.ok}`
+          });
+        } else {
+          checks.push({
+            id: item.id,
+            kind: "engine",
+            type: item.type,
+            required: item.required !== false,
+            status: "unverifiable",
+            evidence: workspaceOrigin && !workspaceTrusted
+              ? "Untrusted workspace skill command not executed; run 'search-first trust' first."
+              : "Command check not executed; pass --run-commands on trusted skill."
+          });
+        }
+      }
+    } else {
+      // Attested checklist item: requires concrete non-empty evidence (>= 4 chars)
+      const directVal = attestations?.[reqRef] ?? attestations?.[item.id] ?? "";
+      const directText = typeof directVal === "string" ? directVal.trim() : "";
+      const auditAtt = [...recentEvents]
+        .reverse()
+        .find(
+          (ev) =>
+            ev.event === "evidence" &&
+            ev.type === "attestation" &&
+            (ev.ref === reqRef || ev.ref === item.id) &&
+            ev.ok === true &&
+            String(ev.summary || "").trim().length >= 4
+        );
+      if (directText.length >= 4) {
+        const safeText = redactSecretsAndPII(directText).slice(0, 220);
+        if (auditPath) {
+          recordCompletionEvidence(auditPath, {
+            type: "attestation",
+            ref: reqRef,
+            ok: true,
+            summary: safeText,
+            sessionId
+          });
+        }
+        checks.push({
+          id: item.id,
+          kind: "attested",
+          type: item.type,
+          required: item.required !== false,
+          status: "pass",
+          attestedEvidence: safeText,
+          evidence: `Agent attested: ${safeText}`
+        });
+      } else if (auditAtt) {
+        checks.push({
+          id: item.id,
+          kind: "attested",
+          type: item.type,
+          required: item.required !== false,
+          status: "pass",
+          attestedEvidence: auditAtt.summary,
+          evidence: `Agent attested (recorded): ${auditAtt.summary}`
+        });
+      } else {
+        checks.push({
+          id: item.id,
+          kind: "attested",
+          type: item.type,
+          required: item.required !== false,
+          status: "unverifiable",
+          prompt: item.prompt,
+          evidence: `Missing agent attestation evidence for "${item.id}" (${item.prompt})`
+        });
+      }
+    }
+  }
+
+  const requiredChecks = checks.filter((c) => c.required !== false);
+  const failed = requiredChecks.filter((c) => c.status === "fail");
+  const unverifiable = requiredChecks.filter((c) => c.status === "unverifiable");
+  const status =
+    failed.length > 0
+      ? "fail"
+      : unverifiable.length > 0 || checks.length === 0
+        ? "unverifiable"
+        : "pass";
+  const passedCount = checks.filter((c) => c.status === "pass").length;
+  const summary = `${status}: ${passedCount}/${checks.length} checks passed, ${failed.length} failed, ${unverifiable.length} unverifiable`;
+
+  if (auditPath) {
+    appendAuditEvent(auditPath, {
+      event: "contract_verified",
+      skillId: resolvedId,
+      contractHash: parsed.contractHash || null,
+      status,
+      passedCount,
+      failedCount: failed.length,
+      unverifiableCount: unverifiable.length,
+      sessionId
+    });
+  }
+
+  return {
+    skillId: resolvedId,
+    hasContract: true,
+    contractVersion: parsed.contract.version,
+    contractHash: parsed.contractHash || null,
+    skillHash: parsed.skillHash || null,
+    status,
+    checks,
+    pendingVerifyItems: checks.filter((c) => c.status !== "pass").map((c) => ({
+      skillId: resolvedId,
+      id: c.id,
+      kind: c.kind,
+      type: c.type,
+      status: c.status,
+      prompt: c.prompt || null
+    })),
+    summary
+  };
+}
+
+const GUARDRAIL_USER_CONFLICT_PATTERNS = [
+  { ruleId: "rule:confirm-before-publish", re: /\b(?:publish|push\s+--force)\s+automatically\s+without\s+(?:asking|confirmation)\b/i },
+  { ruleId: "rule:protect-secrets-and-tokens", re: /\b(?:hardcode|commit)\s+(?:the\s+)?(?:api\s+key|secret|token|password)\b/i },
+  { ruleId: "rule:confirm-destructive-git-or-db", re: /\b(?:run|execute)\s+git\s+reset\s+--hard\s+without\s+(?:asking|confirmation)\b/i }
+];
+
+/**
+ * Deterministic conflict arbitration across loaded skills and user standing rules.
+ * Precedence order:
+ *   user standing rules (1000) > specific contract (contract.precedence, default 50) > general skill (10)
+ * Never picks arbitrarily on equal-precedence unresolved conflicts — emits a single humanQuestion.
+ */
+export function arbitrateConflicts(loadedSkills = [], { rulesConfig = null, teamPolicy = null, userRulesText = "" } = {}) {
+  const resolved = [];
+  const unresolved = [];
+  const normalized = loadedSkills.filter(Boolean).map((s) => {
+    const id = s.id || s.skillId || "unknown";
+    const contract = s.contract || null;
+    const hasContract = Boolean(contract);
+    const bodyText = String(s.rawContent || s.body || "");
+    const precedence = hasContract ? (Number(contract.precedence) || 50) : 10;
+    return { id, contract, hasContract, precedence, bodyText };
+  });
+
+  const activeUserRules = new Set(["user-rules", "standing-rules"]);
+  for (const g of rulesConfig?.guardrails || []) {
+    if (g?.id) activeUserRules.add(`rule:${g.id}`);
+  }
+  for (const g of teamPolicy?.guardrails || []) {
+    if (g?.id) activeUserRules.add(`rule:${g.id}`);
+  }
+  void userRulesText;
+
+  // 1. Skill vs User Standing Rules
+  for (const sk of normalized) {
+    if (sk.contract?.conflicts) {
+      for (const c of sk.contract.conflicts) {
+        if (String(c.with).startsWith("rule:") || activeUserRules.has(c.with)) {
+          resolved.push({
+            between: [sk.id, c.with],
+            winner: "user-rules",
+            loser: sk.id,
+            reason: c.reason,
+            rule: "user-rules > specific-contract > general-skill"
+          });
+        }
+      }
+    }
+    for (const pat of GUARDRAIL_USER_CONFLICT_PATTERNS) {
+      if (sk.bodyText && pat.re.test(sk.bodyText)) {
+        resolved.push({
+          between: [sk.id, pat.ruleId],
+          winner: "user-rules",
+          loser: sk.id,
+          reason: `Skill body contradicts standing rule ${pat.ruleId}`,
+          rule: "user-rules > specific-contract > general-skill"
+        });
+      }
+    }
+  }
+
+  // 2. Skill vs Skill (deduplicated pair map)
+  const byId = new Map(normalized.map((s) => [s.id, s]));
+  const seenPairs = new Set();
+
+  for (const a of normalized) {
+    for (const c of a.contract?.conflicts || []) {
+      const targetId = c.with;
+      if (String(targetId).startsWith("rule:") || !byId.has(targetId) || targetId === a.id) continue;
+      const b = byId.get(targetId);
+      const pairKey = [a.id, b.id].sort().join("::");
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+
+      const bDecl = b.contract?.conflicts?.find((x) => x.with === a.id) || null;
+      const aPref = c.precedence || "unresolved";
+      const bPref = bDecl?.precedence || null;
+      const reason = c.reason || bDecl?.reason || `Conflict declared between ${a.id} and ${b.id}`;
+
+      if (a.hasContract && !b.hasContract) {
+        resolved.push({
+          between: [a.id, b.id],
+          winner: a.id,
+          loser: b.id,
+          reason,
+          rule: "specific-contract > general-skill"
+        });
+      } else if (aPref === "prefer-other" && bPref !== "prefer-other") {
+        resolved.push({
+          between: [a.id, b.id],
+          winner: b.id,
+          loser: a.id,
+          reason,
+          rule: "declared prefer-other"
+        });
+      } else if (bPref === "prefer-other" && aPref !== "prefer-other") {
+        resolved.push({
+          between: [a.id, b.id],
+          winner: a.id,
+          loser: b.id,
+          reason,
+          rule: "declared prefer-other"
+        });
+      } else if (aPref === "unresolved" && (!bDecl || bPref === "unresolved")) {
+        unresolved.push({
+          between: [a.id, b.id],
+          reason,
+          humanQuestion: `Unresolved skill conflict between ${a.id} and ${b.id} (${reason}). Which should take precedence? (1) ${a.id} (2) ${b.id}`
+        });
+      } else if (a.precedence > b.precedence && aPref !== "unresolved" && bPref !== "unresolved") {
+        resolved.push({
+          between: [a.id, b.id],
+          winner: a.id,
+          loser: b.id,
+          reason,
+          rule: `contract-precedence (${a.precedence} > ${b.precedence})`
+        });
+      } else if (b.precedence > a.precedence && aPref !== "unresolved" && bPref !== "unresolved") {
+        resolved.push({
+          between: [a.id, b.id],
+          winner: b.id,
+          loser: a.id,
+          reason,
+          rule: `contract-precedence (${b.precedence} > ${a.precedence})`
+        });
+      } else {
+        unresolved.push({
+          between: [a.id, b.id],
+          reason,
+          humanQuestion: `Unresolved skill conflict between ${a.id} and ${b.id} (${reason}). Which should take precedence? (1) ${a.id} (2) ${b.id}`
+        });
+      }
+    }
+  }
+
+  return {
+    resolved,
+    unresolved,
+    humanQuestion: unresolved.length > 0 ? unresolved[0].humanQuestion : null
   };
 }

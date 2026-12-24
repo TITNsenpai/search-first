@@ -15,7 +15,7 @@ import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillUsage, rec
 import { detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
-import { lintSkillContracts } from "../src/contracts.mjs";
+import { lintSkillContracts, verifySkillContract, parseSkillContract, arbitrateConflicts } from "../src/contracts.mjs";
 import { startMcpStdioServer, resolveDataPaths, createMcpHandler } from "../src/mcp_server.mjs";
 import { resolveSkillFile, extractSkillCore } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, SEARCH_FIRST_VERSION, SEARCH_FIRST_SHORT_VERSION } from "../src/capsule.mjs";
@@ -198,6 +198,8 @@ Quickest Start (One Command):
   search-first read <id|path>...         CLI SKILL.md loader (single or batch; --section full|core|verification --offset N --max-chars N)
   search-first contract lint [--dir <path>] [--strict] [--json]
                                          Validate skill contracts, verify items & anti-trigger coverage
+  search-first verify-contract <skill> [--cwd <dir>] [--attest <id>=<evidence>] [--run-commands] [--json]
+                                         Run engine checks & collect attested evidence (pass/fail/unverifiable)
   search-first approve --tool <name> --command "<exact cmd>" [--ttl N] | --list
                                          Single-use SHA-256 exact-call approval for PreToolUse gate
   search-first audit-log [--limit N] [--event <type>]
@@ -707,11 +709,75 @@ if (cmd === "up") {
   const limit = limIdx >= 0 ? Number(args[limIdx + 1]) || 30 : 30;
   const eventType = evIdx >= 0 ? args[evIdx + 1] : null;
   console.log(JSON.stringify(readAuditEvents(AUDIT_PATH, { limit, eventType }), null, 2));
+} else if (cmd === "verify-contract") {
+  const skillRef = args.find((a, i) => !a.startsWith("--") && (i === 0 || !["--cwd", "--attest"].includes(args[i - 1])));
+  if (!skillRef) {
+    console.error('Usage: search-first verify-contract <skill|path> [--cwd <dir>] [--attest <checkId>=<evidence>] [--run-commands] [--json]');
+    process.exit(1);
+  }
+  const cwdIdx = args.indexOf("--cwd");
+  const targetCwd = cwdIdx >= 0 && args[cwdIdx + 1] ? path.resolve(args[cwdIdx + 1]) : process.cwd();
+  const allowCommands = args.includes("--run-commands");
+  const jsonFlag = args.includes("--json");
+  const attestations = {};
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--attest" && args[i + 1]) {
+      const eq = args[i + 1].indexOf("=");
+      if (eq > 0) attestations[args[i + 1].slice(0, eq)] = args[i + 1].slice(eq + 1);
+      i++;
+    }
+  }
+  const bm25Index = loadJsonSafe(INDEX_PATH);
+  const doc = bm25Index?.docs?.find((d) => d.id === skillRef);
+  const skillFile = fs.existsSync(skillRef) && skillRef.toLowerCase().endsWith(".md")
+    ? path.resolve(skillRef)
+    : resolveSkillFile(skillRef, { docPath: doc?.path, cwd: targetCwd });
+  const targetInput = skillFile || (doc?.contract ? { id: doc.id, contract: doc.contract, workspaceOrigin: doc.workspaceOrigin } : null);
+  if (!targetInput) {
+    console.error(`Skill "${skillRef}" not found.`);
+    process.exit(1);
+  }
+  const report = verifySkillContract(targetInput, {
+    skillId: doc?.id || (fs.existsSync(skillRef) ? path.basename(path.dirname(path.resolve(skillRef))) : skillRef),
+    cwd: targetCwd,
+    auditPath: AUDIT_PATH,
+    attestations,
+    allowCommands,
+    workspaceTrusted: isWorkspaceTrusted(TRUST_PATH, targetCwd)
+  });
+  if (jsonFlag) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(`[${report.status.toUpperCase()}] ${report.skillId} — ${report.summary}`);
+    for (const c of report.checks) {
+      console.log(`  ${c.status.toUpperCase().padEnd(12)} | ${c.kind}:${c.type} | ${c.id} — ${c.evidence}`);
+    }
+  }
+  process.exit(report.status === "pass" ? 0 : report.status === "unverifiable" ? 2 : 1);
 } else if (cmd === "verify-evidence") {
   const reqs = [];
+  const explicitSkills = [];
+  const attestations = {};
+  let targetCwd = process.cwd();
+  let overrideReason = "";
+  const allowCommands = args.includes("--run-commands");
+  const resolvedConflicts = args.includes("--resolved-conflict");
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--require" && args[i + 1]) {
       reqs.push(args[i + 1]);
+      i++;
+    } else if (args[i] === "--skills" && args[i + 1]) {
+      for (const s of args[i + 1].split(",").map((x) => x.trim()).filter(Boolean)) explicitSkills.push(s);
+      i++;
+    } else if (args[i] === "--cwd" && args[i + 1]) {
+      targetCwd = path.resolve(args[i + 1]);
+      i++;
+    } else if (args[i] === "--attest" && args[i + 1]) {
+      const eq = args[i + 1].indexOf("=");
+      if (eq > 0) attestations[args[i + 1].slice(0, eq)] = args[i + 1].slice(eq + 1);
+      i++;
+    } else if (args[i] === "--override-reason" && args[i + 1]) {
+      overrideReason = args[i + 1];
       i++;
     } else if (args[i] === "--record" && args[i + 1]) {
       const parts = args[i + 1].split(":");
@@ -722,7 +788,42 @@ if (cmd === "up") {
       i++;
     }
   }
-  const report = verifyCompletionEvidence(AUDIT_PATH, { requirements: reqs });
+  const loadedIds = new Set(explicitSkills);
+  if (explicitSkills.length === 0) {
+    for (const ev of readAuditEvents(AUDIT_PATH, { limit: 200 })) {
+      if (ev.event === "evidence" && ev.type === "skill_read" && ev.ref) loadedIds.add(String(ev.ref));
+    }
+  }
+  const bm25Index = loadJsonSafe(INDEX_PATH);
+  const wsTrusted = isWorkspaceTrusted(TRUST_PATH, targetCwd);
+  const contractResults = [];
+  const loadedForArb = [];
+  for (const sid of loadedIds) {
+    const doc = bm25Index?.docs?.find((d) => d.id === sid);
+    const sf = resolveSkillFile(sid, { docPath: doc?.path, cwd: targetCwd });
+    if (!sf && !doc?.contract) continue;
+    const ver = verifySkillContract(sf || { id: sid, contract: doc.contract, workspaceOrigin: doc.workspaceOrigin }, {
+      skillId: sid,
+      cwd: targetCwd,
+      auditPath: AUDIT_PATH,
+      attestations,
+      allowCommands,
+      workspaceTrusted: wsTrusted
+    });
+    if (ver.hasContract) contractResults.push(ver);
+    if (sf && fs.existsSync(sf)) {
+      const raw = fs.readFileSync(sf, "utf8");
+      const pc = parseSkillContract(raw, { skillId: sid, filePath: sf });
+      loadedForArb.push({ id: sid, contract: pc.contract, rawContent: raw });
+    }
+  }
+  const arb = arbitrateConflicts(loadedForArb, { rulesConfig: loadJsonSafe(RULES_PATH) });
+  const report = verifyCompletionEvidence(AUDIT_PATH, {
+    requirements: reqs,
+    contractResults,
+    unresolvedConflicts: resolvedConflicts ? [] : arb.unresolved,
+    overrideReason
+  });
   console.log(JSON.stringify(report, null, 2));
   process.exit(report.complete ? 0 : 1);
 } else if (cmd === "roi") {

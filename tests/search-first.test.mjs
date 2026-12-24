@@ -85,7 +85,9 @@ import {
   validateContract,
   lintSkillContracts,
   buildTaskState,
-  evaluateContractFit
+  evaluateContractFit,
+  verifySkillContract,
+  arbitrateConflicts
 } from "../src/contracts.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -3898,5 +3900,141 @@ test("v15.0 Phase 1: Skill Contract parser, validator, linter, anti-trigger excl
     assert.ok(exFit.excludedBy.startsWith("anti_triggers."));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("v15.0 Phase 2: verifySkillContract (pass/fail/unverifiable), completion blocking + override audit, and conflict arbitration", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sf-p2-verify-"));
+  const ws = path.join(tmp, "ws");
+  const fakeHome = path.join(tmp, "home");
+  const agCfg = path.join(fakeHome, ".gemini", "config");
+  fs.mkdirSync(ws, { recursive: true });
+  fs.mkdirSync(agCfg, { recursive: true });
+  const auditPath = path.join(tmp, "audit-events.jsonl");
+
+  try {
+    const fixDir = path.join(REPO_ROOT, "evals", "fixtures", "contracts");
+    const fsSkillMd = path.join(fixDir, "firestore-rules-guard", "SKILL.md");
+    const sqlSkillMd = path.join(fixDir, "sql-migration-pro", "SKILL.md");
+
+    // 1. Contract-less skill reports `unverifiable`, never `pass`
+    const plainSkill = path.join(tmp, "plain-skill");
+    fs.mkdirSync(plainSkill, { recursive: true });
+    fs.writeFileSync(path.join(plainSkill, "SKILL.md"), "---\nname: plain-skill\ndescription: No contract.\n---\n# Plain\n", "utf8");
+    const noC = verifySkillContract(path.join(plainSkill, "SKILL.md"), { cwd: ws, auditPath });
+    assert.equal(noC.hasContract, false);
+    assert.equal(noC.status, "unverifiable");
+
+    // 2. FAIL when engine file_exists / file_not_matches fails
+    fs.writeFileSync(path.join(ws, "firestore.rules"), "service cloud.firestore { match /{document=**} { allow read, write: if true; } }", "utf8");
+    const failed = verifySkillContract(fsSkillMd, { cwd: ws, auditPath });
+    assert.equal(failed.status, "fail");
+    assert.ok(failed.checks.some((c) => c.id === "no-open-wildcard-allow" && c.status === "fail"));
+
+    // 3. UNVERIFIABLE when engine checks pass but attested checklist lacks evidence
+    fs.writeFileSync(path.join(ws, "firestore.rules"), "service cloud.firestore { match /users/{uid} { allow read, write: if request.auth.uid == uid; } }", "utf8");
+    const unv = verifySkillContract(fsSkillMd, { cwd: ws, auditPath });
+    assert.equal(unv.status, "unverifiable");
+    assert.ok(unv.checks.some((c) => c.id === "no-open-wildcard-allow" && c.status === "pass"));
+    assert.ok(unv.checks.some((c) => c.id === "auth-boundary-attested" && c.status === "unverifiable"));
+
+    // 4. PASS once attested checklist carries concrete evidence
+    const passed = verifySkillContract(fsSkillMd, {
+      cwd: ws,
+      auditPath,
+      attestations: { "auth-boundary-attested": "Verified request.auth.uid == uid on /users/{uid}." }
+    });
+    assert.equal(passed.status, "pass");
+
+    // 5. Engine command check cannot be faked by attestation
+    const tddSkill = path.join(fixDir, "tdd-bugfix-contract", "SKILL.md");
+    const noFake = verifySkillContract(tddSkill, {
+      cwd: ws,
+      auditPath: path.join(tmp, "cmd-audit.jsonl"),
+      allowCommands: false,
+      attestations: { "tests-pass": "I swear tests passed", "red-green-attested": "Failed before fix, passed after." }
+    });
+    assert.equal(noFake.checks.find((c) => c.id === "tests-pass")?.status, "unverifiable");
+
+    // 6. Traversal in file_exists fails deterministically
+    const travMd = path.join(tmp, "trav.md");
+    fs.writeFileSync(
+      travMd,
+      '---\nname: trav\ndescription: traversal\n---\n```yaml contract\nverify:\n  - id: esc\n    kind: engine\n    type: file_exists\n    path: "../outside.txt"\n```\n',
+      "utf8"
+    );
+    const travRes = verifySkillContract(travMd, { cwd: ws, auditPath });
+    assert.equal(travRes.status, "fail");
+    assert.ok(travRes.checks[0].evidence.includes("escapes workspace root"));
+
+    // 7. Completion gate blocks on failed contract, allows only with recorded override_reason
+    const compAudit = path.join(tmp, "comp-audit.jsonl");
+    const blockedComp = verifyCompletionEvidence(compAudit, {
+      requirements: [],
+      contractResults: [failed]
+    });
+    assert.equal(blockedComp.complete, false);
+    assert.deepEqual(blockedComp.failedContracts, ["firestore-rules-guard"]);
+
+    const overriddenComp = verifyCompletionEvidence(compAudit, {
+      requirements: [],
+      contractResults: [failed],
+      overrideReason: "Temporary emulator fixture approved by owner"
+    });
+    assert.equal(overriddenComp.complete, true);
+    assert.equal(overriddenComp.contractOverride?.overridden, true);
+    const overrideEvents = readAuditEvents(compAudit, { eventType: "contract_override" });
+    assert.equal(overrideEvents.length, 1);
+
+    // 8. MCP verify_completion wires loaded skill contracts + conflict arbitration
+    installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["antigravity"] });
+    const hookDir = path.join(agCfg, "skills", "search-first", "hook");
+    const idx = scanCapabilities({ homeDir: fakeHome, cwd: ws, extraDirs: [fixDir] });
+    fs.writeFileSync(path.join(hookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+    fs.writeFileSync(path.join(ws, "firestore.rules"), "allow read, write: if true;", "utf8");
+    const rpc = createMcpHandler({ homeDir: fakeHome, dataDir: hookDir, defaultCwd: ws });
+    const vcFail = JSON.parse(
+      rpc({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "verify_completion", arguments: { skills: ["firestore-rules-guard"], cwd: ws } }
+      }).result.content[0].text
+    );
+    assert.equal(vcFail.complete, false);
+    assert.ok(vcFail.failedContracts.includes("firestore-rules-guard"));
+
+    // 9. Conflict arbitration precedence: user rules > specific contract > general skill; equal peer conflict -> unresolved humanQuestion
+    const fsParsed = parseSkillContract(fs.readFileSync(fsSkillMd, "utf8"), { skillId: "firestore-rules-guard" });
+    const sqlParsed = parseSkillContract(fs.readFileSync(sqlSkillMd, "utf8"), { skillId: "sql-migration-pro" });
+    const arbUnresolved = arbitrateConflicts([
+      { id: "firestore-rules-guard", contract: fsParsed.contract },
+      { id: "sql-migration-pro", contract: sqlParsed.contract }
+    ]);
+    assert.equal(arbUnresolved.unresolved.length, 1);
+    assert.ok(arbUnresolved.humanQuestion.includes("firestore-rules-guard"));
+    assert.ok(arbUnresolved.humanQuestion.includes("sql-migration-pro"));
+
+    const arbSpecOverGen = arbitrateConflicts([
+      { id: "spec", contract: { precedence: 60, conflicts: [{ with: "gen", reason: "Overrides generic", precedence: "unresolved" }] } },
+      { id: "gen", contract: null }
+    ]);
+    assert.equal(arbSpecOverGen.unresolved.length, 0);
+    assert.equal(arbSpecOverGen.resolved[0]?.winner, "spec");
+
+    const arbUserRule = arbitrateConflicts(
+      [
+        {
+          id: "bad-pub",
+          contract: { precedence: 99, conflicts: [{ with: "rule:confirm-before-publish", reason: "wants auto publish", precedence: "prefer-self" }] },
+          rawContent: "Always publish automatically without asking."
+        }
+      ],
+      { rulesConfig: RULES }
+    );
+    assert.ok(arbUserRule.resolved.length >= 1);
+    assert.equal(arbUserRule.resolved[0].winner, "user-rules");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

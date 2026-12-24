@@ -571,7 +571,14 @@ export function recordCompletionEvidence(
 
 export function verifyCompletionEvidence(
   auditPath,
-  { requirements = [], sessionId = null, sinceMs = 3_600_000 } = {}
+  {
+    requirements = [],
+    sessionId = null,
+    sinceMs = 3_600_000,
+    contractResults = [],
+    unresolvedConflicts = [],
+    overrideReason = ""
+  } = {}
 ) {
   const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 3_600_000);
   const events = readAuditEvents(auditPath, { limit: 500, sessionId }).filter((ev) => {
@@ -628,16 +635,53 @@ export function verifyCompletionEvidence(
     }
   }
 
+  const failedContracts = Array.isArray(contractResults)
+    ? contractResults.filter((c) => c && c.status === "fail")
+    : [];
+  const unverifiableContracts = Array.isArray(contractResults)
+    ? contractResults.filter((c) => c && c.hasContract && c.status === "unverifiable")
+    : [];
+  const activeUnresolvedConflicts = Array.isArray(unresolvedConflicts) ? unresolvedConflicts : [];
+
+  const cleanOverride = String(overrideReason || "").trim();
+  const hasValidOverride = cleanOverride.length >= 8;
+  let contractOverride = null;
+  if (failedContracts.length > 0 && hasValidOverride) {
+    contractOverride = {
+      overridden: true,
+      reason: redactSecretsAndPII(cleanOverride).slice(0, 240),
+      skills: failedContracts.map((c) => c.skillId)
+    };
+    if (auditPath) {
+      appendAuditEvent(auditPath, {
+        event: "contract_override",
+        failedSkills: contractOverride.skills,
+        reason: contractOverride.reason,
+        sessionId
+      });
+    }
+  }
+
+  const contractsBlocking = failedContracts.length > 0 && !contractOverride;
+  const conflictsBlocking = activeUnresolvedConflicts.length > 0;
+  const hasAnyCheck = reqs.length > 0 || (Array.isArray(contractResults) && contractResults.length > 0);
   const complete =
     missing.length === 0 &&
     unresolvedActions.length === 0 &&
-    (reqs.length === 0 ? okEvidence.length > 0 : true);
+    !contractsBlocking &&
+    !conflictsBlocking &&
+    (hasAnyCheck ? true : okEvidence.length > 0);
 
   return {
     complete,
     satisfied,
     missing,
     unresolvedActions,
-    evidenceCount: okEvidence.length
+    evidenceCount: okEvidence.length,
+    ...(Array.isArray(contractResults) && contractResults.length > 0 ? { contractResults } : {}),
+    ...(failedContracts.length > 0 ? { failedContracts: failedContracts.map((c) => c.skillId) } : {}),
+    ...(unverifiableContracts.length > 0 ? { unverifiableContracts: unverifiableContracts.map((c) => c.skillId) } : {}),
+    ...(activeUnresolvedConflicts.length > 0 ? { unresolvedConflicts: activeUnresolvedConflicts } : {}),
+    ...(contractOverride ? { contractOverride } : {})
   };
 }
