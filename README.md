@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 103/103 tests passing, 100.0% holdout v2, 5-8ms warm router avg" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 104/104 tests passing, 84.0% holdout v2 first run, 5-8ms warm router avg" width="100%"></picture>
 </p>
 
 ## Architecture Principle
@@ -119,13 +119,13 @@ Brand-new skills have `totalWeight = 0` → `outcomeDelta = 0` (cold-start fairn
 | **Tier C** | **Muse** (`~/.muse`), Codex, Cline, Roo Code, OpenCode, `generic-tier-c` | CLI commands **only when invoked** (`search`, `read --section capsule`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | Compact `<= 200`-token standing rule (`196` tok w/ markers), native search, visible loadout, self-audit. **No automatic host gate.** |
 | **Tier D** | CLI-only / CI | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `pin --verify` | None |
 
-### Tier C Standing-Rule Snippet (`196` tokens with markers / `177` body-only)
+### Tier C Standing-Rule Snippet (`197` tokens with markers / `178` body-only)
 
 ```markdown
 <!-- search-first:standing-rule -->
 - **Search-First:** **T0** chat: reply directly. **T1** task: search first, load 1-2. **T2** broad build: scout, ask 2-4 Qs, prune, load 1-3.
 - **Search & JIT:** Search via `search_capabilities`, native skill search, or `search-first search` (obey anti-triggers); load via `get_skill_instructions` or `search-first read <id> --section capsule`. On failure or domain shift, search before continuing; announce any new skill in one line.
-- **Verify & Audit:** User rules > contract > skill. Run `verify_completion` or `search-first verify-contract` and self-audit before done. Open replies with `Skills/Tools/Plugins used: <names|none>` or `Skill lookup skipped: <reason>`.
+- **Verify & Audit:** User rules > contract > skill. Run `verify_completion` or `search-first verify-contract` and self-audit first. State `Skills used: <names>` only when a skill was loaded (or `Skill lookup skipped: <reason>` if skipped).
 <!-- search-first:standing-rule -->
 ```
 
@@ -149,18 +149,19 @@ npm run up
 
 ## Measured Results
 
-Snapshot from the author's Windows 11 machine (`Node v25.2.1`):
+Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill library). **Results depend directly on which skills, plugins, and MCP servers are installed** — adding, removing, or modifying skills changes both routing picks and token totals.
 
 | Metric | Result | How measured |
 | --- | --- | --- |
-| Automated test suite | **`103/103` passing (`0` fail)** | `npm test` (up from `94/94` in `v14.3.0`) |
-| Tuned eval (`legacy` BM25) | `32/32` (`100.0%`), Top-1 `23/24` (`95.8%`), `0` FP, warm avg `7.65ms` | `node ./bin/search-first.mjs eval` |
-| Prior held-out eval (`legacy` BM25) | `52/52` (`100.0%`), Top-1 `38/47` (`80.9%`), `0` FP, warm avg `5.87ms` | `node ./bin/search-first.mjs eval --holdout` |
-| Held-out v2 eval (`legacy` BM25) | `50/50` (`100.0%`), Top-1 `31/36` (`86.1%`), `0` FP, warm avg `6.42ms` | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
+| Automated test suite | **`104/104` passing (`0` fail)** | `npm test` |
+| `evals/holdout_v2.json` — **first run (blind, untouched in `v13.3.0`)** | **`42/50` (`84.0%`)**, Top-1 `30/36` (`83.3%`), `2` FP | `CHANGELOG.md` (`v13.3.0` initial run) |
+| `evals/holdout_v2.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning in `v14.2`–`v15.0`)**; **`49/50` (`98.0%`)** on live `745.9 KB` index (`v2-ar-skill-author` excluded by `search-first` anti-trigger) | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
+| `evals/holdout.json` — **post-tuning** (first run in `v13.2.0`: `65.4%`) | `52/52` (`100.0%` post-tuning), Top-1 `39/47` (`83.0%`), `0` FP, warm avg `6.63ms` | `node ./bin/search-first.mjs eval --holdout` |
+| `evals/benchmark.json` — **tuned dev set** (`legacy` BM25) | `32/32` (`100.0%` post-tuning), Top-1 `24/24` (`100.0%`), `0` FP, warm avg `8.08ms` | `node ./bin/search-first.mjs eval` |
 | Capsule savings (repo + 4 contract fixtures) | `2,868 → 1,028` tokens (**`1,840` saved, `64.2%`**) | `measureCapsuleSavings` |
 | Capsule savings (913 installed `SKILL.md` files) | `1,939,451 → 192,106` tokens (**`1,747,345` saved, `90.1%`**) | `measureCapsuleSavings` |
-| Tier C standing-rule snippet size | `196` tokens w/ markers (`177` body-only, `742` chars) | `estimateTokens(TIER_C_STANDING_RULE_SNIPPET)` |
-| Index footprint | `711.0 KB` inverted index | `eval` output |
+| Tier C standing-rule snippet size | `197` tokens w/ markers (`178` body-only, `747` chars) | `estimateTokens(TIER_C_STANDING_RULE_SNIPPET)` |
+| Index footprint | `745.9 KB` live inverted index (`711.0 KB` pre-`up` snapshot) | `eval` output |
 | Runtime dependencies | `0` | `package.json` |
 
 ## Commands
@@ -187,9 +188,10 @@ Snapshot from the author's Windows 11 machine (`Node v25.2.1`):
 
 ## Honest Limits
 
-- On instruction-only agents (**Tier C**, including **Muse**), there is no deterministic host gate; compliance relies on the compact standing-rule protocol, visible loadout announcement, contract checks, and self-audit so skips are visible instead of silent.
+- On instruction-only agents (**Tier C**, including **Muse**), there is no deterministic host gate; compliance relies on the compact standing-rule protocol, conditional `Skills used: <names>` line (only when a skill was actually loaded), contract checks, and self-audit so skips are visible instead of silent.
 - `search-first` never thinks, reasons, or learns by itself — the engine checks/records, the agent decides, and the human approves anything destructive.
-- `search-first` v15.0.0 runs locally with `103/103` automated tests on Windows 11 (`Node v25.2.1`); live `git push`, `npm publish`, live global `up`, and live interactive Muse/Claude sessions are separate steps awaiting user approval.
+- All benchmark scores depend on the installed skill library; `100.0%` scores on `benchmark.json`, `holdout.json`, and `holdout_v2.json` are **post-tuning** regression results (original blind `holdout_v2.json` first run was `84.0%`, original `holdout.json` first run was `65.4%`).
+- `search-first` v15.0.0 runs locally with `104/104` automated tests on Windows 11 (`Node v25.2.1`); live interactive Muse/Claude desktop sessions were not re-run here.
 
 ## Contributing, Security & License
 

@@ -4396,9 +4396,15 @@ test("v15.0 Phase 5: Tier A-D capability matrix, <=200-tok Tier C snippet, Muse/
   assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("anti-triggers"));
   assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("failure or domain shift"));
   assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("verify-contract"));
+  assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("Skills used:") && TIER_C_STANDING_RULE_SNIPPET.includes("only when a skill was loaded"));
   assert.ok(TIER_C_STANDING_RULE_SNIPPET.includes("Skill lookup skipped:"));
   assert.ok(!/antigravity|claude|cursor/i.test(TIER_C_STANDING_RULE_SNIPPET), "Tier C snippet must stay host-agnostic");
   assert.ok(AGENT_CAPABILITY_TIERS.A && AGENT_CAPABILITY_TIERS.B && AGENT_CAPABILITY_TIERS.C && AGENT_CAPABILITY_TIERS.D);
+
+  const readmeEn = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
+  const readmeAr = fs.readFileSync(path.join(REPO_ROOT, "README.ar.md"), "utf8");
+  assert.ok(readmeEn.includes("84.0%") && readmeEn.includes("post-tuning"), "README.md must report 84.0% first run and label 100.0% as post-tuning");
+  assert.ok(readmeAr.includes("84.0%") && readmeAr.includes("بعد الضبط"), "README.ar.md must report 84.0% first run and label 100.0% as post-tuning");
 
   // 2. Tier detection across A, B, C (incl. Muse) and unknown fallback
   const tierHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-p5-tiers-"));

@@ -32,7 +32,7 @@ The agent thinks and decides. The human approves anything destructive.
 
 - Engine-side controls enforce `BLOCK`/`WARN` guardrails, Claude Code `PreToolUse` single-use SHA-256 approvals (`search-first approve`), redacted `audit-events.jsonl`, `PostToolUse` rate-limited JIT triggers, content security scans (`audit --strict`), SHA-256 hash pinning/rollback (`pin` / `rollback`), and handoff packets (`handoff`).
 - Set `SEARCH_FIRST_MODE=legacy` only for the old heuristic BM25 hook injector.
-- **Mandatory First Line (Every Reply):** `Skills/Tools/Plugins used: <items>` OR `Skill lookup skipped: <reason>` (or `No specific skill/plugin fits this — answering from general knowledge`).
+- **Receipt Line (Only When a Skill Was Loaded):** Include `Skills used: <names>` **only** when at least one skill was actually loaded (or `Skill lookup skipped: <reason>` if lookup was bypassed on a non-trivial task). Omit this line when no skill was loaded.
 
 ```yaml contract
 version: "1.0"
@@ -62,6 +62,6 @@ verify:
   - id: loadout-announced
     kind: attested
     type: checklist
-    prompt: "Confirm the reply announces the loaded skills/tools/plugins or admits lookup was skipped."
+    prompt: "Confirm 'Skills used: <names>' appears only when a skill was actually loaded (or 'Skill lookup skipped: <reason>' if task lookup was bypassed), with no boilerplate when zero skills were loaded."
 conflicts: []
 ```
