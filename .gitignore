@@ -12,6 +12,7 @@ skills/search-first/hook/approvals.json
 skills/search-first/hook/audit-events.jsonl
 skills/search-first/hook/audit-events.jsonl.prev
 skills/search-first/hook/jit-state.json
+skills/search-first/hook/t2-state.json
 skills/search-first/hook/outcomes.jsonl
 skills/search-first/hook/outcomes.jsonl.prev
 skills/search-first/hook/feedback-evals.json

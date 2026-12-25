@@ -10,6 +10,13 @@ import os from "os";
 import { fileURLToPath } from "url";
 import { scanCapabilities, scanWorkspaceOverlay, buildFastPathMap } from "../src/indexer.mjs";
 import { matchCapabilities } from "../src/matcher.mjs";
+import {
+  getT2Session,
+  recordT2PruneAndLoad,
+  startT2Phase,
+  overrideT2Session,
+  resetT2Session
+} from "../src/clarifier.mjs";
 import { detectWorkspaceContext } from "../src/context.mjs";
 import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillUsage, recordSkillPenalty } from "../src/memory.mjs";
 import { detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
@@ -75,6 +82,7 @@ const TELEMETRY_PATH = path.join(HOOK_DIR, "telemetry.json");
 const TRUST_PATH = path.join(HOOK_DIR, "trusted-workspaces.json");
 const APPROVALS_PATH = path.join(HOOK_DIR, "approvals.json");
 const AUDIT_PATH = path.join(HOOK_DIR, "audit-events.jsonl");
+const T2_STATE_PATH = path.join(HOOK_DIR, "t2-state.json");
 const OUTCOMES_PATH = path.join(HOOK_DIR, "outcomes.jsonl");
 const FEEDBACK_EVAL_PATH = path.join(HOOK_DIR, "feedback-evals.json");
 const BENCHMARK_PATH = path.join(REPO_ROOT, "evals", "benchmark.json");
@@ -216,6 +224,8 @@ Quickest Start (One Command):
                                          Run engine checks & collect attested evidence (pass/fail/unverifiable)
   search-first jit [--error "..."] [--file "..."] [--phase "..."] [--command "..."] [--cwd <dir>] [--scope <id>] [--json]
                                          Evaluate rate-limited event-driven JIT capsule injection
+  search-first t2 <status|prune|phase|load-none|override|reset> [--session <id>] [--phase <name>] [--dropped a,b] [--loaded x,y] [--reason "..."]
+                                         Inspect or manage Tier 2 gated state machine (override/reset blocked inside agent Bash)
   search-first outcomes [--skill <id>] [--json] | record --skill <id> --result success|failure|correction [--compliance pass|fail|unverifiable] [--correct-skill <id>] [--prompt "..."]
                                          Local outcome ledger statistics & correction-to-eval recording
   search-first pin <skill|path> | --list | --verify | --unpin <skill> [--json]
@@ -816,6 +826,69 @@ if (cmd === "up") {
     console.log(res.message);
   } else {
     console.log(`JIT skipped (${res.reason})`);
+  }
+} else if (cmd === "t2") {
+  const sub = args[0] || "status";
+  const getFlag = (flag) => {
+    const i = args.indexOf(flag);
+    return i >= 0 && args[i + 1] ? args[i + 1] : "";
+  };
+  const sessionId = getFlag("--session") || getFlag("--scope") || process.cwd();
+  const targetCwd = getFlag("--cwd") ? path.resolve(getFlag("--cwd")) : process.cwd();
+  const phaseOpt = getFlag("--phase") || (sub === "phase" && args[1] && !args[1].startsWith("--") ? args[1] : "");
+  const reasonOpt = getFlag("--reason") || "manual-cli-override";
+  const splitList = (v) => v ? v.split(",").map((s) => s.trim()).filter(Boolean) : [];
+  if (sub === "status") {
+    const s = getT2Session(T2_STATE_PATH, sessionId, { fallbackCwd: targetCwd, allowRecentFallback: true });
+    console.log(JSON.stringify(s || { active: false }, null, 2));
+  } else if (sub === "prune") {
+    const out = recordT2PruneAndLoad(T2_STATE_PATH, {
+      scopeKey: sessionId,
+      cwd: targetCwd,
+      loadedSkillIds: splitList(getFlag("--loaded")),
+      prunedSkillIds: splitList(getFlag("--dropped")),
+      phase: phaseOpt || null,
+      allowEmptyLoad: args.includes("--allow-empty"),
+      auditPath: AUDIT_PATH
+    });
+    console.log(JSON.stringify(out, null, 2));
+    process.exit(out.updated ? 0 : 1);
+  } else if (sub === "phase") {
+    if (!phaseOpt) {
+      console.error("Usage: search-first t2 phase <name> [--session <id>]");
+      process.exit(1);
+    }
+    const out = startT2Phase(T2_STATE_PATH, { scopeKey: sessionId, cwd: targetCwd, phase: phaseOpt, auditPath: AUDIT_PATH });
+    console.log(JSON.stringify(out, null, 2));
+    process.exit(out.updated ? 0 : 1);
+  } else if (sub === "load-none") {
+    const out = recordT2PruneAndLoad(T2_STATE_PATH, {
+      scopeKey: sessionId,
+      cwd: targetCwd,
+      loadedSkillIds: [],
+      prunedSkillIds: splitList(getFlag("--dropped")),
+      phase: phaseOpt || null,
+      allowEmptyLoad: true,
+      auditPath: AUDIT_PATH
+    });
+    console.log(JSON.stringify(out, null, 2));
+    process.exit(out.updated ? 0 : 1);
+  } else if (sub === "override") {
+    const out = overrideT2Session(T2_STATE_PATH, {
+      scopeKey: sessionId,
+      cwd: targetCwd,
+      reason: reasonOpt,
+      by: "cli",
+      auditPath: AUDIT_PATH
+    });
+    console.log(JSON.stringify(out, null, 2));
+    process.exit(out.updated ? 0 : 1);
+  } else if (sub === "reset") {
+    const out = resetT2Session(T2_STATE_PATH, { scopeKey: sessionId, cwd: targetCwd });
+    console.log(JSON.stringify(out, null, 2));
+  } else {
+    console.error(`Unknown t2 subcommand: ${sub} (expected: status | prune | phase | load-none | override | reset)`);
+    process.exit(1);
   }
 } else if (cmd === "contract") {
   const sub = args[0] || "lint";

@@ -202,11 +202,20 @@ export function detectInflectionPoint(event = {}, sessionState = {}, { index = n
     };
   }
 
-  // 2. Tool / command failure
+  // 2. Tool / command failure (avoid false triggers from file-content reads mentioning error words)
+  const toolLower = String(event.toolName || "").toLowerCase();
+  const isContentTool =
+    toolLower === "read" ||
+    toolLower === "read_file" ||
+    toolLower === "edit" ||
+    toolLower === "edit_file" ||
+    toolLower === "write" ||
+    toolLower === "write_file" ||
+    toolLower === "multiedit";
   const outputText = String(event.output || event.stderr || event.error || "");
   const hasExitFail = typeof event.exitCode === "number" && event.exitCode !== 0;
   const isErrFlag = Boolean(event.isError || event.error);
-  const hasErrPattern = ERROR_OUTPUT_RE.test(outputText);
+  const hasErrPattern = !isContentTool && ERROR_OUTPUT_RE.test(outputText);
   if (hasExitFail || isErrFlag || hasErrPattern) {
     const errSnippet = redactSecretsAndPII(outputText.slice(0, 260) || `exitCode=${event.exitCode ?? "err"}`);
     const errTokenMatch = errSnippet.match(ERROR_OUTPUT_RE);

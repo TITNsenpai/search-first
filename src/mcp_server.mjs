@@ -64,6 +64,10 @@ import {
   arbitrateConflicts
 } from "./contracts.mjs";
 import {
+  recordT2RoleSearch,
+  recordT2PruneAndLoad
+} from "./clarifier.mjs";
+import {
   readOutcomeEvents,
   recordOutcomeEvent,
   computeOutcomeAdjustment,
@@ -133,6 +137,19 @@ const TOOLS = [
         max_chars: {
           type: "integer",
           description: "Per-skill char limit (default 8000 single)"
+        },
+        pruned_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional scouted skill IDs intentionally dropped for Tier 2 pruning ledger"
+        },
+        phase: {
+          type: "string",
+          description: "Optional build phase name (e.g. phase-1-backend) for Tier 2 per-phase loading"
+        },
+        session_id: {
+          type: "string",
+          description: "Optional session ID for Tier 2 state machine correlation"
         }
       },
       required: []
@@ -209,6 +226,10 @@ const TOOLS = [
         task_signals: {
           type: "object",
           description: "Optional task state signals: { files, recent_errors, tools, phase }"
+        },
+        session_id: {
+          type: "string",
+          description: "Optional session ID for Tier 2 state machine correlation"
         },
         limit: { type: "integer", description: "Max results (default 10)" }
       },
@@ -1014,6 +1035,17 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
           }
         }
         updatePendingScoutState(hookDir, null);
+        const t2StatePathBatch = path.join(hookDir, "t2-state.json");
+        if (fs.existsSync(t2StatePathBatch)) {
+          recordT2PruneAndLoad(t2StatePathBatch, {
+            scopeKey: args.session_id ? String(args.session_id) : defaultCwd,
+            cwd: defaultCwd,
+            loadedSkillIds: loadedForArbitration.map((x) => x.id),
+            prunedSkillIds: Array.isArray(args.pruned_ids) ? args.pruned_ids : null,
+            phase: args.phase ? String(args.phase) : null,
+            auditPath
+          });
+        }
         return { content: [{ type: "text", text: blocks.join("\n\n") }] };
       }
 
@@ -1040,6 +1072,17 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         summary: `Loaded ${skillId} (${section})`
       });
       updatePendingScoutState(hookDir, null);
+      const t2StatePathSingle = path.join(hookDir, "t2-state.json");
+      if (fs.existsSync(t2StatePathSingle)) {
+        recordT2PruneAndLoad(t2StatePathSingle, {
+          scopeKey: args.session_id ? String(args.session_id) : defaultCwd,
+          cwd: defaultCwd,
+          loadedSkillIds: [skillId],
+          prunedSkillIds: Array.isArray(args.pruned_ids) ? args.pruned_ids : null,
+          phase: args.phase ? String(args.phase) : null,
+          auditPath
+        });
+      }
       return {
         content: [{ type: "text", text }]
       };
@@ -1284,6 +1327,16 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       });
       if (isScout && matches.length > 0) {
         updatePendingScoutState(hookDir, { ts: Date.now(), count: matches.length });
+      }
+      const t2StatePathSearch = path.join(hookDir, "t2-state.json");
+      if (fs.existsSync(t2StatePathSearch)) {
+        recordT2RoleSearch(t2StatePathSearch, {
+          scopeKey: args.session_id ? String(args.session_id) : defaultCwd,
+          cwd: defaultCwd,
+          roleQueries,
+          matchedSkillIds: lanes.skills,
+          auditPath: path.join(hookDir, "audit-events.jsonl")
+        });
       }
 
       if (matches.length === 0) {

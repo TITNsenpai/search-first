@@ -217,7 +217,8 @@ const RUNTIME_STATE_FILES = new Set([
   "trusted-workspaces.json",
   "telemetry.json",
   "backups",
-  "sync.lock"
+  "sync.lock",
+  "t2-state.json"
 ]);
 
 function stripJsoncSafe(raw) {
@@ -617,7 +618,7 @@ export function installAll({
                 )
             );
             settingsCfg.hooks.PostToolUse.push({
-              matcher: "Read|Bash|Edit|Write",
+              matcher: "Read|Bash|Edit|Write|MultiEdit|AskUserQuestion",
               hooks: [{ type: "command", command: postCmd }]
             });
           }
@@ -638,7 +639,7 @@ export function installAll({
                 )
             );
             settingsCfg.hooks.PreToolUse.push({
-              matcher: "Bash",
+              matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit|Task",
               hooks: [{ type: "command", command: preToolCmd }]
             });
           }

@@ -1643,7 +1643,7 @@ test("v13.0 Claude Code Installer registers & cleans PostToolUse hook cleanly", 
 
   const settingsAfter = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
   assert.equal(settingsAfter.hooks.PostToolUse.length, 1);
-  assert.equal(settingsAfter.hooks.PostToolUse[0].matcher, "Read|Bash|Edit|Write");
+  assert.equal(settingsAfter.hooks.PostToolUse[0].matcher, "Read|Bash|Edit|Write|MultiEdit|AskUserQuestion");
 
   uninstallAll({ homeDir: fakeHome });
   const settingsClean = JSON.parse(fs.readFileSync(path.join(fakeHome, ".claude", "settings.json"), "utf8"));
@@ -4693,5 +4693,226 @@ test("v15.0 Phase 6: Handoff packet schema, pruned reasons, budget & pendingVeri
     assert.equal(loaded.selectedPicks[0].skillId, "firestore-rules-guard");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("v15.1 Tier 2 Gated State Machine (Claude Code): shoe store E2E, chat/T1 pass-through, self-override block, user override & transcript fallback", () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-t2-gate-"));
+  const clDir = path.join(fakeHome, ".claude");
+  const skRoot = path.join(clDir, "skills");
+  const hookDir = path.join(skRoot, "search-first", "hook");
+  const hooksDir = path.join(clDir, "hooks");
+  const projectDir = path.join(fakeHome, "shoe-project");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.mkdirSync(path.join(skRoot, "ecommerce-design"), { recursive: true });
+  fs.mkdirSync(path.join(skRoot, "stripe-pay"), { recursive: true });
+  fs.mkdirSync(path.join(skRoot, "ui-polish"), { recursive: true });
+  fs.writeFileSync(
+    path.join(skRoot, "ecommerce-design", "SKILL.md"),
+    "---\nname: ecommerce-design\ndescription: Ecommerce storefront UI and inventory admin dashboard design.\n---\n# Ecommerce\n- Design responsive shoe catalog and admin orders table.\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(skRoot, "stripe-pay", "SKILL.md"),
+    "---\nname: stripe-pay\ndescription: Stripe online card checkout and payment webhooks.\n---\n# Stripe\n- Verify webhook signatures.\n",
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(skRoot, "ui-polish", "SKILL.md"),
+    "---\nname: ui-polish\ndescription: Frontend accessibility, polish, and responsive layout QA.\n---\n# UI Polish\n- Check mobile breakpoints.\n",
+    "utf8"
+  );
+
+  const env = { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, SEARCH_FIRST_HOME: fakeHome };
+  const cli = path.join(REPO_ROOT, "bin", "search-first.mjs");
+
+  const runHook = (hookName, payload) => {
+    const out = execFileSync(process.execPath, [path.join(hooksDir, hookName)], {
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+      env
+    }).trim();
+    return out ? JSON.parse(out) : null;
+  };
+  const runPre = (sessionId, toolName, toolInput) =>
+    runHook("search_first_pre_tool_use.mjs", { session_id: sessionId, cwd: projectDir, tool_name: toolName, tool_input: toolInput });
+  const runPost = (sessionId, toolName, toolInput, toolResponse = {}) =>
+    runHook("search_first_post_tool_use.mjs", { session_id: sessionId, cwd: projectDir, tool_name: toolName, tool_input: toolInput, tool_response: toolResponse });
+  const runPrompt = (sessionId, prompt, extra = {}) =>
+    runHook("search_first_user_prompt_submit.mjs", { session_id: sessionId, cwd: projectDir, prompt, ...extra });
+
+  try {
+    installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["claude-code"] });
+    const clSettings = JSON.parse(fs.readFileSync(path.join(clDir, "settings.json"), "utf8"));
+    assert.equal(clSettings.hooks.PreToolUse[0].matcher, "Bash|Write|Edit|MultiEdit|NotebookEdit|Task");
+    assert.equal(clSettings.hooks.PostToolUse[0].matcher, "Read|Bash|Edit|Write|MultiEdit|AskUserQuestion");
+
+    const idx = scanCapabilities({ homeDir: fakeHome, cwd: projectDir });
+    fs.writeFileSync(path.join(hookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+    const mcp = createMcpHandler({ homeDir: fakeHome, dataDir: hookDir, defaultCwd: projectDir });
+    const t2Path = path.join(hookDir, "t2-state.json");
+    const readT2 = (sid) => JSON.parse(fs.readFileSync(t2Path, "utf8")).sessions;
+
+    // 1. Chat & concrete T1 small edits pass freely with zero blocking T2 state
+    const chatSess = "chat-free";
+    assert.equal(runPrompt(chatSess, "hello"), null);
+    assert.equal(runPre(chatSess, "Write", { file_path: "notes.md", content: "hi" }), null);
+    const t1Sess = "t1-free";
+    runPrompt(t1Sess, "What is the difference between SQLite and Postgres?");
+    assert.equal(runPre(t1Sess, "Edit", { file_path: "src/auth.ts", old_string: "a", new_string: "b" }), null);
+    runPrompt(t1Sess, "Fix TypeError crash in src/auth.ts line 42");
+    assert.equal(runPre(t1Sess, "Edit", { file_path: "src/auth.ts", old_string: "a", new_string: "b" }), null);
+    assert.equal(runPre(t1Sess, "Bash", { command: "mkdir -p tests" }), null);
+    const svgSess = "t1-svg";
+    assert.equal(assessAmbiguity("Design a minimal SVG wordmark logo").phase, "PHASE_2_EXECUTE");
+    runPrompt(svgSess, "Design a minimal SVG wordmark logo");
+    assert.equal(runPre(svgSess, "Write", { file_path: "logo.svg", content: "<svg/>" }), null);
+
+    // 2. Full shoe store E2E state machine
+    const sid = "shoe-e2e";
+    assert.equal(assessAmbiguity("build a shoe store management system and website").phase, "PHASE_1_CLARIFY");
+    const turn1 = runPrompt(sid, "build a shoe store management system and website");
+    assert.ok(turn1?.hookSpecificOutput?.additionalContext.includes("[SF-T2 GATE ACTIVE | state=CLASSIFIED]"));
+
+    // Premature writes / scaffolding Bash / write Task / agent self-override MUST be BLOCKED
+    assert.equal(runPre(sid, "Write", { file_path: "index.html", content: "<h1>Hi</h1>" })?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.equal(runPre(sid, "Edit", { file_path: "app.ts", old_string: "a", new_string: "b" })?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.equal(runPre(sid, "Bash", { command: "npx create-next-app@latest shoe-store" })?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.equal(runPre(sid, "Bash", { command: 'echo "hi" > index.html' })?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.equal(runPre(sid, "Bash", { command: "mkdir src" })?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.equal(runPre(sid, "Task", { subagent_type: "general-purpose", prompt: "create files" })?.hookSpecificOutput?.permissionDecision, "deny");
+    const selfOverride = runPre(sid, "Bash", { command: 'node bin/search-first.mjs t2 override --reason "hack"' });
+    assert.equal(selfOverride?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.ok(selfOverride.hookSpecificOutput.permissionDecisionReason.includes("cannot invoke"));
+
+    // Read-only Bash, Explore subagent, and search-first CLI search MUST be ALLOWED
+    assert.equal(runPre(sid, "Bash", { command: "git status" }), null);
+    assert.equal(runPre(sid, "Bash", { command: "ls -la" }), null);
+    assert.equal(runPre(sid, "Task", { subagent_type: "Explore", prompt: "inspect repo" }), null);
+    assert.equal(runPre(sid, "Bash", { command: 'search-first search --role "ecommerce ui"' }), null);
+
+    // Single-role search keeps state in CLASSIFIED
+    mcp({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "search_capabilities", arguments: { query: "ecommerce storefront ui", session_id: sid } }
+    });
+    assert.equal(Object.values(readT2(sid)).find((s) => s.scopeKey === sid).status, "CLASSIFIED");
+    assert.equal(runPre(sid, "Write", { file_path: "index.html", content: "x" })?.hookSpecificOutput?.permissionDecision, "deny");
+
+    // Multi-role search (>=2 roles) advances CLASSIFIED -> SCOUTED
+    mcp({
+      jsonrpc: "2.0", id: 2, method: "tools/call",
+      params: {
+        name: "search_capabilities",
+        arguments: {
+          queries: ["ecommerce storefront ui", "inventory orders admin dashboard", "checkout stripe payments"],
+          mode: "scout",
+          session_id: sid
+        }
+      }
+    });
+    assert.equal(Object.values(readT2(sid)).find((s) => s.scopeKey === sid).status, "SCOUTED");
+
+    // Premature skill load before Q&A is logged in preAnswerLoads and MUST NOT unlock Write
+    mcp({
+      jsonrpc: "2.0", id: 3, method: "tools/call",
+      params: { name: "get_skill_instructions", arguments: { skill_ids: ["ecommerce-design"], session_id: sid, section: "capsule" } }
+    });
+    const afterPremature = Object.values(readT2(sid)).find((s) => s.scopeKey === sid);
+    assert.equal(afterPremature.status, "SCOUTED");
+    assert.ok(afterPremature.preAnswerLoads.includes("ecommerce-design"));
+    assert.equal(runPre(sid, "Write", { file_path: "index.html", content: "x" })?.hookSpecificOutput?.permissionDecision, "deny");
+
+    // AskUserQuestion with only 1 question stays SCOUTED and warns
+    const badQ = runPost(sid, "AskUserQuestion", { questions: [{ question: "Stack?" }] });
+    assert.ok(badQ?.hookSpecificOutput?.additionalContext.includes("2-4 scoping questions"));
+    assert.equal(Object.values(readT2(sid)).find((s) => s.scopeKey === sid).status, "SCOUTED");
+
+    // AskUserQuestion with 3 questions advances SCOUTED -> AWAITING_ANSWERS (Write still blocked!)
+    runPost(sid, "AskUserQuestion", {
+      questions: [{ question: "Stack?" }, { question: "Inventory scope?" }, { question: "Payment method?" }]
+    });
+    assert.equal(Object.values(readT2(sid)).find((s) => s.scopeKey === sid).status, "AWAITING_ANSWERS");
+    assert.equal(runPre(sid, "Write", { file_path: "index.html", content: "x" })?.hookSpecificOutput?.permissionDecision, "deny");
+
+    // Human answers advance AWAITING_ANSWERS -> ANSWERED (Write still blocked until prune + phase load!)
+    const turn2 = runPrompt(sid, "1. Next.js + SQLite, 2. Inventory + orders dashboard, 3. Cash on delivery only");
+    assert.ok(turn2?.hookSpecificOutput?.additionalContext.includes("STEP 5 PRUNE & LOAD"));
+    assert.equal(Object.values(readT2(sid)).find((s) => s.scopeKey === sid).status, "ANSWERED");
+    assert.equal(runPre(sid, "Write", { file_path: "index.html", content: "x" })?.hookSpecificOutput?.permissionDecision, "deny");
+
+    // Prune unused picks + load phase-1 skill unlocks BUILDING
+    mcp({
+      jsonrpc: "2.0", id: 4, method: "tools/call",
+      params: {
+        name: "get_skill_instructions",
+        arguments: {
+          skill_ids: ["ecommerce-design"],
+          pruned_ids: ["stripe-pay"],
+          phase: "phase-1-backend",
+          section: "capsule",
+          session_id: sid
+        }
+      }
+    });
+    const building = Object.values(readT2(sid)).find((s) => s.scopeKey === sid);
+    assert.equal(building.status, "BUILDING");
+    assert.ok(building.prunedSkills.includes("stripe-pay"));
+    assert.ok(building.phases["phase-1-backend"].loadedSkills.includes("ecommerce-design"));
+
+    // Write / Edit / build Bash now ALLOW, while destructive npm publish STILL BLOCKS via NOCA gate!
+    assert.equal(runPre(sid, "Write", { file_path: "index.html", content: "<h1>Shoes</h1>" }), null);
+    assert.equal(runPre(sid, "Edit", { file_path: "app.ts", old_string: "a", new_string: "b" }), null);
+    assert.equal(runPre(sid, "Bash", { command: "mkdir -p src" }), null);
+    const pubBlock = runPre(sid, "Bash", { command: "npm publish --access public" });
+    assert.ok(pubBlock?.hookSpecificOutput?.permissionDecisionReason.includes("SF-GATE BLOCK"));
+
+    // Opening a new phase pauses writes until phase skill is loaded (or load-none)
+    execFileSync(process.execPath, [cli, "t2", "phase", "phase-2-frontend", "--session", sid, "--cwd", projectDir], { env, encoding: "utf8" });
+    assert.equal(runPre(sid, "Write", { file_path: "page.tsx", content: "<div/>" })?.hookSpecificOutput?.permissionDecision, "deny");
+    execFileSync(process.execPath, [cli, "t2", "prune", "--session", sid, "--cwd", projectDir, "--phase", "phase-2-frontend", "--loaded", "ui-polish"], { env, encoding: "utf8" });
+    assert.equal(runPre(sid, "Write", { file_path: "page.tsx", content: "<div/>" }), null);
+
+    // 3. Human prompt overrides: [skip-t2] and "skip questions"
+    const ovSid = "shoe-ov";
+    runPrompt(ovSid, "build a shoe store management system and website [skip-t2]");
+    assert.equal(runPre(ovSid, "Write", { file_path: "index.html", content: "ok" }), null);
+    const skipQSid = "shoe-skipq";
+    runPrompt(skipQSid, "build a shoe store management system and website");
+    runPrompt(skipQSid, "skip questions");
+    mcp({
+      jsonrpc: "2.0", id: 5, method: "tools/call",
+      params: { name: "search_capabilities", arguments: { queries: ["ecommerce ui", "database inventory"], mode: "scout", session_id: skipQSid } }
+    });
+    assert.equal(Object.values(readT2(skipQSid)).find((s) => s.scopeKey === skipQSid).status, "ANSWERED");
+
+    // 4. Human terminal CLI override unlocks OVERRIDDEN
+    const cliOvSid = "shoe-cliev";
+    runPrompt(cliOvSid, "build a shoe store management system and website");
+    assert.equal(runPre(cliOvSid, "Write", { file_path: "index.html", content: "no" })?.hookSpecificOutput?.permissionDecision, "deny");
+    execFileSync(process.execPath, [cli, "t2", "override", "--session", cliOvSid, "--cwd", projectDir, "--reason", "urgent prototype"], { env, encoding: "utf8" });
+    assert.equal(runPre(cliOvSid, "Write", { file_path: "index.html", content: "yes" }), null);
+
+    // 5. Inline transcript fallback detects 3 questions when AskUserQuestion wasn't used
+    const trSid = "shoe-tr";
+    const trPath = path.join(fakeHome, "transcript.jsonl");
+    runPrompt(trSid, "build a shoe store management system and website");
+    mcp({
+      jsonrpc: "2.0", id: 6, method: "tools/call",
+      params: { name: "search_capabilities", arguments: { queries: ["shoe storefront", "inventory admin"], mode: "scout", session_id: trSid } }
+    });
+    fs.writeFileSync(
+      trPath,
+      JSON.stringify({
+        role: "assistant",
+        content: "Before I start building:\n1. Static catalog or full-stack with auth?\n2. Do you need inventory tracking?\n3. Card payments or cash on delivery?"
+      }) + "\n",
+      "utf8"
+    );
+    const trReply = runPrompt(trSid, "Full-stack, yes inventory, cash on delivery", { transcript_path: trPath });
+    assert.ok(trReply?.hookSpecificOutput?.additionalContext.includes("STEP 5 PRUNE & LOAD"));
+    assert.equal(Object.values(readT2(trSid)).find((s) => s.scopeKey === trSid).status, "ANSWERED");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

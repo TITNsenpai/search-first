@@ -22,6 +22,7 @@ const TELEMETRY_PATH = path.join(HOOK_DIR, "telemetry.json");
 const USAGE_PATH = path.join(HOOK_DIR, "usage-memory.json");
 const AUDIT_PATH = path.join(HOOK_DIR, "audit-events.jsonl");
 const JIT_STATE_PATH = path.join(HOOK_DIR, "jit-state.json");
+const T2_STATE_PATH = path.join(HOOK_DIR, "t2-state.json");
 const INDEX_PATH = path.join(HOOK_DIR, "skill-index.json");
 const RULES_PATH = path.join(HOOK_DIR, "skill-rules.json");
 
@@ -123,6 +124,38 @@ async function run() {
     const cwd = typeof data.cwd === "string" && data.cwd ? data.cwd : process.cwd();
     const sessionId = data.session_id || data.sessionId || cwd || "default";
     const folderSlug = extractSkillSlugFromPath(targetPath);
+
+    // 0. AskUserQuestion -> advance Tier 2 state machine from SCOUTED -> AWAITING_ANSWERS (requires 2-4 Qs)
+    if (toolName === "AskUserQuestion" || toolName === "ask_question") {
+      if (fs.existsSync(T2_STATE_PATH)) {
+        const clarifierMod = await importIfExists("clarifier.mjs");
+        if (clarifierMod?.recordT2QuestionsAsked) {
+          const qCount = Array.isArray(toolInput.questions)
+            ? toolInput.questions.length
+            : toolInput.question
+              ? 1
+              : 0;
+          const qRes = clarifierMod.recordT2QuestionsAsked(T2_STATE_PATH, {
+            scopeKey: sessionId,
+            cwd,
+            count: qCount,
+            source: toolName,
+            auditPath: AUDIT_PATH
+          });
+          if (qRes?.invalidCount !== undefined) {
+            process.stdout.write(
+              JSON.stringify({
+                hookSpecificOutput: {
+                  hookEventName: "PostToolUse",
+                  additionalContext: `[SF-T2 GATE] Tier 2 requires 2-4 scoping questions (received ${qCount}). Ask 2-4 high-impact questions to advance state to AWAITING_ANSWERS.`
+                }
+              })
+            );
+          }
+        }
+      }
+      return;
+    }
 
     // 1. Non-SKILL.md tool events -> rate-limited JIT inflection detector (Phase 3)
     if (!folderSlug) {
@@ -231,6 +264,17 @@ async function run() {
     const jitMod = await importIfExists("jit.mjs");
     if (jitMod?.recordLoadedSkillForJit) {
       jitMod.recordLoadedSkillForJit(JIT_STATE_PATH, sessionId, skillId);
+    }
+    if (fs.existsSync(T2_STATE_PATH)) {
+      const clarifierMod = await importIfExists("clarifier.mjs");
+      if (clarifierMod?.recordT2PruneAndLoad) {
+        clarifierMod.recordT2PruneAndLoad(T2_STATE_PATH, {
+          scopeKey: sessionId,
+          cwd,
+          loadedSkillIds: [skillId],
+          auditPath: AUDIT_PATH
+        });
+      }
     }
   } catch {
     // fail silent

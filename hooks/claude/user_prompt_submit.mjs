@@ -35,6 +35,8 @@ const INDEX_PATH = path.join(HOOK_DIR, "skill-index.json");
 const FAST_PATHS_PATH = path.join(HOOK_DIR, "skill-paths.json");
 const LOCK_PATH = path.join(HOOK_DIR, "sync.lock");
 const SYNC_CHECKED_PATH = path.join(HOOK_DIR, "sync.checked");
+const T2_STATE_PATH = path.join(HOOK_DIR, "t2-state.json");
+const AUDIT_PATH = path.join(HOOK_DIR, "audit-events.jsonl");
 
 const CACHE_TTL_MS = 3 * 60 * 1000;
 const SESSION_BANNER_TTL_MS = 15 * 60 * 1000;
@@ -281,7 +283,7 @@ function findLiteralSkillIds(prompt) {
   return seen;
 }
 
-async function runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActive = false } = {}) {
+async function runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActive = false, t2Res = null } = {}) {
   const rulesConfig = readJsonSafe(RULES_PATH);
   const guardrails = checkGuardrailsFast(prompt, rulesConfig, cwd);
   const literalIds = findLiteralSkillIds(prompt);
@@ -296,18 +298,32 @@ async function runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActi
     }
   }
 
-  const repeatSession =
-    !pendingScoutActive &&
-    !STATELESS &&
-    guardrails.length === 0 &&
-    literalIds.length === 0 &&
-    hasRecentSessionBanner(scopeKey);
-  let additionalContext = pendingScoutActive
-    ? STEP5_PRUNE_NUDGE
-    : repeatSession
-      ? MODEL_FIRST_REPEAT_NUDGE
-      : MODEL_FIRST_NUDGE;
-  if (literalIds.length > 0) additionalContext += ` (seen: ${literalIds.join(", ")})`;
+  let additionalContext = "";
+  if (t2Res?.action === "overridden") {
+    additionalContext = "[SF-T2 | OVERRIDDEN BY USER] Tier-2 gate unlocked by user override.";
+  } else if (t2Res?.action === "answered") {
+    const phase = t2Res.session?.currentPhase || "phase-1";
+    additionalContext = `[SF-T2 | STEP 5 PRUNE & LOAD | state=ANSWERED] User answers recorded! Review scouted tools, DROP unused picks, and load 1-3 skills for ${phase} via get_skill_instructions({ skill_ids, pruned_ids, phase: "${phase}", section: "capsule" }) (or 'search-first read <id> --section capsule') to unlock Write/Edit.`;
+  } else if (t2Res?.action === "questions-skipped") {
+    additionalContext = "[SF-T2 | QUESTIONS SKIPPED BY USER] Complete multi-role search (if not done) and load 1-3 phase skills to unlock Write/Edit.";
+  } else {
+    const repeatSession =
+      !pendingScoutActive &&
+      t2Res?.action !== "classified" &&
+      !STATELESS &&
+      guardrails.length === 0 &&
+      literalIds.length === 0 &&
+      hasRecentSessionBanner(scopeKey);
+    additionalContext = pendingScoutActive
+      ? STEP5_PRUNE_NUDGE
+      : repeatSession
+        ? MODEL_FIRST_REPEAT_NUDGE
+        : MODEL_FIRST_NUDGE;
+    if (literalIds.length > 0) additionalContext += ` (seen: ${literalIds.join(", ")})`;
+    if (t2Res?.action === "classified") {
+      additionalContext = `[SF-T2 GATE ACTIVE | state=CLASSIFIED] Broad build gated: Write/Edit & file-writing Bash are BLOCKED until (1) multi-role search_capabilities (queries[], mode:'scout'), (2) 2-4 scoping Qs asked & answered, (3) pruned 1-3 phase skills loaded.\n${additionalContext}`;
+    }
+  }
   if (guardrails.length > 0) {
     const guardLine = `[SF | level ${maxLevel}] ${guardrails.map((g) => g.message).join(" | ")}`;
     additionalContext = `${guardLine}\n${additionalContext}`;
@@ -316,7 +332,7 @@ async function runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActi
   if (!STATELESS) {
     await maybeTriggerAutoSync();
     saveRingCacheFast(cacheKey, scopeKey, {
-      updateBannerTs: !repeatSession && !pendingScoutActive,
+      updateBannerTs: t2Res?.action !== "answered" && t2Res?.action !== "overridden" && !pendingScoutActive && t2Res?.action !== "classified",
       clearPendingScout: pendingScoutActive
     });
     recordModelFirstTelemetry({
@@ -373,6 +389,7 @@ function extractContext(raw) {
   let prompt = "";
   let cwd = process.cwd();
   let sessionId = "";
+  let transcriptPath = null;
   if (raw && raw.trim()) {
     try {
       const data = JSON.parse(raw);
@@ -393,6 +410,7 @@ function extractContext(raw) {
       }
       if (typeof data.cwd === "string" && data.cwd) cwd = data.cwd;
       else if (typeof data.workspacePath === "string" && data.workspacePath) cwd = data.workspacePath;
+      transcriptPath = data.transcript_path || data.transcriptPath || null;
       sessionId =
         data.session_id ||
         data.sessionId ||
@@ -408,7 +426,7 @@ function extractContext(raw) {
     prompt = process.argv.slice(2).join(" ");
   }
   const scopeKey = String(sessionId || cwd || "default");
-  return { prompt, cwd, scopeKey };
+  return { prompt, cwd, scopeKey, transcriptPath };
 }
 
 function fastCheckRingCache(cacheKey) {
@@ -432,24 +450,52 @@ async function importIfExists(file) {
 
 async function run() {
   const raw = readStdinSafe();
-  const { prompt, cwd, scopeKey } = extractContext(raw);
+  const { prompt, cwd, scopeKey, transcriptPath } = extractContext(raw);
 
+  const hasT2File = !STATELESS && fs.existsSync(T2_STATE_PATH);
   const pendingScoutActive =
     !STATELESS && MODE !== "legacy" && Boolean(String(prompt || "").trim()) && consumePendingScout();
+  const isSimpleOrNum = fastIsSimple(prompt) || (MODE !== "legacy" && NUMERIC_CHOICE_RE.test(String(prompt || "")));
 
-  // 1. Instant <1ms Zero-Token Fast Gate on greetings, short confirmations & numeric choice replies (unless awaiting Step-5 Prune!)
-  if (!pendingScoutActive && (fastIsSimple(prompt) || (MODE !== "legacy" && NUMERIC_CHOICE_RE.test(String(prompt || ""))))) return;
+  // Evaluate Tier 2 state machine on Claude Code (never let simple/numeric reply swallow pending T2 answers)
+  let t2Res = null;
+  if (!STATELESS && MODE !== "legacy" && Boolean(String(prompt || "").trim()) && (hasT2File || !isSimpleOrNum)) {
+    try {
+      const clarifierMod = await importIfExists("clarifier.mjs");
+      if (clarifierMod?.initOrAdvanceT2OnPrompt) {
+        t2Res = clarifierMod.initOrAdvanceT2OnPrompt(T2_STATE_PATH, {
+          scopeKey,
+          cwd,
+          prompt,
+          transcriptPath,
+          auditPath: AUDIT_PATH
+        });
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  const t2ForceEmit =
+    t2Res &&
+    (t2Res.action === "classified" ||
+      t2Res.action === "answered" ||
+      t2Res.action === "questions-skipped" ||
+      t2Res.action === "overridden");
+
+  // 1. Instant <1ms Zero-Token Fast Gate on greetings, short confirmations & numeric choice replies (unless awaiting Step-5 Prune or T2 transition!)
+  if (!pendingScoutActive && !t2ForceEmit && isSimpleOrNum) return;
 
   // 2. <1.5ms Multi-Session 48-Slot Ring Turn Dedup (before importing ESM modules; silent empty stdout)
   const cacheKey = fnv1a(
     `${scopeKey}|${prompt}|${cwd}|${statMtimeSafe(RULES_PATH)}|${statMtimeSafe(LEARNED_PATH)}`
   );
-  if (!STATELESS && !pendingScoutActive && fastCheckRingCache(cacheKey)) return;
+  if (!STATELESS && !pendingScoutActive && !t2ForceEmit && fastCheckRingCache(cacheKey)) return;
 
-  // Model-First default: deterministic guardrails + compact nudge, zero index parsing / dictionary guesses
+  // Model-First default: deterministic guardrails + compact nudge + T2 gate status, zero index parsing / dictionary guesses
   if (MODE !== "legacy") {
     try {
-      await runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActive });
+      await runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActive, t2Res });
     } catch {
       // Fail silent (empty stdout)
     }
