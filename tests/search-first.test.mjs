@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import {
@@ -5361,5 +5362,147 @@ test("v15.1 Phase 2b Universal Evidence Receipt: Antigravity PostToolUse hook + 
   } finally {
     fs.rmSync(agHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     fs.rmSync(genericHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("v15.1 Phase 3 Contract Draft: deterministic preview generation, round-trip validity, anti-trigger extraction, no fake engine checks, secret redaction & zero-write invariant", async () => {
+  const { draftSkillContract, serializeContractYamlBlock, parseSkillContract } = await import("../src/contracts.mjs");
+  assert.equal(typeof draftSkillContract, "function");
+  assert.equal(typeof serializeContractYamlBlock, "function");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sf-contract-draft-"));
+  const fakeHome = path.join(tmp, "home");
+  const skDir = path.join(fakeHome, ".claude", "skills", "schema-audit-helper");
+  const richSkillPath = path.join(skDir, "SKILL.md");
+  const outAttemptPath = path.join(tmp, "should-not-exist.yaml");
+  const cli = path.join(REPO_ROOT, "bin", "search-first.mjs");
+  const fakeSecret = "sk_live_" + "FAKE11112222333344445555";
+
+  const richSkill = [
+    "---",
+    "name: schema-audit-helper",
+    'description: "Use when auditing PostgreSQL SQL schema migrations and JSON compatibility reports."',
+    'tags: ["postgres", "migration"]',
+    "---",
+    "",
+    "# Schema Audit Helper",
+    "",
+    "## When to Use",
+    "- Auditing `.sql` schema migration scripts before deployment",
+    "- مراجعة ترحيل SQL والتحقق من تقرير التوافق",
+    "",
+    "## When NOT to Use",
+    "- Do NOT use for Firestore security rules, MongoDB collections, or CSS styling.",
+    "",
+    "## Prerequisites",
+    "- Requires `psql` CLI and `schema.prisma` in workspace.",
+    "",
+    "## Outputs",
+    "- Generates `report.json` compatibility summary",
+    "- Writes `migration.sql` wrapped in a transaction",
+    `- Never log tokens like ${fakeSecret}`,
+    "",
+    "## Verification",
+    "```bash",
+    "npm test",
+    "```",
+    "- Confirm rollback SQL was reviewed before deployment.",
+    "- Confirm zero destructive column drops remain."
+  ].join("\n") + "\n";
+
+  fs.mkdirSync(skDir, { recursive: true });
+  fs.writeFileSync(richSkillPath, richSkill, "utf8");
+  const beforeHash = crypto.createHash("sha256").update(fs.readFileSync(richSkillPath)).digest("hex");
+
+  const runCli = (cliArgs, extraEnv = {}) => {
+    try {
+      const stdout = execFileSync(process.execPath, [cli, ...cliArgs], {
+        encoding: "utf8",
+        env: { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, SEARCH_FIRST_HOME: fakeHome, ...extraEnv }
+      });
+      return { code: 0, stdout, stderr: "" };
+    } catch (err) {
+      return { code: err.status ?? 1, stdout: String(err.stdout || ""), stderr: String(err.stderr || "") };
+    }
+  };
+
+  try {
+    // 1. Rich contract-less SKILL.md
+    const draft = draftSkillContract(richSkill, { skillId: "schema-audit-helper", filePath: richSkillPath });
+    assert.equal(draft.draftOnly, true);
+    assert.equal(draft.written, false);
+    assert.equal(draft.requiresHumanApproval, true);
+    assert.equal(draft.alreadyHasContract, false);
+    assert.ok(draft.proposedContract.triggers.keywords.length > 0);
+    assert.ok(draft.proposedContract.triggers.file_types.includes(".sql"));
+    assert.ok(draft.proposedContract.triggers.file_types.some((f) => f === "report.json" || f === ".json"));
+    assert.ok(draft.proposedContract.anti_triggers.keywords.length > 0);
+    assert.ok(draft.proposedContract.anti_triggers.keywords.some((k) => /firestore|mongodb/i.test(k)));
+    assert.ok(draft.proposedContract.verify.some((v) => v.kind === "engine" && v.type === "json_valid" && v.path === "report.json"));
+    assert.ok(draft.proposedContract.verify.some((v) => v.kind === "engine" && v.type === "file_exists" && v.path === "migration.sql"));
+    assert.ok(draft.proposedContract.verify.some((v) => v.kind === "engine" && v.type === "command_exit_0" && v.command === "npm test"));
+    assert.ok(draft.proposedContract.verify.some((v) => v.kind === "attested" && v.type === "checklist"));
+    assert.equal(draft.yamlBlock.includes(fakeSecret), false);
+    assert.equal(JSON.stringify(draft).includes(fakeSecret), false);
+
+    const rtRich = parseSkillContract(draft.yamlBlock, { skillId: "schema-audit-helper" });
+    assert.equal(rtRich.hasContract, true);
+    assert.equal(rtRich.valid, true, `round-trip failed: ${(rtRich.errors || []).join("; ")}`);
+    assert.equal(rtRich.errors.length, 0);
+
+    // 2. Minimal contract-less SKILL.md — MUST NOT fabricate fake engine checks
+    const minRaw = "---\nname: plain-prose-guide\ndescription: \"Helpful writing advice for clear technical explanations.\"\n---\n\n# Plain Prose Guide\n\nKeep paragraphs focused and avoid unnecessary jargon.\n";
+    const minDraft = draftSkillContract(minRaw, { skillId: "plain-prose-guide" });
+    assert.equal(minDraft.proposedContract.verify.filter((v) => v.kind === "engine").length, 0);
+    assert.equal(minDraft.proposedContract.verify.filter((v) => v.kind === "attested").length, 1);
+    assert.ok(minDraft.validation.warnings.some((w) => w.code === "missing-anti-triggers"));
+    assert.ok(minDraft.reviewNotes.length > 0);
+    const rtMin = parseSkillContract(minDraft.yamlBlock, { skillId: "plain-prose-guide" });
+    assert.equal(rtMin.valid, true);
+    assert.equal(rtMin.errors.length, 0);
+
+    // 3. Existing-contract SKILL.md (repo's own search-first/SKILL.md)
+    const sfRaw = fs.readFileSync(path.join(REPO_ROOT, "skills", "search-first", "SKILL.md"), "utf8");
+    const existingDraft = draftSkillContract(sfRaw, { skillId: "search-first" });
+    assert.equal(existingDraft.alreadyHasContract, true);
+    assert.equal(existingDraft.existingContractValid, true);
+    assert.equal(parseSkillContract(existingDraft.yamlBlock, { skillId: "search-first" }).valid, true);
+
+    // 4. CLI preview, slug resolution & hard refusal of any write flag
+    const previewRes = runCli(["contract", "draft", richSkillPath]);
+    assert.equal(previewRes.code, 0, previewRes.stderr);
+    assert.ok(previewRes.stdout.includes("PREVIEW ONLY"));
+    assert.ok(previewRes.stdout.includes("```yaml contract"));
+
+    const jsonRes = runCli(["contract", "draft", richSkillPath, "--json"]);
+    assert.equal(jsonRes.code, 0, jsonRes.stderr);
+    const parsedJson = JSON.parse(jsonRes.stdout);
+    assert.equal(parsedJson.draftOnly, true);
+    assert.equal(parsedJson.written, false);
+    assert.equal(parsedJson.requiresHumanApproval, true);
+
+    const slugRes = runCli(["contract", "draft", "schema-audit-helper", "--json"]);
+    assert.equal(slugRes.code, 0, slugRes.stderr);
+    assert.equal(JSON.parse(slugRes.stdout).skillId, "schema-audit-helper");
+
+    for (const forbiddenArgs of [
+      ["contract", "draft", richSkillPath, "--write"],
+      ["contract", "draft", richSkillPath, "--apply"],
+      ["contract", "draft", richSkillPath, "--fix"],
+      ["contract", "draft", richSkillPath, "--in-place"],
+      ["contract", "draft", richSkillPath, "--yes"],
+      ["contract", "draft", richSkillPath, "-w"],
+      ["contract", "draft", richSkillPath, "--out", outAttemptPath]
+    ]) {
+      const badRes = runCli(forbiddenArgs);
+      assert.equal(badRes.code, 1, `expected exit 1 for ${forbiddenArgs.join(" ")}`);
+      assert.ok(/preview-only|human approval/i.test(badRes.stderr));
+    }
+
+    assert.equal(fs.existsSync(outAttemptPath), false);
+    const afterHash = crypto.createHash("sha256").update(fs.readFileSync(richSkillPath)).digest("hex");
+    assert.equal(afterHash, beforeHash, "contract draft must never modify SKILL.md");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

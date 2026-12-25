@@ -23,7 +23,7 @@ import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillUsage, rec
 import { detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
-import { lintSkillContracts, verifySkillContract, parseSkillContract, arbitrateConflicts } from "../src/contracts.mjs";
+import { lintSkillContracts, verifySkillContract, parseSkillContract, arbitrateConflicts, draftSkillContract } from "../src/contracts.mjs";
 import { evaluateJitEvent } from "../src/jit.mjs";
 import {
   recordOutcomeEvent,
@@ -224,6 +224,8 @@ Quickest Start (One Command):
   search-first read <id|path>...         CLI SKILL.md loader (single or batch; --section capsule|core|verification|full --offset N --max-chars N)
   search-first contract lint [--dir <path>] [--strict] [--json]
                                          Validate skill contracts, verify items & anti-trigger coverage
+  search-first contract draft <skill|path> [--json]
+                                         Preview-only deterministic contract draft (never writes without human approval)
   search-first verify-contract <skill> [--cwd <dir>] [--attest <id>=<evidence>] [--run-commands] [--json]
                                          Run engine checks & collect attested evidence (pass/fail/unverifiable)
   search-first jit [--error "..."] [--file "..."] [--phase "..."] [--command "..."] [--cwd <dir>] [--scope <id>] [--json]
@@ -903,8 +905,62 @@ if (cmd === "up") {
   }
 } else if (cmd === "contract") {
   const sub = args[0] || "lint";
+  if (sub === "draft") {
+    const forbiddenFlags = new Set(["--write", "--apply", "--fix", "--in-place", "--yes", "-w", "--out"]);
+    const badFlag = args.slice(1).find((a) => forbiddenFlags.has(a));
+    if (badFlag) {
+      console.error(
+        `Error: 'search-first contract draft' is preview-only and never writes to disk without human approval (rejected ${badFlag}).`
+      );
+      process.exit(1);
+    }
+    const jsonFlag = args.includes("--json");
+    const skillRef = args.slice(1).find((a) => !a.startsWith("--"));
+    if (!skillRef) {
+      console.error("Usage: search-first contract draft <skill|path> [--json]");
+      process.exit(1);
+    }
+    let skillFile = null;
+    const directAbs = path.resolve(skillRef);
+    if (fs.existsSync(directAbs)) {
+      const st = fs.statSync(directAbs);
+      if (st.isFile()) skillFile = directAbs;
+      else if (st.isDirectory() && fs.existsSync(path.join(directAbs, "SKILL.md"))) {
+        skillFile = path.join(directAbs, "SKILL.md");
+      }
+    }
+    if (!skillFile) {
+      const bm25Index = loadJsonSafe(INDEX_PATH);
+      const doc = bm25Index?.docs?.find((d) => d.id === skillRef);
+      skillFile = resolveSkillFile(skillRef, { docPath: doc?.path, homeDir: ACTIVE_HOME, cwd: process.cwd() });
+    }
+    if (!skillFile || !fs.existsSync(skillFile)) {
+      console.error(`Skill "${skillRef}" not found.`);
+      process.exit(1);
+    }
+    const rawContent = fs.readFileSync(skillFile, "utf8");
+    const skillId = path.basename(path.dirname(skillFile));
+    const draft = draftSkillContract(rawContent, { skillId, filePath: skillFile });
+    if (jsonFlag) {
+      console.log(JSON.stringify(draft, null, 2));
+    } else {
+      console.log(`# Proposed Contract Draft for "${draft.skillId}" [PREVIEW ONLY — NOT WRITTEN]`);
+      console.log(`# Source: ${draft.filePath}`);
+      if (draft.alreadyHasContract) {
+        console.log(`# Note: Skill already has a contract (valid=${draft.existingContractValid}, hash=${draft.existingContractHash || "none"})`);
+      }
+      console.log("");
+      console.log(draft.yamlBlock);
+      console.log("");
+      console.log(`Validation: valid=${draft.validation.valid} | errors=${draft.validation.errors.length} | warnings=${draft.validation.warnings.length}`);
+      for (const w of draft.validation.warnings) console.log(`  WARN | ${w.message}`);
+      for (const n of draft.reviewNotes) console.log(`  NOTE | ${n}`);
+      console.log("\nReview and approve manually before adding this block to SKILL.md.");
+    }
+    process.exit(draft.validation.valid ? 0 : 1);
+  }
   if (sub !== "lint") {
-    console.error(`Unknown contract subcommand: ${sub} (expected: lint)`);
+    console.error(`Unknown contract subcommand: ${sub} (expected: lint | draft)`);
     process.exit(1);
   }
   const strict = args.includes("--strict");

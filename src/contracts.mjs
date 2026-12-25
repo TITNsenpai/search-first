@@ -22,7 +22,8 @@ import {
   appendAuditEvent,
   readAuditEvents,
   recordCompletionEvidence,
-  redactSecretsAndPII
+  redactSecretsAndPII,
+  containsRawSecret
 } from "./security.mjs";
 import {
   normalizeText,
@@ -1856,5 +1857,530 @@ export function arbitrateConflicts(loadedSkills = [], { rulesConfig = null, team
     resolved,
     unresolved,
     humanQuestion: unresolved.length > 0 ? unresolved[0].humanQuestion : null
+  };
+}
+
+// ============================================================================
+// Phase 3 — Deterministic Preview-Only Contract Draft Generator
+// ============================================================================
+
+const DRAFT_NEG_HEADING_RE =
+  /^(?:when\s+not\s+to\s+use|not\s+for|do\s+not\s+use|don'?t\s+use|anti[- ]triggers?|out\s+of\s+scope|non[- ]goals?|exclusions?)/i;
+const DRAFT_POS_HEADING_RE = /^(?:when\s+to\s+use|triggers?|use\s+cases?|applies\s+when)/i;
+const DRAFT_REQ_HEADING_RE = /^(?:prerequisites?|requirements?|dependencies|inputs?)/i;
+const DRAFT_PROD_HEADING_RE = /^(?:outputs?|produces?|deliverables?|artifacts?)/i;
+const DRAFT_VERIFY_HEADING_RE = /^(?:verification|verify|testing|tests?|checklist|acceptance\s+criteria)/i;
+
+const DRAFT_KNOWN_EXTS = new Set([
+  ".sql", ".rules", ".svg", ".json", ".yaml", ".yml", ".prisma", ".ts", ".tsx",
+  ".js", ".mjs", ".cjs", ".py", ".go", ".rs", ".swift", ".kt", ".dart", ".md",
+  ".pdf", ".docx", ".xlsx", ".pptx", ".css", ".html", ".sh", ".toml", ".graphql",
+  ".gql", ".csv", ".xml", ".godot", ".pdb", ".glb", ".glsl"
+]);
+
+const DRAFT_IGNORED_FILES = new Set([
+  "skill.md", "readme.md", "changelog.md", "license.md", "contributing.md",
+  "agents.md", "claude.md", "gemini.md", "package.json", "package-lock.json",
+  "tsconfig.json", "pnpm-lock.yaml", "yarn.lock"
+]);
+
+const DRAFT_KNOWN_ERRORS = [
+  "TypeError:", "ReferenceError:", "SyntaxError:", "RangeError:", "AssertionError",
+  "PERMISSION_DENIED", "ENOENT", "ECONNREFUSED", "SQLITE_ERROR",
+  "401 Unauthorized", "403 Forbidden", "500 Internal"
+];
+
+const DRAFT_KNOWN_TOOLS = [
+  "git", "node", "npm", "pnpm", "yarn", "bun", "python", "python3", "pytest",
+  "psql", "docker", "kubectl", "terraform", "firebase", "flutter", "dart",
+  "cargo", "go", "gh", "curl", "jq", "ffmpeg", "aws", "gcloud", "tsc", "eslint"
+];
+
+const DRAFT_DOMAIN_SIGNAL_MAP = [
+  ["postgres", "postgres"], ["postgresql", "postgres"], ["sql", "sql"],
+  ["firestore", "firestore"], ["firebase", "firebase"], ["svg", "design"],
+  ["logo", "logo"], ["test", "testing"], ["tdd", "testing"], ["vitest", "testing"],
+  ["jest", "testing"], ["pytest", "testing"], ["security", "security"],
+  ["hmac", "security"], ["docker", "devops"], ["kubernetes", "devops"],
+  ["react", "frontend"], ["nextjs", "frontend"], ["migration", "migration"],
+  ["prisma", "prisma"], ["openapi", "api"], ["swagger", "api"],
+  ["graphql", "graphql"], ["csv", "csv"], ["yaml", "yaml"]
+];
+
+const DRAFT_SAFE_VERIFY_CMD_RE =
+  /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|check|build)(?::[a-z0-9_-]+)?|node\s+(?:--[a-z-]+(?:=\S+)?\s+)*(?:--test|--check)\b|npx\s+(?:vitest|jest|tsc|eslint)\b|pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|go\s+test\b|cargo\s+(?:test|check)\b|flutter\s+(?:test|analyze)\b|dart\s+(?:test|analyze)\b|tsc\s+--noEmit\b)/i;
+
+function extractDraftFrontmatter(rawText) {
+  const text = String(rawText || "").replace(/^\uFEFF/, "");
+  const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!fmMatch) return { name: "", description: "", tags: [], body: text };
+  const block = fmMatch[1];
+  const body = text.slice(fmMatch[0].length);
+  const nameMatch = block.match(/^name:\s*["']?([^"'\r\n]+)["']?/m);
+  const name = nameMatch ? nameMatch[1].trim() : "";
+
+  let description = "";
+  const descMatch = block.match(/^description:\s*(.*)$/m);
+  if (descMatch) {
+    const val = descMatch[1].trim();
+    if (val === ">" || val === ">-" || val === "|" || val === "|-" || val === "") {
+      const rest = block.slice(descMatch.index + descMatch[0].length).split(/\r?\n/);
+      const collected = [];
+      for (const line of rest) {
+        if (!line.trim()) continue;
+        if (/^\s+/.test(line)) collected.push(line.trim());
+        else break;
+      }
+      description = collected.join(" ");
+    } else {
+      description = val.replace(/^["']|["']$/g, "").trim();
+    }
+  }
+
+  const tags = [];
+  const lines = block.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const tm = lines[i].match(/^(?:tags|categories|category):\s*(.*)$/i);
+    if (!tm) continue;
+    const inline = tm[1].trim();
+    if (inline) {
+      const unwrapped = inline.startsWith("[") && inline.endsWith("]") ? inline.slice(1, -1) : inline;
+      for (const part of unwrapped.split(",")) {
+        const clean = part.trim().replace(/^["']|["']$/g, "").trim();
+        if (clean && !tags.includes(clean)) tags.push(clean);
+      }
+    } else {
+      for (let j = i + 1; j < lines.length; j++) {
+        const item = lines[j].match(/^\s+-\s+(.+)$/);
+        if (item) {
+          const clean = item[1].trim().replace(/^["']|["']$/g, "").trim();
+          if (clean && !tags.includes(clean)) tags.push(clean);
+        } else if (lines[j].trim()) {
+          break;
+        }
+      }
+    }
+  }
+  return { name, description, tags, body };
+}
+
+function stripExistingContractFences(body) {
+  return String(body || "").replace(
+    /^```[ \t]*(?:(?:yaml|yml|json)[ \t]+contract|contract)[ \t]*\r?\n[\s\S]*?\r?\n```[ \t]*$/gim,
+    ""
+  );
+}
+
+function parseDraftSections(body) {
+  const sections = [{ heading: "", lower: "", lines: [] }];
+  let current = sections[0];
+  let inFence = false;
+  for (const line of String(body || "").split(/\r?\n/)) {
+    if (/^```/.test(line.trim())) {
+      inFence = !inFence;
+      current.lines.push(line);
+      continue;
+    }
+    if (!inFence) {
+      const hm = line.match(/^#{2,3}\s+(.+)$/);
+      if (hm) {
+        const heading = hm[1].trim();
+        current = { heading, lower: heading.toLowerCase(), lines: [] };
+        sections.push(current);
+        continue;
+      }
+    }
+    current.lines.push(line);
+  }
+  return sections;
+}
+
+function pushUniqueCapped(arr, val, maxLen) {
+  const clean = redactSecretsAndPII(String(val || "")).trim();
+  if (!clean || arr.length >= maxLen) return;
+  const lower = clean.toLowerCase();
+  if (!arr.some((x) => x.toLowerCase() === lower)) arr.push(clean);
+}
+
+function extractDraftFileNames(text, { includeIgnored = false } = {}) {
+  const found = [];
+  const src = String(text || "");
+  const backtickMatches = src.matchAll(/`([A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8})`/g);
+  for (const m of backtickMatches) {
+    const fn = m[1];
+    const lower = fn.toLowerCase();
+    const ext = lower.slice(lower.lastIndexOf("."));
+    if (!DRAFT_KNOWN_EXTS.has(ext)) continue;
+    if (!includeIgnored && DRAFT_IGNORED_FILES.has(lower)) continue;
+    if (fn.includes("..") || fn.includes("/") || fn.includes("\\")) continue;
+    if (!found.includes(fn)) found.push(fn);
+  }
+  if (/\bDockerfile\b/.test(src) && !found.includes("Dockerfile")) found.push("Dockerfile");
+  return found;
+}
+
+function extractDraftExtensions(text) {
+  const exts = [];
+  for (const m of String(text || "").matchAll(/(?:^|[\s(`"'/,])(\.[a-z][a-z0-9]{1,7})\b/gi)) {
+    const ext = m[1].toLowerCase();
+    if (DRAFT_KNOWN_EXTS.has(ext) && !exts.includes(ext)) exts.push(ext);
+  }
+  return exts;
+}
+
+function extractNegativePhrases(text) {
+  const out = [];
+  const lines = String(text || "").split(/\r?\n/);
+  for (const rawLine of lines) {
+    if (containsRawSecret(rawLine)) continue;
+    const cleaned = rawLine
+      .replace(/^\s*[-*•]\s+/, "")
+      .replace(/^\s*\*\*(?:when\s+not\s+to\s+use|not\s+for|do\s+not\s+use)\*\*[:\s-]*/i, "")
+      .replace(/^\s*(?:do\s+not|don'?t)\s+use(?:\s+(?:this\s+skill\s+)?(?:for|when|with|on))?[:\s-]*/i, "")
+      .replace(/^\s*(?:not\s+for|avoid(?:\s+using)?(?:\s+for)?)[:\s-]*/i, "")
+      .replace(/[.!?]+$/, "")
+      .trim();
+    if (!cleaned || cleaned.length < 3 || cleaned.startsWith("```")) continue;
+    const parts = cleaned.split(/\s*(?:,|;|\bor\b|،|أو)\s*/i);
+    for (const part of parts) {
+      const phrase = part.replace(/^["'`]+|["'`]+$/g, "").replace(/^(?:the|a|an)\s+/i, "").trim();
+      if (phrase.length >= 3 && phrase.length <= 48) {
+        pushUniqueCapped(out, phrase, 6);
+      }
+    }
+  }
+  return out;
+}
+
+function extractInlineNegativeClauses(text) {
+  const out = [];
+  const re = /(?:do\s+not\s+use|don'?t\s+use|when\s+not\s+to\s+use|not\s+for)\s+(?:this\s+skill\s+)?(?:for|when|with|on|:)\s*([^\n.]+)/gi;
+  let m;
+  while ((m = re.exec(String(text || ""))) !== null) {
+    if (containsRawSecret(m[0])) continue;
+    for (const p of extractNegativePhrases(m[1])) {
+      pushUniqueCapped(out, p, 6);
+    }
+  }
+  return out;
+}
+
+function slugifyCheckId(prefix, label, seenIds) {
+  const base = `${prefix}-${String(label || "check").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 28) || "item"}`;
+  let id = base;
+  let n = 2;
+  while (seenIds.has(id)) {
+    id = `${base}-${n++}`;
+  }
+  seenIds.add(id);
+  return id;
+}
+
+/**
+ * Serializes a normalized contract object into a canonical fenced ```yaml contract block
+ * using JSON.stringify quoting so special chars, regexes, and Arabic text round-trip losslessly.
+ */
+export function serializeContractYamlBlock(contract) {
+  const c = contract || {};
+  const fmtArr = (arr) => `[${(Array.isArray(arr) ? arr : []).map((x) => JSON.stringify(String(x))).join(", ")}]`;
+  const lines = [
+    "```yaml contract",
+    `version: ${JSON.stringify(String(c.version || "1.0"))}`,
+    `precedence: ${Number.isFinite(Number(c.precedence)) ? Number(c.precedence) : 50}`,
+    "triggers:",
+    `  keywords: ${fmtArr(c.triggers?.keywords)}`,
+    `  file_types: ${fmtArr(c.triggers?.file_types)}`,
+    `  error_patterns: ${fmtArr(c.triggers?.error_patterns)}`,
+    `  signals: ${fmtArr(c.triggers?.signals)}`,
+    "anti_triggers:",
+    `  keywords: ${fmtArr(c.anti_triggers?.keywords)}`,
+    `  file_types: ${fmtArr(c.anti_triggers?.file_types)}`,
+    `  patterns: ${fmtArr(c.anti_triggers?.patterns)}`,
+    "requires:",
+    `  files: ${fmtArr(c.requires?.files)}`,
+    `  tools: ${fmtArr(c.requires?.tools)}`,
+    `  permissions: ${fmtArr(c.requires?.permissions)}`,
+    `  skills: ${fmtArr(c.requires?.skills)}`,
+    "produces:",
+    `  files: ${fmtArr(c.produces?.files)}`,
+    `  artifacts: ${fmtArr(c.produces?.artifacts)}`,
+    "verify:"
+  ];
+  const verifyItems = Array.isArray(c.verify) ? c.verify : [];
+  if (verifyItems.length === 0) {
+    lines[lines.length - 1] = "verify: []";
+  } else {
+    for (const v of verifyItems) {
+      lines.push(`  - id: ${JSON.stringify(String(v.id))}`);
+      lines.push(`    kind: ${JSON.stringify(String(v.kind))}`);
+      lines.push(`    type: ${JSON.stringify(String(v.type))}`);
+      if (v.required === false) lines.push("    required: false");
+      if (v.path) lines.push(`    path: ${JSON.stringify(String(v.path))}`);
+      if (v.command) lines.push(`    command: ${JSON.stringify(String(v.command))}`);
+      if (v.pattern) lines.push(`    pattern: ${JSON.stringify(String(v.pattern))}`);
+      if (v.prompt) lines.push(`    prompt: ${JSON.stringify(String(v.prompt))}`);
+    }
+  }
+  const conflicts = Array.isArray(c.conflicts) ? c.conflicts : [];
+  if (conflicts.length === 0) {
+    lines.push("conflicts: []");
+  } else {
+    lines.push("conflicts:");
+    for (const cf of conflicts) {
+      lines.push(`  - with: ${JSON.stringify(String(cf.with))}`);
+      if (cf.reason) lines.push(`    reason: ${JSON.stringify(String(cf.reason))}`);
+      lines.push(`    precedence: ${JSON.stringify(String(cf.precedence || "unresolved"))}`);
+    }
+  }
+  lines.push("```");
+  return lines.join("\n");
+}
+
+/**
+ * Pure, preview-only deterministic contract drafter.
+ * Extracts lexical/structural clauses from a SKILL.md string without modifying disk,
+ * never fabricates engine checks, and redacts any raw secrets encountered in source prose.
+ */
+export function draftSkillContract(rawContent, { skillId = null, filePath = null } = {}) {
+  const raw = String(rawContent || "");
+  const fm = extractDraftFrontmatter(raw);
+  const resolvedId = skillId || fm.name || (filePath ? path.basename(path.dirname(filePath)) : "draft-skill");
+  const existing = parseSkillContract(raw, { skillId: resolvedId, filePath });
+
+  const cleanBody = stripExistingContractFences(fm.body);
+  const sections = parseDraftSections(cleanBody);
+  const posTextParts = [fm.description];
+  const negTextParts = [];
+  const reqTextParts = [];
+  const prodTextParts = [];
+  const verifySections = [];
+
+  for (const sec of sections) {
+    const joined = sec.lines.join("\n");
+    if (sec.lower && DRAFT_NEG_HEADING_RE.test(sec.lower)) {
+      negTextParts.push(joined);
+    } else {
+      if (sec.lower && DRAFT_POS_HEADING_RE.test(sec.lower)) posTextParts.push(joined);
+      if (sec.lower && DRAFT_REQ_HEADING_RE.test(sec.lower)) reqTextParts.push(joined);
+      if (sec.lower && DRAFT_PROD_HEADING_RE.test(sec.lower)) prodTextParts.push(joined);
+      if (sec.lower && DRAFT_VERIFY_HEADING_RE.test(sec.lower)) verifySections.push(sec);
+      // Still scan non-negative sections for inline "Do NOT use..." clauses
+      const inlineNegs = extractInlineNegativeClauses(joined);
+      if (inlineNegs.length > 0) negTextParts.push(inlineNegs.join("\n"));
+    }
+  }
+  for (const inlineNeg of extractInlineNegativeClauses(fm.description)) {
+    negTextParts.push(inlineNeg);
+  }
+
+  const positiveCombined = [fm.name, fm.description, ...fm.tags, ...sections.filter((s) => !(s.lower && DRAFT_NEG_HEADING_RE.test(s.lower))).map((s) => s.lines.join("\n"))].join("\n");
+  const posNoSecrets = positiveCombined.split(/\r?\n/).filter((l) => !containsRawSecret(l)).join("\n");
+  const reqCombined = reqTextParts.join("\n").split(/\r?\n/).filter((l) => !containsRawSecret(l)).join("\n");
+  const prodCombined = prodTextParts.join("\n").split(/\r?\n/).filter((l) => !containsRawSecret(l)).join("\n");
+  const negCombined = negTextParts.join("\n");
+
+  // 1. Triggers
+  const triggerKeywords = [];
+  const idPhrase = resolvedId.replace(/[-_]+/g, " ").trim();
+  if (idPhrase.length >= 3) pushUniqueCapped(triggerKeywords, idPhrase, 8);
+  for (const t of fm.tags) pushUniqueCapped(triggerKeywords, t, 8);
+
+  const posBullets = [];
+  for (const part of posTextParts) {
+    for (const line of String(part || "").split(/\r?\n/)) {
+      if (containsRawSecret(line)) continue;
+      const bm = line.match(/^\s*[-*•]\s+(.+)$/);
+      if (bm) {
+        const cleaned = bm[1].replace(/`/g, "").replace(/[.!?]+$/, "").trim();
+        if (cleaned.length >= 4 && cleaned.length <= 64) posBullets.push(cleaned);
+      }
+    }
+  }
+  for (const b of posBullets) pushUniqueCapped(triggerKeywords, b, 8);
+
+  const triggerFileTypes = [];
+  for (const fn of extractDraftFileNames(prodCombined)) pushUniqueCapped(triggerFileTypes, fn, 6);
+  for (const ext of extractDraftExtensions(posNoSecrets)) pushUniqueCapped(triggerFileTypes, ext, 6);
+  for (const fn of extractDraftFileNames(reqCombined)) pushUniqueCapped(triggerFileTypes, fn, 6);
+
+  const triggerErrors = [];
+  for (const errTok of DRAFT_KNOWN_ERRORS) {
+    if (posNoSecrets.includes(errTok) && isSafeRegexPattern(errTok)) {
+      pushUniqueCapped(triggerErrors, errTok, 4);
+    }
+  }
+
+  const triggerSignals = [];
+  const lowerPos = posNoSecrets.toLowerCase();
+  for (const t of fm.tags) pushUniqueCapped(triggerSignals, t.toLowerCase(), 5);
+  for (const [needle, sig] of DRAFT_DOMAIN_SIGNAL_MAP) {
+    if (lowerPos.includes(needle)) pushUniqueCapped(triggerSignals, sig, 5);
+  }
+
+  // 2. Anti-triggers (only from explicit negative sections / inline clauses)
+  const antiKeywords = extractNegativePhrases(negCombined);
+  const antiFileTypes = extractDraftExtensions(negCombined).slice(0, 4);
+
+  // 3. Requires
+  const reqFiles = extractDraftFileNames(reqCombined).slice(0, 4);
+  const reqTools = [];
+  for (const tool of DRAFT_KNOWN_TOOLS) {
+    const toolRe = new RegExp(`(?:\`${tool}\`|\\b${tool}\\s+CLI\\b)`, "i");
+    if (toolRe.test(reqCombined)) pushUniqueCapped(reqTools, tool, 6);
+  }
+
+  // 4. Produces (concrete files only from Outputs/Produces sections or explicit create/write/generate clauses)
+  const producedFiles = [];
+  for (const fn of extractDraftFileNames(prodCombined)) {
+    pushUniqueCapped(producedFiles, fn, 6);
+  }
+  const explicitWriteRe = /\b(?:create|write|writes|generate|generates|emit|emits|output|outputs)\s+`([A-Za-z0-9._-]+\.[A-Za-z0-9]{1,8})`/gi;
+  let wm;
+  while ((wm = explicitWriteRe.exec(posNoSecrets)) !== null) {
+    const fn = wm[1];
+    const lower = fn.toLowerCase();
+    const ext = lower.slice(lower.lastIndexOf("."));
+    if (DRAFT_KNOWN_EXTS.has(ext) && !DRAFT_IGNORED_FILES.has(lower) && !fn.includes("..")) {
+      pushUniqueCapped(producedFiles, fn, 6);
+    }
+  }
+
+  // 5. Verify (strictly real engine checks from concrete files/commands + honest attested checklists)
+  const verify = [];
+  const seenVerifyIds = new Set();
+
+  for (const pf of producedFiles) {
+    const isJson = pf.toLowerCase().endsWith(".json");
+    verify.push({
+      id: slugifyCheckId(isJson ? "valid-json" : "file", pf, seenVerifyIds),
+      kind: "engine",
+      type: isJson ? "json_valid" : "file_exists",
+      path: pf,
+      required: true
+    });
+  }
+
+  const seenCmds = new Set();
+  for (const sec of verifySections) {
+    let inBash = false;
+    for (const rawLine of sec.lines) {
+      const trimmed = rawLine.trim();
+      if (/^```/.test(trimmed)) {
+        inBash = !inBash && /^```(?:bash|sh|shell|powershell|ps1|zsh|cmd)?\s*$/i.test(trimmed);
+        continue;
+      }
+      if (!inBash) continue;
+      if (!trimmed || trimmed.startsWith("#") || trimmed.includes("<") || trimmed.includes("..")) continue;
+      if (containsRawSecret(trimmed)) continue;
+      if (!DRAFT_SAFE_VERIFY_CMD_RE.test(trimmed)) continue;
+      if (evaluateDestructiveToolCall("Bash", trimmed).blocked) continue;
+      if (seenCmds.has(trimmed) || seenCmds.size >= 3) continue;
+      seenCmds.add(trimmed);
+      verify.push({
+        id: slugifyCheckId("cmd", trimmed, seenVerifyIds),
+        kind: "engine",
+        type: "command_exit_0",
+        command: trimmed,
+        required: true
+      });
+    }
+  }
+
+  const checklistPrompts = [];
+  for (const sec of verifySections) {
+    for (const rawLine of sec.lines) {
+      if (containsRawSecret(rawLine)) continue;
+      const bm = rawLine.match(/^\s*(?:[-*•]|\d+\.)\s+(.+)$/);
+      if (!bm) continue;
+      const text = redactSecretsAndPII(bm[1].replace(/`/g, "")).trim();
+      if (text.length >= 8 && text.length <= 180) pushUniqueCapped(checklistPrompts, text, 3);
+    }
+  }
+  for (const prompt of checklistPrompts) {
+    verify.push({
+      id: slugifyCheckId("attested", prompt.split(/\s+/).slice(0, 3).join("-"), seenVerifyIds),
+      kind: "attested",
+      type: "checklist",
+      prompt,
+      required: true
+    });
+  }
+
+  if (verify.length === 0) {
+    verify.push({
+      id: slugifyCheckId("attested", "outputs-reviewed", seenVerifyIds),
+      kind: "attested",
+      type: "checklist",
+      prompt: `Confirm outputs and instructions from "${resolvedId}" were checked with concrete evidence before claiming completion.`,
+      required: true
+    });
+  }
+
+  const candidateContract = {
+    version: "1.0",
+    precedence: 50,
+    triggers: {
+      keywords: triggerKeywords,
+      file_types: triggerFileTypes,
+      error_patterns: triggerErrors,
+      signals: triggerSignals
+    },
+    anti_triggers: {
+      keywords: antiKeywords,
+      file_types: antiFileTypes,
+      patterns: []
+    },
+    requires: {
+      files: reqFiles,
+      tools: reqTools,
+      permissions: [],
+      skills: []
+    },
+    produces: {
+      files: producedFiles,
+      artifacts: []
+    },
+    verify,
+    conflicts: []
+  };
+
+  const checked = validateContract(candidateContract, { skillId: resolvedId });
+  const yamlBlock = serializeContractYamlBlock(checked.contract);
+  const roundTrip = parseSkillContract(yamlBlock, { skillId: resolvedId, filePath });
+
+  const reviewNotes = [];
+  if (existing.hasContract) {
+    reviewNotes.push(
+      `Skill already declares a contract (valid=${existing.valid}, hash=${existing.contractHash || "none"}); preview below is generated strictly from documentation prose.`
+    );
+  }
+  if (antiKeywords.length === 0 && antiFileTypes.length === 0) {
+    reviewNotes.push("No negative/exclusion clauses found in SKILL.md; add anti_triggers manually to prevent false activations.");
+  }
+  if (verify.filter((v) => v.kind === "engine").length === 0) {
+    reviewNotes.push("No concrete output files or safe test commands found; no engine checks were fabricated (attested checklist only).");
+  }
+  if (raw !== raw.split(/\r?\n/).filter((l) => !containsRawSecret(l)).join("\n")) {
+    reviewNotes.push("One or more lines containing raw secrets were skipped during extraction.");
+  }
+  reviewNotes.push("Preview only — review triggers, anti_triggers, and verify checks before pasting into SKILL.md.");
+
+  return {
+    skillId: resolvedId,
+    filePath: filePath || null,
+    draftOnly: true,
+    written: false,
+    requiresHumanApproval: true,
+    alreadyHasContract: existing.hasContract,
+    existingContractValid: existing.hasContract ? existing.valid : null,
+    existingContractHash: existing.hasContract ? existing.contractHash : null,
+    proposedContract: checked.contract,
+    yamlBlock,
+    validation: {
+      valid: roundTrip.valid && checked.valid,
+      errors: [...checked.errors, ...roundTrip.errors].filter((v, i, a) => a.indexOf(v) === i),
+      warnings: checked.warnings
+    },
+    reviewNotes
   };
 }
