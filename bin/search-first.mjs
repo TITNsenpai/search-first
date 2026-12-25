@@ -7,7 +7,7 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import { scanCapabilities, scanWorkspaceOverlay, buildFastPathMap } from "../src/indexer.mjs";
 import { matchCapabilities } from "../src/matcher.mjs";
 import {
@@ -263,7 +263,7 @@ Commands:
   search-first install [--dry-run]       Install globally across 9 detected AI coding agents
   search-first uninstall [--dry-run]     Remove search-first cleanly
   search-first test "<prompt>" [--explain] Dry-run 4-lane matcher + Phase 1/2 scoping & score breakdown
-  search-first eval [--holdout] [--explain]  Run bilingual & ecosystem benchmark + latency/token scorecard
+  search-first eval [--holdout] [--explain] [--activation [--dry-run]]  Run benchmark or 3-setup activation bench
   search-first doctor                    Check installation, live hook probes & index health
   search-first miss "<prompt>" --expected <skill>   Log miss AND auto-learn rule immediately
   search-first reject <skill>            Penalize a noisy skill in habit memory
@@ -429,6 +429,11 @@ if (cmd === "up") {
     console.log(JSON.stringify(res, null, 2));
   }
 } else if (cmd === "eval") {
+  if (args.includes("--activation")) {
+    const benchMod = await import(pathToFileURL(path.join(REPO_ROOT, "evals", "run-activation-bench.mjs")).href);
+    await benchMod.runActivationBenchCli(args.filter((a) => a !== "--activation"), { repoRoot: REPO_ROOT });
+    process.exit(0);
+  }
   const explain = args.includes("--explain");
   const holdout = args.includes("--holdout");
   const noFeedback = args.includes("--no-feedback");

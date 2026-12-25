@@ -25,6 +25,8 @@
     "evals/benchmark.json",
     "evals/holdout.json",
     "evals/holdout_v2.json",
+    "evals/activation-bench.json",
+    "evals/run-activation-bench.mjs",
     "evals/fixtures/",
     "README.md",
     "README.ar.md",
@@ -48,7 +50,8 @@
     "doctor": "node ./bin/search-first.mjs doctor",
     "contract:lint": "node ./bin/search-first.mjs contract lint",
     "roi": "node ./bin/search-first.mjs roi",
-    "eval:holdout": "node ./bin/search-first.mjs eval --file evals/holdout.json"
+    "eval:holdout": "node ./bin/search-first.mjs eval --file evals/holdout.json",
+    "eval:activation": "node ./bin/search-first.mjs eval --activation --dry-run"
   },
   "engines": {
     "node": ">=18.0.0"

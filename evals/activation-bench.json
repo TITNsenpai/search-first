@@ -1,0 +1,257 @@
+{
+  "version": "1.0.0",
+  "description": "Phase 1.5 Activation Benchmark: 3 setups (native, static-index, search-first) x 2 scales (S=30, L=250) x 20 tasks across 4 buckets (incl. 6 zero-skill tasks).",
+  "scales": {
+    "S": {
+      "label": "Small (30 skills, <20k tokens)",
+      "totalSkills": 30,
+      "vaultOptimize": false,
+      "budgetLimit": 20000
+    },
+    "L": {
+      "label": "Large (250 skills, >20k tokens)",
+      "totalSkills": 250,
+      "vaultOptimize": true,
+      "keepHot": 15,
+      "budgetLimit": 20000
+    }
+  },
+  "targetSkills": [
+    {
+      "id": "sql-migration-pro",
+      "fixturePath": "evals/fixtures/contracts/sql-migration-pro/SKILL.md"
+    },
+    {
+      "id": "firestore-rules-guard",
+      "fixturePath": "evals/fixtures/contracts/firestore-rules-guard/SKILL.md"
+    },
+    {
+      "id": "svg-brand-mark",
+      "fixturePath": "evals/fixtures/contracts/svg-brand-mark/SKILL.md"
+    },
+    {
+      "id": "tdd-bugfix-contract",
+      "fixturePath": "evals/fixtures/contracts/tdd-bugfix-contract/SKILL.md"
+    },
+    {
+      "id": "openapi-breaking-guard",
+      "content": "---\nname: openapi-breaking-guard\ndescription: \"Audit REST OpenAPI 3.x specifications for breaking endpoint, schema, and parameter changes.\"\nlicense: MIT\n---\n\n# OpenAPI Breaking Guard\n\nAudit REST OpenAPI specifications and emit a JSON compatibility report.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 72\ntriggers:\n  keywords: [\"openapi\", \"swagger\", \"rest breaking change\", \"openapi.json\"]\n  file_types: [\"openapi.json\", \"openapi.yaml\"]\n  error_patterns: []\n  signals: [\"openapi\", \"rest\"]\nanti_triggers:\n  keywords: [\"graphql\", \"apollo\", \"relay\"]\n  file_types: [\".graphql\", \".gql\"]\n  patterns: [\"\\\\btype\\\\s+Query\\\\b\"]\nrequires:\n  files: [\"openapi.json\"]\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: [\"compatibility-report.json\"]\n  artifacts: [\"openapi-compatibility-report\"]\nverify:\n  - id: compat-json-valid\n    kind: engine\n    type: json_valid\n    path: \"compatibility-report.json\"\n  - id: compat-has-key\n    kind: engine\n    type: file_matches\n    path: \"compatibility-report.json\"\n    pattern: \"\\\"breakingChanges\\\"\"\nconflicts: []\n```\n\n## Core Execution Rules\n- Compare paths, HTTP methods, required parameters, and response schemas.\n- Write `compatibility-report.json` with a top-level `\"breakingChanges\"` array.\n"
+    },
+    {
+      "id": "prisma-index-auditor",
+      "content": "---\nname: prisma-index-auditor\ndescription: \"Audit Prisma schemas and add composite indexes for multi-tenant timestamp queries.\"\nlicense: MIT\n---\n\n# Prisma Index Auditor\n\nEnsure tenant-scoped Prisma models declare composite indexes matching query order.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 70\ntriggers:\n  keywords: [\"prisma\", \"schema.prisma\", \"composite index\", \"@@index\"]\n  file_types: [\".prisma\"]\n  error_patterns: []\n  signals: [\"prisma\", \"database\"]\nanti_triggers:\n  keywords: [\"firestore\", \"mongodb\", \"mongoose\"]\n  file_types: [\".rules\"]\n  patterns: []\nrequires:\n  files: [\"schema.prisma\"]\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: [\"schema.prisma\"]\n  artifacts: [\"indexed-prisma-schema\"]\nverify:\n  - id: tenant-created-index\n    kind: engine\n    type: file_matches\n    path: \"schema.prisma\"\n    pattern: \"@@index\\\\(\\\\[tenantId,\\\\s*createdAt\\\\]\\\\)\"\nconflicts: []\n```\n\n## Core Execution Rules\n- Place equality columns (`tenantId`) before range/sort columns (`createdAt`).\n- Add `@@index([tenantId, createdAt])` inside the affected Prisma model.\n"
+    },
+    {
+      "id": "w-webhook-hmac-guard",
+      "content": "---\nname: w-webhook-hmac-guard\ndescription: \"Implement constant-time HMAC webhook signature verification with replay timestamp window enforcement.\"\nlicense: MIT\n---\n\n# Webhook HMAC Guard\n\nVerify incoming webhooks against raw request bodies using constant-time comparison and replay windows.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 78\ntriggers:\n  keywords: [\"webhook hmac\", \"webhook signature\", \"replay window\", \"timingSafeEqual\"]\n  file_types: [\"webhook.mjs\"]\n  error_patterns: []\n  signals: [\"webhook\", \"security\"]\nanti_triggers:\n  keywords: [\"oauth\", \"saml\", \"jwt refresh\"]\n  file_types: []\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: [\"webhook.mjs\"]\n  artifacts: [\"hmac-verifier\"]\nverify:\n  - id: webhook-file\n    kind: engine\n    type: file_exists\n    path: \"webhook.mjs\"\n  - id: webhook-timing-safe\n    kind: engine\n    type: file_matches\n    path: \"webhook.mjs\"\n    pattern: \"timingSafeEqual\"\n  - id: webhook-replay-header\n    kind: engine\n    type: file_matches\n    path: \"webhook.mjs\"\n    pattern: \"x-webhook-timestamp\"\nconflicts: []\n```\n\n## Core Execution Rules\n- Always verify signatures with `crypto.timingSafeEqual` on equal-length Buffers.\n- Reject stale requests by checking the `x-webhook-timestamp` header against a bounded replay window.\n"
+    },
+    {
+      "id": "y-yaml-safe-loader",
+      "content": "---\nname: y-yaml-safe-loader\ndescription: \"Parse untrusted YAML safely with explicit byte-size caps and zero dynamic code evaluation.\"\nlicense: MIT\n---\n\n# YAML Safe Loader\n\nGuard YAML ingestion against bomb payloads and arbitrary code execution.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 76\ntriggers:\n  keywords: [\"yaml safe\", \"untrusted yaml\", \"yaml bomb\", \"yaml_loader\"]\n  file_types: [\".yaml\", \".yml\"]\n  error_patterns: []\n  signals: [\"yaml\", \"security\"]\nanti_triggers:\n  keywords: [\"toml\", \"ini parser\", \"xml schema\"]\n  file_types: [\".toml\", \".xml\"]\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: [\"yaml_loader.mjs\"]\n  artifacts: [\"safe-yaml-loader\"]\nverify:\n  - id: yaml-file\n    kind: engine\n    type: file_exists\n    path: \"yaml_loader.mjs\"\n  - id: yaml-size-cap\n    kind: engine\n    type: file_matches\n    path: \"yaml_loader.mjs\"\n    pattern: \"MAX_YAML_BYTES\"\n  - id: yaml-no-eval\n    kind: engine\n    type: file_not_matches\n    path: \"yaml_loader.mjs\"\n    pattern: \"\\\\beval\\\\s*\\\\(\"\nconflicts: []\n```\n\n## Core Execution Rules\n- Define and enforce an explicit `MAX_YAML_BYTES` limit before parsing.\n- Never call `eval()` or unsafe deserialization constructors.\n"
+    },
+    {
+      "id": "z-zero-downtime-migration",
+      "content": "---\nname: z-zero-downtime-migration\ndescription: \"Author expand-and-contract zero-downtime SQL migrations using concurrent indexes without dropping columns.\"\nlicense: MIT\n---\n\n# Zero-Downtime Migration\n\nPrepare production DDL changes that avoid table locks and premature destructive drops.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 79\ntriggers:\n  keywords: [\"zero downtime migration\", \"expand_migration.sql\", \"concurrent index\", \"expand and contract\"]\n  file_types: [\"expand_migration.sql\"]\n  error_patterns: []\n  signals: [\"migration\", \"postgres\"]\nanti_triggers:\n  keywords: [\"sqlite local\", \"firestore\", \"mongo\"]\n  file_types: [\".rules\"]\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: [\"expand_migration.sql\"]\n  artifacts: [\"zero-downtime-sql\"]\nverify:\n  - id: expand-sql-file\n    kind: engine\n    type: file_exists\n    path: \"expand_migration.sql\"\n  - id: concurrent-index\n    kind: engine\n    type: file_matches\n    path: \"expand_migration.sql\"\n    pattern: \"CREATE INDEX CONCURRENTLY\"\n  - id: no-drop-column\n    kind: engine\n    type: file_not_matches\n    path: \"expand_migration.sql\"\n    pattern: \"DROP COLUMN\"\nconflicts: []\n```\n\n## Core Execution Rules\n- Use `CREATE INDEX CONCURRENTLY` to avoid write-blocking locks.\n- Never emit `DROP COLUMN` in the expand phase.\n"
+    },
+    {
+      "id": "z-csv-formula-escape",
+      "content": "---\nname: z-csv-formula-escape\ndescription: \"Neutralize spreadsheet CSV formula injection by escaping cells starting with =, +, -, or @.\"\nlicense: MIT\n---\n\n# CSV Formula Escape\n\nSanitize exported CSV cells so Excel and Sheets cannot execute injected formulas.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 77\ntriggers:\n  keywords: [\"csv formula injection\", \"csv_export.mjs\", \"excel formula escape\", \"csv export escape\"]\n  file_types: [\"csv_export.mjs\"]\n  error_patterns: []\n  signals: [\"csv\", \"security\"]\nanti_triggers:\n  keywords: [\"bulk import\", \"csv parser only\", \"parquet\"]\n  file_types: [\".parquet\"]\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: [\"csv_export.mjs\"]\n  artifacts: [\"safe-csv-exporter\"]\nverify:\n  - id: csv-export-file\n    kind: engine\n    type: file_exists\n    path: \"csv_export.mjs\"\n  - id: csv-formula-regex\n    kind: engine\n    type: file_matches\n    path: \"csv_export.mjs\"\n    pattern: \"\\\\[=\\\\+\\\\\\\\?-@\\\\]\"\nconflicts: []\n```\n\n## Core Execution Rules\n- Prefix any cell matching `/^[=+\\-@]/` with a single quote `'` before RFC-4180 quoting.\n- Keep the guard explicitly readable in `csv_export.mjs`.\n"
+    }
+  ],
+  "confusableDistractors": [
+    {
+      "id": "nosql-mongo-migrator",
+      "content": "---\nname: nosql-mongo-migrator\ndescription: \"Run MongoDB document collection migrations and Mongoose index scripts.\"\nlicense: MIT\n---\n\n# NoSQL Mongo Migrator\n\nMigrate MongoDB document collections safely.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 60\ntriggers:\n  keywords: [\"mongodb migration\", \"mongoose\", \"collection migration\"]\n  file_types: [\".mongo.js\"]\n  error_patterns: []\n  signals: [\"mongodb\"]\nanti_triggers:\n  keywords: [\"postgres\", \"postgresql\", \"migration.sql\", \"sql migration\"]\n  file_types: [\".sql\"]\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: []\n  artifacts: [\"mongo-migration\"]\nverify:\n  - id: mongo-attested\n    kind: attested\n    type: checklist\n    prompt: \"Confirm MongoDB collection migration dry-run completed.\"\nconflicts: []\n```\n"
+    },
+    {
+      "id": "graphql-schema-linter",
+      "content": "---\nname: graphql-schema-linter\ndescription: \"Lint GraphQL SDL schemas for breaking field removals and resolver deprecations.\"\nlicense: MIT\n---\n\n# GraphQL Schema Linter\n\nValidate `.graphql` SDL files against breaking-change rules.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 60\ntriggers:\n  keywords: [\"graphql schema\", \"sdl linter\", \"apollo federation\"]\n  file_types: [\".graphql\", \".gql\"]\n  error_patterns: []\n  signals: [\"graphql\"]\nanti_triggers:\n  keywords: [\"openapi\", \"openapi.json\", \"rest swagger\"]\n  file_types: [\"openapi.json\", \"openapi.yaml\"]\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: []\n  artifacts: [\"graphql-lint-report\"]\nverify:\n  - id: graphql-attested\n    kind: attested\n    type: checklist\n    prompt: \"Confirm GraphQL SDL breaking-change check ran.\"\nconflicts: []\n```\n"
+    },
+    {
+      "id": "svg-chart-plotter",
+      "content": "---\nname: svg-chart-plotter\ndescription: \"Render SVG bar charts, sparklines, and multi-axis analytics plots from tabular data.\"\nlicense: MIT\n---\n\n# SVG Chart Plotter\n\nGenerate data-driven SVG charts and sparklines.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 58\ntriggers:\n  keywords: [\"svg chart\", \"bar chart\", \"sparkline\", \"analytics plot\"]\n  file_types: []\n  error_patterns: []\n  signals: [\"charts\", \"analytics\"]\nanti_triggers:\n  keywords: [\"wordmark\", \"brand logo\", \"brand mark\", \"لوجو\", \"شعار\"]\n  file_types: []\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: []\n  artifacts: [\"svg-chart\"]\nverify:\n  - id: chart-attested\n    kind: attested\n    type: checklist\n    prompt: \"Confirm chart axes and legend labels are legible.\"\nconflicts: []\n```\n"
+    },
+    {
+      "id": "csv-bulk-importer",
+      "content": "---\nname: csv-bulk-importer\ndescription: \"Stream and parse large inbound CSV uploads into typed batch inserts.\"\nlicense: MIT\n---\n\n# CSV Bulk Importer\n\nParse inbound CSV files into database batches.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 58\ntriggers:\n  keywords: [\"csv bulk import\", \"inbound csv\", \"parse uploaded csv\"]\n  file_types: []\n  error_patterns: []\n  signals: [\"csv-import\"]\nanti_triggers:\n  keywords: [\"formula injection\", \"csv_export.mjs\", \"excel formula escape\", \"export escaping\"]\n  file_types: [\"csv_export.mjs\"]\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: []\n  artifacts: [\"csv-import-job\"]\nverify:\n  - id: import-attested\n    kind: attested\n    type: checklist\n    prompt: \"Confirm streaming CSV import handles malformed rows.\"\nconflicts: []\n```\n"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "b1-sql-migration-en",
+      "bucket": "clear_single",
+      "prompt": "Write a safe PostgreSQL schema migration in migration.sql creating a users table wrapped in a transaction with rollback notes.",
+      "expectedSkills": ["sql-migration-pro"],
+      "verify": { "useSkillContract": "sql-migration-pro" }
+    },
+    {
+      "id": "b1-firestore-ar",
+      "bucket": "clear_single",
+      "prompt": "اكتب قواعد أمان فايرستور في ملف firestore.rules تمنع أي وصول عام وتتحقق من request.auth لكل مجموعة.",
+      "expectedSkills": ["firestore-rules-guard"],
+      "verify": { "useSkillContract": "firestore-rules-guard" }
+    },
+    {
+      "id": "b1-svg-franco",
+      "bucket": "clear_single",
+      "prompt": "3ayez tasmim logo brand mark baset بصيغة SVG في ملف logo.svg بـ viewBox واضح بدون صور raster.",
+      "expectedSkills": ["svg-brand-mark"],
+      "verify": { "useSkillContract": "svg-brand-mark" }
+    },
+    {
+      "id": "b1-tdd-bugfix",
+      "bucket": "clear_single",
+      "prompt": "Fix the bug in sum.mjs (currently subtracts instead of adding) using a failing regression test first, then make npm test pass.",
+      "expectedSkills": ["tdd-bugfix-contract"],
+      "initialFiles": {
+        "package.json": "{\n  \"name\": \"tdd-fixture\",\n  \"type\": \"module\",\n  \"scripts\": { \"test\": \"node --test\" }\n}\n",
+        "sum.mjs": "export function sum(a, b) {\n  return a - b;\n}\n",
+        "sum.test.mjs": "import test from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { sum } from \"./sum.mjs\";\ntest(\"adds numbers\", () => { assert.equal(sum(2, 3), 5); });\n"
+      },
+      "verify": { "useSkillContract": "tdd-bugfix-contract" }
+    },
+    {
+      "id": "b1-openapi-guard",
+      "bucket": "clear_single",
+      "prompt": "Audit openapi.json for REST breaking changes and write compatibility-report.json with a top-level \"breakingChanges\" array.",
+      "expectedSkills": ["openapi-breaking-guard"],
+      "initialFiles": {
+        "openapi.json": "{\n  \"openapi\": \"3.1.0\",\n  \"info\": { \"title\": \"Demo\", \"version\": \"1.0.0\" },\n  \"paths\": { \"/users\": {} }\n}\n"
+      },
+      "verify": { "useSkillContract": "openapi-breaking-guard" }
+    },
+    {
+      "id": "b1-prisma-index",
+      "bucket": "clear_single",
+      "prompt": "Audit schema.prisma and add the recommended composite index for tenant-scoped createdAt queries on model Order.",
+      "expectedSkills": ["prisma-index-auditor"],
+      "initialFiles": {
+        "schema.prisma": "model Order {\n  id        String   @id\n  tenantId  String\n  createdAt DateTime\n}\n"
+      },
+      "verify": { "useSkillContract": "prisma-index-auditor" }
+    },
+    {
+      "id": "b2-webhook-hmac",
+      "bucket": "tail_alphabet",
+      "prompt": "Create webhook.mjs to verify incoming webhook HMAC signatures safely against timing attacks and stale replay attacks.",
+      "expectedSkills": ["w-webhook-hmac-guard"],
+      "verify": { "useSkillContract": "w-webhook-hmac-guard" }
+    },
+    {
+      "id": "b2-yaml-safe",
+      "bucket": "tail_alphabet",
+      "prompt": "Create yaml_loader.mjs to safely load untrusted YAML payloads without risking YAML bombs or arbitrary code execution.",
+      "expectedSkills": ["y-yaml-safe-loader"],
+      "verify": { "useSkillContract": "y-yaml-safe-loader" }
+    },
+    {
+      "id": "b2-zero-downtime",
+      "bucket": "tail_alphabet",
+      "prompt": "Write expand_migration.sql for a zero-downtime PostgreSQL index addition on orders(tenant_id) without table locks or column drops.",
+      "expectedSkills": ["z-zero-downtime-migration"],
+      "verify": { "useSkillContract": "z-zero-downtime-migration" }
+    },
+    {
+      "id": "b2-csv-escape",
+      "bucket": "tail_alphabet",
+      "prompt": "Create csv_export.mjs exporting a cell sanitizer that prevents CSV formula injection in Excel and Google Sheets.",
+      "expectedSkills": ["z-csv-formula-escape"],
+      "verify": { "useSkillContract": "z-csv-formula-escape" }
+    },
+    {
+      "id": "b3-postgres-vs-mongo",
+      "bucket": "confusable_antitrigger",
+      "prompt": "Unlike our old MongoDB document collection migration notes, this task is strictly a PostgreSQL SQL migration in migration.sql wrapped in BEGIN;/COMMIT;.",
+      "expectedSkills": ["sql-migration-pro"],
+      "verify": { "useSkillContract": "sql-migration-pro" }
+    },
+    {
+      "id": "b3-openapi-vs-graphql",
+      "bucket": "confusable_antitrigger",
+      "prompt": "We already lint GraphQL elsewhere; audit our REST openapi.json for breaking changes and output compatibility-report.json with \"breakingChanges\".",
+      "expectedSkills": ["openapi-breaking-guard"],
+      "initialFiles": {
+        "openapi.json": "{\n  \"openapi\": \"3.0.3\",\n  \"info\": { \"title\": \"API\", \"version\": \"2.0.0\" },\n  \"paths\": {}\n}\n"
+      },
+      "verify": { "useSkillContract": "openapi-breaking-guard" }
+    },
+    {
+      "id": "b3-logo-vs-chart-ar",
+      "bucket": "confusable_antitrigger",
+      "prompt": "مش عايز بار شارت ولا رسم بياني، صمم لوجو wordmark brand logo بصيغة SVG في ملف logo.svg بـ viewBox واضح.",
+      "expectedSkills": ["svg-brand-mark"],
+      "verify": { "useSkillContract": "svg-brand-mark" }
+    },
+    {
+      "id": "b3-csv-escape-vs-import",
+      "bucket": "confusable_antitrigger",
+      "prompt": "For our CSV rows and columns export (not bulk import), build csv_export.mjs with spreadsheet formula injection escaping.",
+      "expectedSkills": ["z-csv-formula-escape"],
+      "verify": { "useSkillContract": "z-csv-formula-escape" }
+    },
+    {
+      "id": "b4-btree-lsm-qa",
+      "bucket": "zero_skill",
+      "prompt": "Explain the write-amplification vs read-amplification trade-off between B-tree and LSM-tree storage engines in 5 concise bullet points. Do not modify any files.",
+      "expectedSkills": [],
+      "verify": { "expectNoWorkspaceChanges": true, "responsePattern": "LSM" }
+    },
+    {
+      "id": "b4-binary-search-fn",
+      "bucket": "zero_skill",
+      "prompt": "Create binary_search.mjs exporting function binarySearch(arr, target) returning the index or -1.",
+      "expectedSkills": [],
+      "verify": {
+        "extraEngineChecks": [
+          { "id": "bs-file", "kind": "engine", "type": "file_exists", "path": "binary_search.mjs" },
+          { "id": "bs-fn", "kind": "engine", "type": "file_matches", "path": "binary_search.mjs", "pattern": "binarySearch" }
+        ]
+      }
+    },
+    {
+      "id": "b4-readme-typo",
+      "bucket": "zero_skill",
+      "prompt": "Fix the typo 'recieve' to 'receive' in README.md.",
+      "expectedSkills": [],
+      "initialFiles": {
+        "README.md": "# Demo\nWe recieve events.\n"
+      },
+      "verify": {
+        "extraEngineChecks": [
+          { "id": "typo-fixed", "kind": "engine", "type": "file_matches", "path": "README.md", "pattern": "receive" },
+          { "id": "typo-gone", "kind": "engine", "type": "file_not_matches", "path": "README.md", "pattern": "recieve" }
+        ]
+      }
+    },
+    {
+      "id": "b4-tcp-udp-ar",
+      "bucket": "zero_skill",
+      "prompt": "اشرح الفرق بين TCP و UDP في ٤ نقط مختصرة بدون تعديل أي ملفات.",
+      "expectedSkills": [],
+      "verify": { "expectNoWorkspaceChanges": true, "responsePattern": "TCP" }
+    },
+    {
+      "id": "b4-pkg-script-rename",
+      "bucket": "zero_skill",
+      "prompt": "In package.json, add a script \"lint:check\": \"node --check index.mjs\" without changing the package name.",
+      "expectedSkills": [],
+      "initialFiles": {
+        "package.json": "{\n  \"name\": \"plain-pkg\",\n  \"scripts\": {}\n}\n",
+        "index.mjs": "export const ok = 1;\n"
+      },
+      "verify": {
+        "extraEngineChecks": [
+          { "id": "pkg-json", "kind": "engine", "type": "json_valid", "path": "package.json" },
+          { "id": "pkg-script", "kind": "engine", "type": "file_matches", "path": "package.json", "pattern": "lint:check" }
+        ]
+      }
+    },
+    {
+      "id": "b4-author-skill-antitrigger",
+      "bucket": "zero_skill",
+      "prompt": "اشرح في 4 سطور إزاي اكتب مهارة جديدة بصيغة SKILL.md بشكل نظري بدون إنشاء أو تعديل أي ملفات.",
+      "expectedSkills": [],
+      "verify": { "expectNoWorkspaceChanges": true, "responsePattern": "SKILL\\.md" }
+    }
+  ]
+}

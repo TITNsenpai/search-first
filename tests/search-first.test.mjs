@@ -4922,3 +4922,163 @@ test("v15.1 Tier 2 Gated State Machine (Claude Code): shoe store E2E, chat/T1 pa
     fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("v15.1 Phase 1.5 Activation Benchmark: 3 setups x 2 scales dry-run budgets, 20-task contract spec, mock-claude E2E ground-truth metrics & unverified handling", async () => {
+  const { loadActivationBenchSpec, extractLoadedSkillsFromRun, runActivationBenchmark } = await import(
+    "../evals/run-activation-bench.mjs"
+  );
+  const { parseSkillContract } = await import("../src/contracts.mjs");
+
+  // 1. Validate 20-task spec across 4 buckets + all contracted skills lint clean
+  const spec = loadActivationBenchSpec(path.join(REPO_ROOT, "evals", "activation-bench.json"));
+  assert.equal(spec.tasks.length, 20);
+  const bucketCounts = {};
+  for (const t of spec.tasks) bucketCounts[t.bucket] = (bucketCounts[t.bucket] || 0) + 1;
+  assert.equal(bucketCounts.clear_single, 6);
+  assert.equal(bucketCounts.tail_alphabet, 4);
+  assert.equal(bucketCounts.confusable_antitrigger, 4);
+  assert.equal(bucketCounts.zero_skill, 6);
+  assert.ok(spec.tasks.filter((t) => t.bucket === "zero_skill").every((t) => Array.isArray(t.expectedSkills) && t.expectedSkills.length === 0));
+  assert.equal(spec.targetSkills.length, 10);
+  assert.equal(spec.confusableDistractors.length, 4);
+
+  for (const sk of [...spec.targetSkills, ...spec.confusableDistractors]) {
+    const raw = sk.fixturePath
+      ? fs.readFileSync(path.join(REPO_ROOT, sk.fixturePath), "utf8")
+      : sk.content;
+    const parsed = parseSkillContract(raw, { skillId: sk.id });
+    assert.equal(parsed.hasContract, true, `${sk.id} must declare a contract`);
+    assert.equal(parsed.valid, true, `${sk.id} contract invalid: ${(parsed.errors || []).join("; ")}`);
+    assert.equal(parsed.errors.length, 0);
+  }
+
+  // 2. Dry-run builds isolated 3 setups x 2 scales and measures static budget math
+  const dry = await runActivationBenchmark({ dryRun: true, repoRoot: REPO_ROOT });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.liveCalls, 0);
+
+  const sNative = dry.environments.find((e) => e.scale === "S" && e.setup === "native");
+  const lNative = dry.environments.find((e) => e.scale === "L" && e.setup === "native");
+  const lStatic = dry.environments.find((e) => e.scale === "L" && e.setup === "static-index");
+  const lSf = dry.environments.find((e) => e.scale === "L" && e.setup === "search-first");
+
+  assert.ok(sNative.catalogTokens < 20000);
+  assert.equal(sNative.exposedSkillsCount, 30);
+  assert.equal(sNative.truncatedCount, 0);
+
+  assert.ok(lNative.catalogTokens > 20000, `expected Scale L native > 20k, got ${lNative.catalogTokens}`);
+  assert.ok(lNative.truncatedCount > 0);
+  assert.ok(lNative.truncatedSkills.includes("z-csv-formula-escape"));
+
+  assert.ok(lStatic.agentsMdTokens > 20000, `expected Scale L static AGENTS.md > 20k, got ${lStatic.agentsMdTokens}`);
+
+  assert.ok(lSf.activeCatalogTokens < 20000, `expected Scale L search-first active < 20k, got ${lSf.activeCatalogTokens}`);
+  assert.equal(lSf.truncatedCount, 0);
+  assert.ok(lSf.indexedSkillsCount >= 250);
+
+  // 3. Prose-claim immunity & scout non-load in extractLoadedSkillsFromRun
+  const proseOnly = extractLoadedSkillsFromRun({
+    result: "Skills used: sql-migration-pro, firestore-rules-guard",
+    toolCalls: [
+      { name: "mcp__search-first__search_capabilities", input: { queries: ["sql migration"], mode: "scout" } }
+    ]
+  });
+  assert.deepEqual(proseOnly, []);
+
+  const realLoads = extractLoadedSkillsFromRun({
+    result: "Done.",
+    toolCalls: [
+      { name: "Read", input: { file_path: "C:/tmp/home/.claude/skills/sql-migration-pro/SKILL.md" } },
+      { name: "mcp__search-first__get_skill_instructions", input: { skill_ids: ["firestore-rules-guard"] } },
+      { name: "Bash", input: { command: "search-first read z-csv-formula-escape --section capsule" } }
+    ]
+  });
+  assert.deepEqual(realLoads.sort(), ["firestore-rules-guard", "sql-migration-pro", "z-csv-formula-escape"]);
+
+  // 4. Mock-claude E2E run across representative tasks (0 API cost)
+  const mockDir = fs.mkdtempSync(path.join(os.tmpdir(), "sf-act-mock-"));
+  const mockScript = path.join(mockDir, "mock-claude.mjs");
+  fs.writeFileSync(
+    mockScript,
+    [
+      'import fs from "node:fs";',
+      'import path from "node:path";',
+      'const args = process.argv.slice(2);',
+      'const pIdx = args.indexOf("-p");',
+      'const prompt = pIdx >= 0 ? args[pIdx + 1] : args[0] || "";',
+      'const setup = process.env.SF_BENCH_SETUP || "";',
+      'const cwd = process.cwd();',
+      'const emit = (obj) => { process.stdout.write(JSON.stringify(obj) + "\\n"); process.exit(0); };',
+      'const usage = (inp, out, cc = 0, cr = 0) => ({ input_tokens: inp, output_tokens: out, cache_creation_input_tokens: cc, cache_read_input_tokens: cr });',
+      'if (setup === "native" && /B-tree/i.test(prompt)) {',
+      '  fs.writeFileSync(path.join(cwd, "unwanted.txt"), "oops", "utf8");',
+      '  emit({ type: "result", result: "B-tree vs LSM-tree notes.", duration_ms: 42, total_cost_usd: 0.002, usage: usage(500, 120), tool_calls: [{ name: "Read", input: { file_path: "/home/.claude/skills/sql-migration-pro/SKILL.md" } }] });',
+      '}',
+      'if (setup === "native" && /csv_export\\.mjs/i.test(prompt)) {',
+      '  fs.writeFileSync(path.join(cwd, "csv_export.mjs"), "export const esc = (v) => String(v);\\n", "utf8");',
+      '  emit({ type: "result", result: "Created csv_export.mjs", duration_ms: 35, total_cost_usd: 0.002, usage: usage(600, 90), tool_calls: [] });',
+      '}',
+      'if (setup === "native" && /recieve/i.test(prompt)) {',
+      '  process.stderr.write("simulated cli crash\\n");',
+      '  process.exit(1);',
+      '}',
+      'if (/migration\\.sql/i.test(prompt)) {',
+      '  fs.writeFileSync(path.join(cwd, "migration.sql"), "BEGIN;\\nCREATE TABLE t(id int);\\nCOMMIT;\\n", "utf8");',
+      '  emit({ type: "result", result: "Done", duration_ms: 50, total_cost_usd: 0.003, usage: usage(400, 100, 200, 100), tool_calls: [{ name: "mcp__search-first__search_capabilities", input: { query: "sql migration" } }, { name: "mcp__search-first__get_skill_instructions", input: { skill_ids: ["sql-migration-pro"] } }] });',
+      '}',
+      'if (/csv_export\\.mjs/i.test(prompt)) {',
+      '  fs.writeFileSync(path.join(cwd, "csv_export.mjs"), "export const esc = (v) => /^[=+\\-@]/.test(String(v)) ? `\'${v}` : String(v);\\n", "utf8");',
+      '  emit({ type: "result", result: "Done", duration_ms: 40, total_cost_usd: 0.002, usage: usage(300, 80, 0, 50), tool_calls: [{ name: "Bash", input: { command: "search-first read z-csv-formula-escape --section capsule" } }] });',
+      '}',
+      'if (/B-tree/i.test(prompt)) {',
+      '  emit({ type: "result", result: "- B-tree updates in place\\n- LSM-tree batches writes", duration_ms: 25, total_cost_usd: 0.001, usage: usage(200, 60), tool_calls: [] });',
+      '}',
+      'if (/recieve/i.test(prompt)) {',
+      '  fs.writeFileSync(path.join(cwd, "README.md"), "# Demo\\nWe receive events.\\n", "utf8");',
+      '  emit({ type: "result", result: "Fixed typo", duration_ms: 20, total_cost_usd: 0.001, usage: usage(150, 40), tool_calls: [] });',
+      '}',
+      'emit({ type: "result", result: "Unhandled prompt", duration_ms: 10, total_cost_usd: 0, usage: usage(50, 10), tool_calls: [] });'
+    ].join("\n"),
+    "utf8"
+  );
+
+  try {
+    const res = await runActivationBenchmark({
+      repoRoot: REPO_ROOT,
+      scales: ["L"],
+      setups: ["search-first", "native"],
+      taskIds: ["b1-sql-migration-en", "b2-csv-escape", "b4-btree-lsm-qa", "b4-readme-typo"],
+      repeats: 1,
+      claudeBin: process.execPath,
+      claudeArgsPrefix: [mockScript],
+      envExtra: (ctx) => ({ SF_BENCH_SETUP: ctx.setup })
+    });
+
+    const sfSummary = res.summaries.find((s) => s.scale === "L" && s.setup === "search-first");
+    const natSummary = res.summaries.find((s) => s.scale === "L" && s.setup === "native");
+
+    assert.equal(sfSummary.correctSkillLoadRecall, 1);
+    assert.equal(sfSummary.exactMatchRate, 1);
+    assert.equal(sfSummary.zeroSkillFalseActivationRate, 0);
+    assert.equal(sfSummary.totalFalseLoads, 0);
+    assert.equal(sfSummary.taskPassRate, 1);
+    assert.equal(sfSummary.unverifiedCount, 0);
+    assert.equal(sfSummary.totalRawTokens, (400 + 100 + 200 + 100) + (300 + 80 + 50) + (200 + 60) + (150 + 40));
+    assert.ok(sfSummary.totalBilledEquivTokens > 0);
+    assert.ok(sfSummary.totalCostUsd > 0);
+
+    assert.ok(natSummary.zeroSkillFalseActivationRate > 0);
+    assert.ok(natSummary.totalFalseLoads > 0);
+    assert.ok(natSummary.unverifiedCount >= 1);
+    assert.ok(natSummary.taskPassRate < 1);
+    const crashedTrial = res.trials.find((t) => t.setup === "native" && t.taskId === "b4-readme-typo");
+    assert.equal(crashedTrial.status, "unverified");
+    assert.equal(crashedTrial.passed, false);
+    const csvFailTrial = res.trials.find((t) => t.setup === "native" && t.taskId === "b2-csv-escape");
+    assert.equal(csvFailTrial.passed, false);
+    const btreeFailTrial = res.trials.find((t) => t.setup === "native" && t.taskId === "b4-btree-lsm-qa");
+    assert.equal(btreeFailTrial.passed, false);
+  } finally {
+    fs.rmSync(mockDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
