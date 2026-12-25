@@ -50,7 +50,9 @@ import {
   listExactCallApprovals,
   readAuditEvents,
   recordCompletionEvidence,
-  verifyCompletionEvidence
+  verifyCompletionEvidence,
+  buildEvidenceReceipt,
+  formatEvidenceReceiptMarkdown
 } from "../src/security.mjs";
 
 const rawCliArgs = process.argv.slice(2);
@@ -238,7 +240,7 @@ Quickest Start (One Command):
                                          Single-use SHA-256 exact-call approval for PreToolUse gate
   search-first audit-log [--limit N] [--event <type>]
                                          Inspect redacted append-only audit-events.jsonl trail
-  search-first verify-evidence [--require <ref>...] [--record <type>:<ref>:<ok>]
+  search-first verify-evidence [--require <ref>...] [--record <type>:<ref>:<ok>] [--receipt] [--session <id>] [--markdown]
                                          Evidence-gated completion check against recorded observations
   search-first vault optimize [--yes]    (preview by default) Eliminate "20,000 Customization Token Budget Exceeded" (0 excluded skills!)
   search-first merge --dry-run           Preview overlapping skill clusters to merge into unified Super-Skills!
@@ -1014,10 +1016,15 @@ if (cmd === "up") {
   const reqs = [];
   const explicitSkills = [];
   const attestations = {};
+  const pendingRecords = [];
   let targetCwd = process.cwd();
   let overrideReason = "";
+  let sessionId = null;
+  let sinceMs = 3_600_000;
   const allowCommands = args.includes("--run-commands");
   const resolvedConflicts = args.includes("--resolved-conflict");
+  const receiptFlag = args.includes("--receipt");
+  const markdownFlag = args.includes("--markdown");
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--require" && args[i + 1]) {
       reqs.push(args[i + 1]);
@@ -1027,6 +1034,12 @@ if (cmd === "up") {
       i++;
     } else if (args[i] === "--cwd" && args[i + 1]) {
       targetCwd = path.resolve(args[i + 1]);
+      i++;
+    } else if (args[i] === "--session" && args[i + 1]) {
+      sessionId = args[i + 1];
+      i++;
+    } else if (args[i] === "--since-ms" && args[i + 1]) {
+      sinceMs = Number(args[i + 1]) || 3_600_000;
       i++;
     } else if (args[i] === "--attest" && args[i + 1]) {
       const eq = args[i + 1].indexOf("=");
@@ -1040,13 +1053,16 @@ if (cmd === "up") {
       const type = parts[0] || "check";
       const ref = parts[1] || "";
       const ok = parts[2] !== "false";
-      recordCompletionEvidence(AUDIT_PATH, { type, ref, ok, summary: `CLI recorded ${type}:${ref}` });
+      pendingRecords.push({ type, ref, ok });
       i++;
     }
   }
+  for (const rec of pendingRecords) {
+    recordCompletionEvidence(AUDIT_PATH, { ...rec, summary: `CLI recorded ${rec.type}:${rec.ref}`, sessionId });
+  }
   const loadedIds = new Set(explicitSkills);
   if (explicitSkills.length === 0) {
-    for (const ev of readAuditEvents(AUDIT_PATH, { limit: 200 })) {
+    for (const ev of readAuditEvents(AUDIT_PATH, { limit: 200, sessionId })) {
       if (ev.event === "evidence" && ev.type === "skill_read" && ev.ref) loadedIds.add(String(ev.ref));
     }
   }
@@ -1056,7 +1072,7 @@ if (cmd === "up") {
   const loadedForArb = [];
   for (const sid of loadedIds) {
     const doc = bm25Index?.docs?.find((d) => d.id === sid);
-    const sf = resolveSkillFile(sid, { docPath: doc?.path, cwd: targetCwd });
+    const sf = resolveSkillFile(sid, { docPath: doc?.path, homeDir: ACTIVE_HOME, cwd: targetCwd });
     if (!sf && !doc?.contract) continue;
     const ver = verifySkillContract(sf || { id: sid, contract: doc.contract, workspaceOrigin: doc.workspaceOrigin }, {
       skillId: sid,
@@ -1064,7 +1080,8 @@ if (cmd === "up") {
       auditPath: AUDIT_PATH,
       attestations,
       allowCommands,
-      workspaceTrusted: wsTrusted
+      workspaceTrusted: wsTrusted,
+      sessionId
     });
     if (ver.hasContract) contractResults.push(ver);
     if (sf && fs.existsSync(sf)) {
@@ -1076,11 +1093,23 @@ if (cmd === "up") {
   const arb = arbitrateConflicts(loadedForArb, { rulesConfig: loadJsonSafe(RULES_PATH) });
   const report = verifyCompletionEvidence(AUDIT_PATH, {
     requirements: reqs,
+    sessionId,
+    sinceMs,
+    cwd: targetCwd,
     contractResults,
     unresolvedConflicts: resolvedConflicts ? [] : arb.unresolved,
-    overrideReason
+    overrideReason,
+    includeReceipt: true
   });
-  console.log(JSON.stringify(report, null, 2));
+  if (markdownFlag) {
+    console.log(formatEvidenceReceiptMarkdown(report.receipt || buildEvidenceReceipt(AUDIT_PATH, { sessionId, sinceMs, cwd: targetCwd, contractResults })));
+  } else {
+    console.log(JSON.stringify(report, null, 2));
+  }
+  if (receiptFlag) {
+    const st = report.receipt?.status || "unverified";
+    process.exit(st === "pass" ? 0 : st === "unverified" ? 2 : 1);
+  }
   process.exit(report.complete ? 0 : 1);
 } else if (cmd === "roi") {
   const num = (flag, d) => { const i = args.indexOf(flag); return i >= 0 && Number(args[i + 1]) > 0 ? Number(args[i + 1]) : d; };

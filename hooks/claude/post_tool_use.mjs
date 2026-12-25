@@ -157,15 +157,16 @@ async function run() {
       return;
     }
 
-    // 1. Non-SKILL.md tool events -> rate-limited JIT inflection detector (Phase 3)
+    // 1. Non-SKILL.md tool events -> record redacted evidence observation + rate-limited JIT detector
     if (!folderSlug) {
-      const jitMod = await importIfExists("jit.mjs");
-      if (!jitMod) return;
       const command = String(toolInput.command || toolInput.cmd || "");
+      const fileTarget = String(toolInput.file_path || toolInput.path || toolInput.Path || toolInput.notebook_path || "");
       const outputStr =
         typeof toolResponse === "string"
           ? toolResponse
-          : String(toolResponse.stderr || toolResponse.stdout || toolResponse.output || toolResponse.error || data.error || "");
+          : [toolResponse.stdout, toolResponse.stderr, toolResponse.output, toolResponse.error, data.error]
+              .filter((v) => typeof v === "string" && v.length > 0)
+              .join("\n");
       const exitCode =
         typeof toolResponse?.exit_code === "number"
           ? toolResponse.exit_code
@@ -173,15 +174,32 @@ async function run() {
             ? toolResponse.exitCode
             : typeof data.exit_code === "number"
               ? data.exit_code
-              : undefined;
+              : null;
       const isError = Boolean(toolResponse?.is_error || toolResponse?.isError || data.error);
+
+      const secMod = await importIfExists("security.mjs");
+      if (secMod?.recordToolObservation) {
+        secMod.recordToolObservation(AUDIT_PATH, {
+          toolName,
+          command,
+          exitCode,
+          isError,
+          output: outputStr,
+          filePath: fileTarget,
+          cwd,
+          sessionId
+        });
+      }
+
+      const jitMod = await importIfExists("jit.mjs");
+      if (!jitMod) return;
       const jitRes = jitMod.evaluateJitEvent(
         {
           toolName,
-          filePath: targetPath || null,
+          filePath: fileTarget || null,
           command,
           output: outputStr,
-          exitCode,
+          exitCode: exitCode === null ? undefined : exitCode,
           isError,
           error: data.error || null
         },
@@ -258,7 +276,8 @@ async function run() {
         type: "skill_read",
         ref: skillId,
         ok: true,
-        summary: `Read SKILL.md for ${skillId}`
+        summary: `Read SKILL.md for ${skillId}`,
+        sessionId
       });
     }
     const jitMod = await importIfExists("jit.mjs");

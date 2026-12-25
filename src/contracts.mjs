@@ -1555,16 +1555,63 @@ export function verifySkillContract(
             evidence: priorExec.summary || `Recorded command_exec=${priorExec.ok}`
           });
         } else {
-          checks.push({
-            id: item.id,
-            kind: "engine",
-            type: item.type,
-            required: item.required !== false,
-            status: "unverifiable",
-            evidence: workspaceOrigin && !workspaceTrusted
-              ? "Untrusted workspace skill command not executed; run 'search-first trust' first."
-              : "Command check not executed; pass --run-commands on trusted skill."
-          });
+          const normTarget = String(item.command || "").trim().replace(/\s+/g, " ");
+          const hookCmd = [...recentEvents]
+            .reverse()
+            .find(
+              (ev) =>
+                ev.event === "tool_command" &&
+                String(ev.command || "").trim().replace(/\s+/g, " ") === normTarget
+            );
+          if (hookCmd) {
+            const hExit = typeof hookCmd.exitCode === "number" && Number.isFinite(hookCmd.exitCode) ? hookCmd.exitCode : null;
+            const hErr = Boolean(hookCmd.isError);
+            if (hExit === 0 && !hErr) {
+              const patOk =
+                item.type === "command_output_matches"
+                  ? new RegExp(item.pattern, "im").test(String(hookCmd.outputSnippet || ""))
+                  : true;
+              checks.push({
+                id: item.id,
+                kind: "engine",
+                type: item.type,
+                required: item.required !== false,
+                status: patOk ? "pass" : "fail",
+                evidence: patOk
+                  ? `Observed in Claude PostToolUse log: ${normTarget} (exit=0)`
+                  : `Observed in Claude PostToolUse log (${normTarget}, exit=0) but output did not match /${item.pattern}/`
+              });
+            } else if ((hExit !== null && hExit !== 0) || hErr) {
+              checks.push({
+                id: item.id,
+                kind: "engine",
+                type: item.type,
+                required: item.required !== false,
+                status: "fail",
+                evidence: `Observed failed command in Claude PostToolUse log: ${normTarget} (exit=${hExit ?? "err"})`
+              });
+            } else {
+              checks.push({
+                id: item.id,
+                kind: "engine",
+                type: item.type,
+                required: item.required !== false,
+                status: "unverifiable",
+                evidence: `Command observed without exit code in hook log; missing data cannot pass.`
+              });
+            }
+          } else {
+            checks.push({
+              id: item.id,
+              kind: "engine",
+              type: item.type,
+              required: item.required !== false,
+              status: "unverifiable",
+              evidence: workspaceOrigin && !workspaceTrusted
+                ? "Untrusted workspace skill command not executed; run 'search-first trust' first."
+                : "Command check not executed; pass --run-commands on trusted skill."
+            });
+          }
         }
       }
     } else {

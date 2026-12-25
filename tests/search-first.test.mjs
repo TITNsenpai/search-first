@@ -5082,3 +5082,179 @@ test("v15.1 Phase 1.5 Activation Benchmark: 3 setups x 2 scales dry-run budgets,
     fs.rmSync(mockDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("v15.1 Phase 2 Evidence Receipt MVP (Claude Code): success, failed command, no tests run, missing exit code & secret redaction", async () => {
+  const { buildEvidenceReceipt, formatEvidenceReceiptMarkdown, recordToolObservation } = await import(
+    "../src/security.mjs"
+  );
+  assert.equal(typeof buildEvidenceReceipt, "function");
+  assert.equal(typeof formatEvidenceReceiptMarkdown, "function");
+  assert.equal(typeof recordToolObservation, "function");
+
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-receipt-"));
+  const clDir = path.join(fakeHome, ".claude");
+  const skRoot = path.join(clDir, "skills");
+  const hookDir = path.join(skRoot, "search-first", "hook");
+  const hooksDir = path.join(clDir, "hooks");
+  const projectDir = path.join(fakeHome, "proj");
+  const auditPath = path.join(hookDir, "audit-events.jsonl");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.mkdirSync(path.join(skRoot, "tdd-bugfix-contract"), { recursive: true });
+  const tddSkillPath = path.join(skRoot, "tdd-bugfix-contract", "SKILL.md");
+  fs.copyFileSync(path.join(REPO_ROOT, "evals", "fixtures", "contracts", "tdd-bugfix-contract", "SKILL.md"), tddSkillPath);
+
+  const env = { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome, SEARCH_FIRST_HOME: fakeHome };
+  const cli = path.join(REPO_ROOT, "bin", "search-first.mjs");
+  const postHook = path.join(hooksDir, "search_first_post_tool_use.mjs");
+
+  const runPost = (sessionId, toolName, toolInput, toolResponse = {}) => {
+    execFileSync(process.execPath, [postHook], {
+      input: JSON.stringify({ session_id: sessionId, cwd: projectDir, tool_name: toolName, tool_input: toolInput, tool_response: toolResponse }),
+      encoding: "utf8",
+      env
+    });
+  };
+  const runCli = (cliArgs) => {
+    try {
+      const stdout = execFileSync(process.execPath, [cli, ...cliArgs], { encoding: "utf8", env, cwd: projectDir });
+      return { code: 0, stdout };
+    } catch (err) {
+      return { code: err.status ?? 1, stdout: String(err.stdout || ""), stderr: String(err.stderr || "") };
+    }
+  };
+
+  try {
+    installAll({ repoRoot: REPO_ROOT, homeDir: fakeHome, onlyAgents: ["claude-code"] });
+    const idx = scanCapabilities({ homeDir: fakeHome, cwd: projectDir });
+    fs.writeFileSync(path.join(hookDir, "skill-index.json"), JSON.stringify(idx), "utf8");
+    const mcp = createMcpHandler({ homeDir: fakeHome, dataDir: hookDir, defaultCwd: projectDir });
+
+    // 1. Success scenario (sess-ok)
+    runPost("sess-ok", "Read", { file_path: tddSkillPath });
+    runPost("sess-ok", "Edit", { file_path: path.join(projectDir, "sum.mjs"), old_string: "a - b", new_string: "a + b" });
+    runPost("sess-ok", "Bash", { command: "npm test" }, { exit_code: 0, stdout: "tests 1\npass 1\nfail 0" });
+
+    const okRes = runCli([
+      "verify-evidence",
+      "--receipt",
+      "--session", "sess-ok",
+      "--cwd", projectDir,
+      "--attest", "tdd-bugfix-contract:red-green-attested=failed before patch, passed 1/1 after"
+    ]);
+    assert.equal(okRes.code, 0, `expected exit 0, got ${okRes.code}: ${okRes.stdout} ${okRes.stderr || ""}`);
+    const okReport = JSON.parse(okRes.stdout);
+    assert.equal(okReport.receipt.status, "pass");
+    assert.equal(okReport.receipt.verified, true);
+    assert.equal(okReport.receipt.source, "claude-code-hook-logs");
+    assert.ok(okReport.receipt.commands.some((c) => c.command === "npm test" && c.exitCode === 0 && c.isTestCommand === true));
+    assert.ok(okReport.receipt.filesChanged.some((f) => f.path.endsWith("sum.mjs")));
+    assert.ok(okReport.receipt.contracts.some((c) => c.skillId === "tdd-bugfix-contract" && c.status === "pass"));
+    assert.equal(okReport.receipt.notTested.length, 0);
+
+    const mcpOk = JSON.parse(
+      mcp({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "verify_completion",
+          arguments: {
+            include_receipt: true,
+            session_id: "sess-ok",
+            cwd: projectDir,
+            attestations: { "tdd-bugfix-contract:red-green-attested": "failed before, passed after" }
+          }
+        }
+      }).result.content[0].text
+    );
+    assert.equal(mcpOk.receipt.status, "pass");
+
+    // 2. Failed command scenario (sess-fail) — manual agent claim MUST NOT override real exit_code=1
+    runPost("sess-fail", "Edit", { file_path: path.join(projectDir, "app.mjs"), old_string: "1", new_string: "2" });
+    runPost("sess-fail", "Bash", { command: "npm test" }, { exit_code: 1, stderr: "AssertionError: expected 5 got -1" });
+
+    const failRes = runCli([
+      "verify-evidence",
+      "--receipt",
+      "--session", "sess-fail",
+      "--cwd", projectDir,
+      "--record", "test:agent-claim:true"
+    ]);
+    assert.equal(failRes.code, 1);
+    const failReport = JSON.parse(failRes.stdout);
+    assert.equal(failReport.complete, false);
+    assert.equal(failReport.receipt.status, "fail");
+    assert.equal(failReport.receipt.verified, false);
+    assert.equal(failReport.receipt.failedCommands.length, 1);
+    assert.equal(failReport.receipt.failedCommands[0].exitCode, 1);
+
+    // 3. No tests run / stale test / missing exit code / empty log => ALWAYS "unverified" (exit 2), NEVER "pass"
+    runPost("sess-notest", "Write", { file_path: path.join(projectDir, "feature.mjs"), content: "export const x = 1;\n" });
+    runPost("sess-notest", "Bash", { command: "git status" }, { exit_code: 0, stdout: "clean" });
+    const noTestRes = runCli(["verify-evidence", "--receipt", "--session", "sess-notest", "--cwd", projectDir]);
+    assert.equal(noTestRes.code, 2);
+    const noTestReport = JSON.parse(noTestRes.stdout);
+    assert.equal(noTestReport.receipt.status, "unverified");
+    assert.equal(noTestReport.receipt.verified, false);
+    assert.equal(noTestReport.receipt.testsRun.length, 0);
+    assert.ok(noTestReport.receipt.notTested.some((x) => /no test command/i.test(x)));
+
+    runPost("sess-stale", "Bash", { command: "npm test" }, { exit_code: 0, stdout: "pass 1" });
+    runPost("sess-stale", "Edit", { file_path: path.join(projectDir, "feature.mjs"), old_string: "1", new_string: "2" });
+    const staleRes = runCli(["verify-evidence", "--receipt", "--session", "sess-stale", "--cwd", projectDir]);
+    assert.equal(staleRes.code, 2);
+    const staleReport = JSON.parse(staleRes.stdout);
+    assert.equal(staleReport.receipt.status, "unverified");
+    assert.ok(staleReport.receipt.notTested.some((x) => /after last passing test/i.test(x)));
+
+    runPost("sess-noexit", "Bash", { command: "npm test" }, { stdout: "ok" });
+    const noExitRes = runCli(["verify-evidence", "--receipt", "--session", "sess-noexit", "--cwd", projectDir]);
+    assert.equal(noExitRes.code, 2);
+    const noExitReport = JSON.parse(noExitRes.stdout);
+    assert.equal(noExitReport.receipt.status, "unverified");
+    assert.equal(noExitReport.receipt.verified, false);
+    assert.ok(noExitReport.receipt.notTested.some((x) => /exit code missing/i.test(x)));
+
+    const emptyRes = runCli(["verify-evidence", "--receipt", "--session", "sess-empty", "--cwd", projectDir]);
+    assert.equal(emptyRes.code, 2);
+    const emptyReport = JSON.parse(emptyRes.stdout);
+    assert.equal(emptyReport.receipt.status, "unverified");
+    assert.equal(emptyReport.receipt.verified, false);
+
+    // 4. Secret in command & output (sess-secret) — 0 raw leaks on disk, receipt, or markdown
+    const fakeSecrets = [
+      "sk-proj-FAKE1234567890abcdef1234567890",
+      "ghp_" + "FAKE1234567890abcdef1234567890ab",
+      "sk_live_" + "FAKE1234567890abcdef1234",
+      "super_secret_value_99999",
+      "UltraSecretPass123",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.FakeSignatureValue12345",
+      "MIIEFAKEKEYDATA12345"
+    ];
+    runPost(
+      "sess-secret",
+      "Bash",
+      { command: `node --test --token ${fakeSecrets[0]}` },
+      {
+        exit_code: 0,
+        stdout:
+          `${fakeSecrets[1]} ${fakeSecrets[2]} API_KEY=${fakeSecrets[3]} ` +
+          `postgres://admin:${fakeSecrets[4]}@db.internal:5432/prod ` +
+          `Bearer ${fakeSecrets[5]} -----BEGIN RSA PRIVATE KEY-----\n${fakeSecrets[6]}`
+      }
+    );
+
+    const rawAuditLog = fs.readFileSync(auditPath, "utf8");
+    const secretReceipt = buildEvidenceReceipt(auditPath, { sessionId: "sess-secret", cwd: projectDir });
+    const secretMd = formatEvidenceReceiptMarkdown(secretReceipt);
+    for (const s of fakeSecrets) {
+      assert.equal(rawAuditLog.includes(s), false, `raw secret leaked into audit-events.jsonl: ${s.slice(0, 12)}`);
+      assert.equal(JSON.stringify(secretReceipt).includes(s), false, `raw secret leaked into receipt JSON: ${s.slice(0, 12)}`);
+      assert.equal(secretMd.includes(s), false, `raw secret leaked into markdown receipt: ${s.slice(0, 12)}`);
+    }
+    assert.ok(secretReceipt.secretsRedactedCount >= 1);
+    assert.equal(secretReceipt.status, "pass");
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});

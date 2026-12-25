@@ -296,6 +296,10 @@ const TOOLS = [
           type: "string",
           description: "Optional file path to export a structured JSON handoff packet for the next agent"
         },
+        include_receipt: {
+          type: "boolean",
+          description: "Include a redacted Evidence Receipt built from Claude Code hook/tool logs"
+        },
         session_id: { type: "string", description: "Optional session ID filter" },
         record_evidence: {
           type: "object",
@@ -1499,9 +1503,11 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const verification = verifyCompletionEvidence(auditPath, {
         requirements: Array.isArray(args.requirements) ? args.requirements : [],
         sessionId,
+        cwd: targetCwd,
         contractResults,
         unresolvedConflicts,
-        overrideReason: args.override_reason ? String(args.override_reason) : ""
+        overrideReason: args.override_reason ? String(args.override_reason) : "",
+        includeReceipt: Boolean(args.include_receipt)
       });
       let exportedHandoff = null;
       if (args.export_handoff_path) {

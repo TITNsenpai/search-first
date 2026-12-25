@@ -37,6 +37,10 @@ const SECRET_DETECT_PATTERNS = [
   /\bAKIA[0-9A-Z]{16}\b/,
   /\bxox[baprs]-[A-Za-z0-9-]{15,}\b/,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
+  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b/,
+  /\bwhsec_[A-Za-z0-9]{16,}\b/,
+  /\bnpm_[A-Za-z0-9]{20,}\b/,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{14,}\b/i,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^/\s@]+@/i,
   /[?&](?:api[_-]?key|token|secret|password|access_token|client_secret|auth)=[^&\s]{6,}/i,
@@ -53,6 +57,10 @@ export function redactSecretsAndPII(text) {
   if (!text) return "";
   return String(text)
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]")
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/g, "[REDACTED_PRIVATE_KEY]")
+    .replace(/\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g, "[REDACTED_STRIPE_KEY]")
+    .replace(/\bwhsec_[A-Za-z0-9]{16,}\b/g, "[REDACTED_WEBHOOK_SECRET]")
+    .replace(/\bnpm_[A-Za-z0-9]{20,}\b/g, "[REDACTED_NPM_TOKEN]")
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[REDACTED_KEY]")
     .replace(/\bgh[pousr]_[A-Za-z0-9]{16,}\b/g, "[REDACTED_GH_TOKEN]")
     .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_GH_TOKEN]")
@@ -579,19 +587,364 @@ export function recordCompletionEvidence(
   return { evidenceId, type: safeType, ref: safeRef, ok: Boolean(ok) };
 }
 
+const TEST_RUNNER_CMD_RE =
+  /(?:^|[;&|]\s*|\bnpx\s+)(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::[a-z0-9_-]+)?|deno\s+test|node\s+(?:--[a-z-]+(?:=\S+)?\s+)*--test|vitest|jest|mocha|pytest|python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|flutter\s+test|dart\s+test|mvn\s+test|\.?\/?gradlew?\s+test|dotnet\s+test|rspec|phpunit|ctest)\b/i;
+
+const FILE_MUTATION_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
+function normalizeCommandText(cmd) {
+  return String(cmd || "").trim().replace(/\s+/g, " ");
+}
+
+function toDisplayFilePath(filePath, cwd) {
+  const raw = String(filePath || "").trim();
+  if (!raw) return "";
+  const safeRaw = redactSecretsAndPII(raw);
+  if (!cwd) return safeRaw.replace(/\\/g, "/");
+  try {
+    const absTarget = path.resolve(cwd, raw);
+    const absRoot = path.resolve(cwd);
+    const normTarget = process.platform === "win32" ? absTarget.toLowerCase() : absTarget;
+    const normRoot = (process.platform === "win32" ? absRoot.toLowerCase() : absRoot).replace(/[\\/]+$/, "");
+    if (normTarget === normRoot || normTarget.startsWith(normRoot + path.sep)) {
+      return redactSecretsAndPII(path.relative(absRoot, absTarget).replace(/\\/g, "/"));
+    }
+  } catch {
+    // fall back to normalized raw path
+  }
+  return safeRaw.replace(/\\/g, "/");
+}
+
+export function isTestRunnerCommand(command) {
+  return TEST_RUNNER_CMD_RE.test(normalizeCommandText(command));
+}
+
+/**
+ * Records a Claude Code PostToolUse command or file-change observation into `audit-events.jsonl`.
+ * Secrets in command, output, and file path are redacted BEFORE persisting to disk.
+ * Missing exit codes stay `null` (never coerced to `0`).
+ */
+export function recordToolObservation(
+  auditPath,
+  {
+    toolName = "",
+    command = "",
+    exitCode = null,
+    isError = false,
+    output = "",
+    filePath = "",
+    cwd = "",
+    sessionId = null
+  } = {}
+) {
+  if (!auditPath) return null;
+  const tName = String(toolName || "").trim();
+  const safeCwd = cwd ? redactSecretsAndPII(String(cwd).replace(/\\/g, "/")).slice(0, 240) : "";
+
+  if (tName === "Bash" || (command && !FILE_MUTATION_TOOLS.has(tName))) {
+    const rawCmd = String(command || "");
+    if (!rawCmd.trim()) return null;
+    const rawOut = String(output || "");
+    const secretsRedacted = containsRawSecret(rawCmd) || containsRawSecret(rawOut);
+    const safeCmd = redactSecretsAndPII(normalizeCommandText(rawCmd)).slice(0, 320);
+    const safeOut = redactSecretsAndPII(rawOut).slice(0, 320);
+    const cleanExit = typeof exitCode === "number" && Number.isFinite(exitCode) ? exitCode : null;
+    const errFlag = Boolean(isError);
+    const ok = cleanExit === 0 && !errFlag ? true : (cleanExit !== null && cleanExit !== 0) || errFlag ? false : null;
+    return appendAuditEvent(auditPath, {
+      event: "tool_command",
+      toolName: tName || "Bash",
+      command: safeCmd,
+      exitCode: cleanExit,
+      isError: errFlag,
+      ok,
+      isTestCommand: isTestRunnerCommand(rawCmd),
+      outputSnippet: safeOut,
+      secretsRedacted,
+      cwd: safeCwd,
+      sessionId
+    });
+  }
+
+  if (FILE_MUTATION_TOOLS.has(tName) && filePath) {
+    const rawPath = String(filePath);
+    const rawOut = String(output || "");
+    const secretsRedacted = containsRawSecret(rawPath) || containsRawSecret(rawOut);
+    return appendAuditEvent(auditPath, {
+      event: "tool_file_change",
+      toolName: tName,
+      filePath: toDisplayFilePath(rawPath, cwd).slice(0, 260),
+      operation: tName === "Write" ? "write" : "edit",
+      isError: Boolean(isError),
+      secretsRedacted,
+      cwd: safeCwd,
+      sessionId
+    });
+  }
+
+  return null;
+}
+
+/**
+ * Builds an Evidence Receipt strictly from recorded Claude Code hook/tool logs (`audit-events.jsonl`),
+ * never from agent prose claims. Missing data always resolves to `"unverified"`, never `"pass"`.
+ */
+export function buildEvidenceReceipt(
+  auditPath,
+  {
+    sessionId = null,
+    sinceMs = 3_600_000,
+    cwd = null,
+    contractResults = [],
+    requirements = [],
+    unresolvedConflicts = [],
+    overrideReason = "",
+    expectedChecks = [],
+    preloadedEvents = null,
+    unresolvedActions = null,
+    missingRequirements = null
+  } = {}
+) {
+  const auditExists = Boolean(auditPath && fs.existsSync(auditPath));
+  const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 3_600_000);
+  const events = Array.isArray(preloadedEvents)
+    ? preloadedEvents
+    : auditExists
+      ? readAuditEvents(auditPath, { limit: 1000, sessionId }).filter((ev) => {
+          const t = Date.parse(ev.ts || "");
+          return Number.isNaN(t) ? true : t >= cutoff;
+        })
+      : [];
+
+  const commands = [];
+  const latestCmdByNorm = new Map();
+  const fileMap = new Map();
+  const failedFileChanges = [];
+  let secretsRedactedCount = 0;
+  let lastPassingTestIdx = -1;
+
+  events.forEach((ev, idx) => {
+    if (ev?.secretsRedacted === true) secretsRedactedCount++;
+    if (ev?.event === "tool_command") {
+      const cmdText = String(ev.command || "");
+      const norm = normalizeCommandText(cmdText);
+      const cleanExit = typeof ev.exitCode === "number" && Number.isFinite(ev.exitCode) ? ev.exitCode : null;
+      const errFlag = Boolean(ev.isError);
+      const ok = cleanExit === 0 && !errFlag ? true : (cleanExit !== null && cleanExit !== 0) || errFlag ? false : null;
+      const isTestCommand = Boolean(ev.isTestCommand || isTestRunnerCommand(cmdText));
+      const entry = {
+        command: redactSecretsAndPII(cmdText),
+        exitCode: cleanExit,
+        isError: errFlag,
+        ok,
+        isTestCommand,
+        outputSnippet: redactSecretsAndPII(String(ev.outputSnippet || "")).slice(0, 320),
+        secretsRedacted: Boolean(ev.secretsRedacted),
+        ts: ev.ts || null,
+        idx
+      };
+      commands.push(entry);
+      if (norm) latestCmdByNorm.set(norm, entry);
+      if (isTestCommand && ok === true) lastPassingTestIdx = idx;
+    } else if (ev?.event === "tool_file_change") {
+      const rel = toDisplayFilePath(ev.filePath || "", cwd || ev.cwd || "");
+      const fEntry = {
+        path: rel,
+        tool: String(ev.toolName || "Edit"),
+        operation: String(ev.operation || "edit"),
+        isError: Boolean(ev.isError),
+        ts: ev.ts || null,
+        idx
+      };
+      if (rel) fileMap.set(rel, fEntry);
+      if (fEntry.isError) failedFileChanges.push(fEntry);
+    }
+  });
+
+  const failedCommands = [...latestCmdByNorm.values()]
+    .filter((c) => c.ok === false)
+    .map(({ idx, ...rest }) => rest);
+  const missingExitCodeCommands = [...latestCmdByNorm.values()]
+    .filter((c) => c.exitCode === null && !c.isError)
+    .map(({ idx, ...rest }) => rest);
+  const testsRun = commands.filter((c) => c.isTestCommand).map(({ idx, ...rest }) => rest);
+  const cleanCommands = commands.map(({ idx, ...rest }) => rest);
+  const filesChanged = [...fileMap.values()].map(({ idx, ...rest }) => rest);
+  const filesChangedAfterLastTest =
+    lastPassingTestIdx >= 0
+      ? [...fileMap.values()].filter((f) => !f.isError && f.idx > lastPassingTestIdx).map((f) => f.path)
+      : [];
+
+  const contractSummaries = Array.isArray(contractResults)
+    ? contractResults.filter(Boolean).map((c) => ({
+        skillId: c.skillId,
+        status: c.status,
+        summary: c.summary || "",
+        pendingVerifyItems: Array.isArray(c.pendingVerifyItems) ? c.pendingVerifyItems : []
+      }))
+    : [];
+
+  const cleanOverride = String(overrideReason || "").trim();
+  const hasValidOverride = cleanOverride.length >= 8;
+  const failedContracts = contractSummaries.filter((c) => c.status === "fail");
+  const failedContractsUnoverridden = hasValidOverride ? [] : failedContracts;
+  const unverifiableContracts = contractSummaries.filter((c) => c.status === "unverifiable");
+  const activeUnresolvedConflicts = Array.isArray(unresolvedConflicts) ? unresolvedConflicts : [];
+  const activeUnresolvedActions = Array.isArray(unresolvedActions) ? unresolvedActions : [];
+
+  const missingReqs = Array.isArray(missingRequirements) ? [...missingRequirements] : [];
+  if (!Array.isArray(missingRequirements) && Array.isArray(requirements) && requirements.length > 0) {
+    const okEvidence = events.filter((ev) => ev.event === "evidence" && ev.ok === true);
+    for (const rawReq of requirements) {
+      const req = String(rawReq || "").trim();
+      if (!req) continue;
+      const reqLower = req.toLowerCase();
+      const hitEv = okEvidence.some((ev) => {
+        const evRef = String(ev.ref || "").toLowerCase();
+        return ev.evidenceId === req || evRef === reqLower || (evRef && evRef.includes(reqLower)) || String(ev.type || "").toLowerCase() === reqLower;
+      });
+      const hitCmd = cleanCommands.some((c) => c.ok === true && c.command.toLowerCase().includes(reqLower));
+      if (!hitEv && !hitCmd) missingReqs.push(req);
+    }
+  }
+  for (const rawExp of Array.isArray(expectedChecks) ? expectedChecks : []) {
+    const exp = String(rawExp || "").trim();
+    if (!exp) continue;
+    const hit = cleanCommands.some((c) => c.ok === true && c.command.toLowerCase().includes(exp.toLowerCase()));
+    if (!hit && !missingReqs.includes(exp)) missingReqs.push(exp);
+  }
+
+  const notTested = [];
+  if (!auditExists || (cleanCommands.length === 0 && filesChanged.length === 0 && contractSummaries.length === 0)) {
+    notTested.push("No hook/tool observations found in audit log");
+  }
+  if (filesChanged.length > 0 && testsRun.length === 0) {
+    notTested.push(`No test command observed after modifying file(s): ${filesChanged.map((f) => f.path).join(", ")}`);
+  }
+  if (filesChangedAfterLastTest.length > 0) {
+    notTested.push(`File(s) modified after last passing test run: ${filesChangedAfterLastTest.join(", ")}`);
+  }
+  for (const mc of missingExitCodeCommands) {
+    notTested.push(`Command exit code missing in hook payload: ${mc.command}`);
+  }
+  for (const c of contractSummaries) {
+    if (c.status === "unverifiable" && c.pendingVerifyItems.length === 0) {
+      notTested.push(`Contract ${c.skillId} (unverifiable)`);
+    }
+    for (const p of c.pendingVerifyItems) {
+      notTested.push(`Contract ${c.skillId} check ${p.id} (${p.status})`);
+    }
+  }
+  for (const req of missingReqs) {
+    notTested.push(`Missing required evidence: ${req}`);
+  }
+
+  const hasPassingCommand = [...latestCmdByNorm.values()].some((c) => c.ok === true);
+  const hasPassingContract = contractSummaries.some((c) => c.status === "pass");
+
+  let status = "pass";
+  if (
+    failedCommands.length > 0 ||
+    failedFileChanges.length > 0 ||
+    failedContractsUnoverridden.length > 0 ||
+    activeUnresolvedActions.length > 0 ||
+    activeUnresolvedConflicts.length > 0
+  ) {
+    status = "fail";
+  } else if (
+    !auditExists ||
+    (cleanCommands.length === 0 && filesChanged.length === 0 && contractSummaries.length === 0) ||
+    (filesChanged.length > 0 && testsRun.length === 0) ||
+    filesChangedAfterLastTest.length > 0 ||
+    missingExitCodeCommands.length > 0 ||
+    unverifiableContracts.length > 0 ||
+    missingReqs.length > 0 ||
+    (filesChanged.length === 0 && !hasPassingCommand && !hasPassingContract)
+  ) {
+    status = "unverified";
+  }
+
+  const summary =
+    `status=${status} | commands=${cleanCommands.length} (failed=${failedCommands.length}, tests=${testsRun.length}) | ` +
+    `files=${filesChanged.length} | contracts=${contractSummaries.length} | notTested=${notTested.length}` +
+    (secretsRedactedCount > 0 ? ` | secretsRedacted=${secretsRedactedCount}` : "");
+
+  return {
+    version: "1.0.0",
+    source: "claude-code-hook-logs",
+    status,
+    verified: status === "pass",
+    sessionId,
+    generatedAt: new Date().toISOString(),
+    commands: cleanCommands,
+    failedCommands,
+    testsRun,
+    filesChanged,
+    contracts: contractSummaries,
+    notTested,
+    secretsRedactedCount,
+    summary
+  };
+}
+
+export function formatEvidenceReceiptMarkdown(receipt) {
+  if (!receipt || typeof receipt !== "object") {
+    return "## Evidence Receipt\n- **Status:** `unverified` (no receipt data)\n";
+  }
+  const lines = [
+    "## Evidence Receipt",
+    `- **Status:** \`${receipt.status}\` (source: \`${receipt.source || "claude-code-hook-logs"}\`)`,
+    `- **Summary:** ${redactSecretsAndPII(String(receipt.summary || ""))}`
+  ];
+  if (receipt.commands?.length) {
+    lines.push("", "### Commands");
+    for (const c of receipt.commands) {
+      const exitLabel = c.exitCode === null || c.exitCode === undefined ? "missing" : String(c.exitCode);
+      lines.push(`- \`${redactSecretsAndPII(c.command)}\` — exit \`${exitLabel}\`${c.isTestCommand ? " (test)" : ""}`);
+    }
+  }
+  if (receipt.filesChanged?.length) {
+    lines.push("", "### Files Changed");
+    for (const f of receipt.filesChanged) {
+      lines.push(`- \`${redactSecretsAndPII(f.path)}\` (${f.operation}, ${f.tool})`);
+    }
+  }
+  if (receipt.contracts?.length) {
+    lines.push("", "### Contracts");
+    for (const c of receipt.contracts) {
+      lines.push(`- \`${c.skillId}\`: \`${c.status}\`${c.summary ? ` — ${redactSecretsAndPII(c.summary)}` : ""}`);
+    }
+  }
+  lines.push("", "### Not Tested");
+  if (receipt.notTested?.length) {
+    for (const n of receipt.notTested) {
+      lines.push(`- ${redactSecretsAndPII(n)}`);
+    }
+  } else {
+    lines.push("- None");
+  }
+  if (receipt.secretsRedactedCount > 0) {
+    lines.push("", `> Redacted secrets in ${receipt.secretsRedactedCount} logged event(s).`);
+  }
+  return lines.join("\n") + "\n";
+}
+
 export function verifyCompletionEvidence(
   auditPath,
   {
     requirements = [],
     sessionId = null,
     sinceMs = 3_600_000,
+    cwd = null,
     contractResults = [],
     unresolvedConflicts = [],
-    overrideReason = ""
+    overrideReason = "",
+    includeReceipt = false,
+    expectedChecks = []
   } = {}
 ) {
   const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 3_600_000);
-  const events = readAuditEvents(auditPath, { limit: 500, sessionId }).filter((ev) => {
+  const events = readAuditEvents(auditPath, { limit: 1000, sessionId }).filter((ev) => {
     const t = Date.parse(ev.ts || "");
     return Number.isNaN(t) ? true : t >= cutoff;
   });
@@ -601,6 +954,18 @@ export function verifyCompletionEvidence(
   for (const ev of events) {
     if (ev.event === "approval_consumed" && ev.callHash) resolvedRefs.add(ev.callHash);
     if (ev.event === "evidence" && ev.ok === true && ev.ref) resolvedRefs.add(String(ev.ref));
+  }
+
+  const latestToolCmds = new Map();
+  let hasToolObservations = false;
+  for (const ev of events) {
+    if (ev.event === "tool_command") {
+      hasToolObservations = true;
+      const norm = normalizeCommandText(ev.command || "");
+      if (norm) latestToolCmds.set(norm, ev);
+    } else if (ev.event === "tool_file_change") {
+      hasToolObservations = true;
+    }
   }
 
   const unresolvedActions = [];
@@ -617,6 +982,17 @@ export function verifyCompletionEvidence(
         event: ev.event,
         type: ev.type || null,
         ref: ev.ref || null,
+        ts: ev.ts
+      });
+    }
+  }
+  for (const ev of latestToolCmds.values()) {
+    const cleanExit = typeof ev.exitCode === "number" && Number.isFinite(ev.exitCode) ? ev.exitCode : null;
+    if ((cleanExit !== null && cleanExit !== 0) || ev.isError === true || ev.ok === false) {
+      unresolvedActions.push({
+        event: "tool_command_failed",
+        command: redactSecretsAndPII(String(ev.command || "")),
+        exitCode: cleanExit,
         ts: ev.ts
       });
     }
@@ -682,6 +1058,23 @@ export function verifyCompletionEvidence(
     !conflictsBlocking &&
     (hasAnyCheck ? true : okEvidence.length > 0);
 
+  const receipt =
+    includeReceipt || hasToolObservations
+      ? buildEvidenceReceipt(auditPath, {
+          sessionId,
+          sinceMs,
+          cwd,
+          contractResults,
+          requirements,
+          unresolvedConflicts: activeUnresolvedConflicts,
+          overrideReason,
+          expectedChecks,
+          preloadedEvents: events,
+          unresolvedActions,
+          missingRequirements: missing
+        })
+      : null;
+
   return {
     complete,
     satisfied,
@@ -692,7 +1085,8 @@ export function verifyCompletionEvidence(
     ...(failedContracts.length > 0 ? { failedContracts: failedContracts.map((c) => c.skillId) } : {}),
     ...(unverifiableContracts.length > 0 ? { unverifiableContracts: unverifiableContracts.map((c) => c.skillId) } : {}),
     ...(activeUnresolvedConflicts.length > 0 ? { unresolvedConflicts: activeUnresolvedConflicts } : {}),
-    ...(contractOverride ? { contractOverride } : {})
+    ...(contractOverride ? { contractOverride } : {}),
+    ...(receipt ? { receipt } : {})
   };
 }
 
