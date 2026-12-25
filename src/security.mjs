@@ -22,6 +22,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
+import { execFileSync } from "child_process";
 
 export const MAX_ROUTING_PROMPT_CHARS = 4000;
 export const MAX_MCP_MESSAGE_BYTES = 2 * 1024 * 1024; // 2 MB hard cap
@@ -590,7 +591,48 @@ export function recordCompletionEvidence(
 const TEST_RUNNER_CMD_RE =
   /(?:^|[;&|]\s*|\bnpx\s+)(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::[a-z0-9_-]+)?|deno\s+test|node\s+(?:--[a-z-]+(?:=\S+)?\s+)*--test|vitest|jest|mocha|pytest|python3?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+test|flutter\s+test|dart\s+test|mvn\s+test|\.?\/?gradlew?\s+test|dotnet\s+test|rspec|phpunit|ctest)\b/i;
 
-const FILE_MUTATION_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+const FILE_MUTATION_TOOLS = new Set([
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+  "write_file",
+  "edit_file",
+  "write_to_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "create_file",
+  "apply_patch"
+]);
+const COMMAND_EXEC_TOOLS = new Set(["Bash", "run_command", "execute_command", "shell", "cli_run"]);
+const WRITE_CREATE_TOOLS = new Set(["Write", "write_file", "write_to_file", "create_file"]);
+
+function detectGitChangedFiles(cwd) {
+  if (!cwd || !fs.existsSync(cwd)) return [];
+  try {
+    const out = execFileSync("git", ["status", "--porcelain"], {
+      cwd,
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "ignore"]
+    });
+    const files = [];
+    for (const rawLine of String(out || "").split(/\r?\n/)) {
+      if (rawLine.length < 4) continue;
+      let rel = rawLine.slice(3).trim();
+      const arrowIdx = rel.lastIndexOf(" -> ");
+      if (arrowIdx >= 0) rel = rel.slice(arrowIdx + 4).trim();
+      if (rel.startsWith('"') && rel.endsWith('"') && rel.length >= 2) {
+        rel = rel.slice(1, -1);
+      }
+      const clean = redactSecretsAndPII(rel.replace(/\\/g, "/"));
+      if (clean && !files.includes(clean)) files.push(clean);
+    }
+    return files;
+  } catch {
+    return [];
+  }
+}
 
 function normalizeCommandText(cmd) {
   return String(cmd || "").trim().replace(/\s+/g, " ");
@@ -620,7 +662,8 @@ export function isTestRunnerCommand(command) {
 }
 
 /**
- * Records a Claude Code PostToolUse command or file-change observation into `audit-events.jsonl`.
+ * Records a host-agnostic tool command or file-change observation into `audit-events.jsonl`
+ * (supports Claude Code PostToolUse, Antigravity PostToolUse, and universal `search-first run`).
  * Secrets in command, output, and file path are redacted BEFORE persisting to disk.
  * Missing exit codes stay `null` (never coerced to `0`).
  */
@@ -634,14 +677,16 @@ export function recordToolObservation(
     output = "",
     filePath = "",
     cwd = "",
-    sessionId = null
+    sessionId = null,
+    source = "tool-log"
   } = {}
 ) {
   if (!auditPath) return null;
   const tName = String(toolName || "").trim();
   const safeCwd = cwd ? redactSecretsAndPII(String(cwd).replace(/\\/g, "/")).slice(0, 240) : "";
+  const safeSource = String(source || "tool-log").slice(0, 48);
 
-  if (tName === "Bash" || (command && !FILE_MUTATION_TOOLS.has(tName))) {
+  if (COMMAND_EXEC_TOOLS.has(tName) || (command && !FILE_MUTATION_TOOLS.has(tName))) {
     const rawCmd = String(command || "");
     if (!rawCmd.trim()) return null;
     const rawOut = String(output || "");
@@ -653,6 +698,7 @@ export function recordToolObservation(
     const ok = cleanExit === 0 && !errFlag ? true : (cleanExit !== null && cleanExit !== 0) || errFlag ? false : null;
     return appendAuditEvent(auditPath, {
       event: "tool_command",
+      source: safeSource,
       toolName: tName || "Bash",
       command: safeCmd,
       exitCode: cleanExit,
@@ -672,9 +718,10 @@ export function recordToolObservation(
     const secretsRedacted = containsRawSecret(rawPath) || containsRawSecret(rawOut);
     return appendAuditEvent(auditPath, {
       event: "tool_file_change",
+      source: safeSource,
       toolName: tName,
       filePath: toDisplayFilePath(rawPath, cwd).slice(0, 260),
-      operation: tName === "Write" ? "write" : "edit",
+      operation: WRITE_CREATE_TOOLS.has(tName) ? "write" : "edit",
       isError: Boolean(isError),
       secretsRedacted,
       cwd: safeCwd,
@@ -686,7 +733,7 @@ export function recordToolObservation(
 }
 
 /**
- * Builds an Evidence Receipt strictly from recorded Claude Code hook/tool logs (`audit-events.jsonl`),
+ * Builds a host-agnostic Evidence Receipt strictly from recorded hook/CLI tool logs (`audit-events.jsonl`),
  * never from agent prose claims. Missing data always resolves to `"unverified"`, never `"pass"`.
  */
 export function buildEvidenceReceipt(
@@ -700,6 +747,7 @@ export function buildEvidenceReceipt(
     unresolvedConflicts = [],
     overrideReason = "",
     expectedChecks = [],
+    detectGitFiles = false,
     preloadedEvents = null,
     unresolvedActions = null,
     missingRequirements = null
@@ -720,12 +768,14 @@ export function buildEvidenceReceipt(
   const latestCmdByNorm = new Map();
   const fileMap = new Map();
   const failedFileChanges = [];
+  const sourceSet = new Set();
   let secretsRedactedCount = 0;
   let lastPassingTestIdx = -1;
 
   events.forEach((ev, idx) => {
     if (ev?.secretsRedacted === true) secretsRedactedCount++;
     if (ev?.event === "tool_command") {
+      if (ev.source) sourceSet.add(String(ev.source));
       const cmdText = String(ev.command || "");
       const norm = normalizeCommandText(cmdText);
       const cleanExit = typeof ev.exitCode === "number" && Number.isFinite(ev.exitCode) ? ev.exitCode : null;
@@ -747,6 +797,7 @@ export function buildEvidenceReceipt(
       if (norm) latestCmdByNorm.set(norm, entry);
       if (isTestCommand && ok === true) lastPassingTestIdx = idx;
     } else if (ev?.event === "tool_file_change") {
+      if (ev.source) sourceSet.add(String(ev.source));
       const rel = toDisplayFilePath(ev.filePath || "", cwd || ev.cwd || "");
       const fEntry = {
         path: rel,
@@ -760,6 +811,21 @@ export function buildEvidenceReceipt(
       if (fEntry.isError) failedFileChanges.push(fEntry);
     }
   });
+
+  if (detectGitFiles && fileMap.size === 0 && cwd) {
+    const gitFiles = detectGitChangedFiles(cwd);
+    for (const rel of gitFiles) {
+      fileMap.set(rel, {
+        path: rel,
+        tool: "git-status",
+        operation: "modified",
+        isError: false,
+        ts: null,
+        idx: -1
+      });
+    }
+    if (gitFiles.length > 0) sourceSet.add("git-status");
+  }
 
   const failedCommands = [...latestCmdByNorm.values()]
     .filter((c) => c.ok === false)
@@ -815,7 +881,7 @@ export function buildEvidenceReceipt(
   }
 
   const notTested = [];
-  if (!auditExists || (cleanCommands.length === 0 && filesChanged.length === 0 && contractSummaries.length === 0)) {
+  if ((!auditExists && filesChanged.length === 0) || (cleanCommands.length === 0 && filesChanged.length === 0 && contractSummaries.length === 0)) {
     notTested.push("No hook/tool observations found in audit log");
   }
   if (filesChanged.length > 0 && testsRun.length === 0) {
@@ -871,7 +937,8 @@ export function buildEvidenceReceipt(
 
   return {
     version: "1.0.0",
-    source: "claude-code-hook-logs",
+    source: "tool-logs",
+    sources: [...sourceSet],
     status,
     verified: status === "pass",
     sessionId,
@@ -891,9 +958,13 @@ export function formatEvidenceReceiptMarkdown(receipt) {
   if (!receipt || typeof receipt !== "object") {
     return "## Evidence Receipt\n- **Status:** `unverified` (no receipt data)\n";
   }
+  const srcDetail =
+    Array.isArray(receipt.sources) && receipt.sources.length > 0
+      ? `${receipt.source || "tool-logs"}: ${receipt.sources.join(", ")}`
+      : receipt.source || "tool-logs";
   const lines = [
     "## Evidence Receipt",
-    `- **Status:** \`${receipt.status}\` (source: \`${receipt.source || "claude-code-hook-logs"}\`)`,
+    `- **Status:** \`${receipt.status}\` (source: \`${srcDetail}\`)`,
     `- **Summary:** ${redactSecretsAndPII(String(receipt.summary || ""))}`
   ];
   if (receipt.commands?.length) {
@@ -940,6 +1011,7 @@ export function verifyCompletionEvidence(
     unresolvedConflicts = [],
     overrideReason = "",
     includeReceipt = false,
+    detectGitFiles = false,
     expectedChecks = []
   } = {}
 ) {
@@ -1059,7 +1131,7 @@ export function verifyCompletionEvidence(
     (hasAnyCheck ? true : okEvidence.length > 0);
 
   const receipt =
-    includeReceipt || hasToolObservations
+    includeReceipt || hasToolObservations || detectGitFiles
       ? buildEvidenceReceipt(auditPath, {
           sessionId,
           sinceMs,
@@ -1069,6 +1141,7 @@ export function verifyCompletionEvidence(
           unresolvedConflicts: activeUnresolvedConflicts,
           overrideReason,
           expectedChecks,
+          detectGitFiles,
           preloadedEvents: events,
           unresolvedActions,
           missingRequirements: missing

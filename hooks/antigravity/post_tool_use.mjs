@@ -136,32 +136,51 @@ async function run() {
     const sessionId = data.conversationId || data.sessionId || cwd || "default";
     const folderSlug = extractSkillSlugFromPath(targetPath);
 
-    // Non-SKILL.md events -> evaluate JIT inflection & queue pending capsule (ALWAYS emit `{}`!)
+    // Non-SKILL.md events -> record redacted evidence observation + evaluate JIT inflection (ALWAYS emit `{}`!)
     if (!folderSlug) {
+      const command = String(toolArgs.CommandLine || toolArgs.command || toolArgs.cmd || "");
+      const toolResult = data.toolResult || data.tool_response || data.result || {};
+      const outputStr =
+        typeof toolResult === "string"
+          ? toolResult
+          : [toolResult.stdout, toolResult.stderr, toolResult.output, data.error]
+              .filter((v) => typeof v === "string" && v.length > 0)
+              .join("\n");
+      const exitCode =
+        typeof toolResult?.exitCode === "number"
+          ? toolResult.exitCode
+          : typeof toolResult?.exit_code === "number"
+            ? toolResult.exit_code
+            : typeof data.exitCode === "number"
+              ? data.exitCode
+              : null;
+      const isError = Boolean(data.error || toolResult?.isError || toolResult?.is_error);
+
+      const secMod = await importIfExists("security.mjs");
+      if (secMod?.recordToolObservation) {
+        secMod.recordToolObservation(AUDIT_PATH, {
+          toolName,
+          command,
+          exitCode,
+          isError,
+          output: outputStr,
+          filePath: targetPath,
+          cwd,
+          sessionId,
+          source: "antigravity-hook"
+        });
+      }
+
       const jitMod = await importIfExists("jit.mjs");
       if (jitMod) {
-        const command = String(toolArgs.CommandLine || toolArgs.command || toolArgs.cmd || "");
-        const toolResult = data.toolResult || data.tool_response || data.result || {};
-        const outputStr =
-          typeof toolResult === "string"
-            ? toolResult
-            : String(toolResult.stderr || toolResult.stdout || toolResult.output || data.error || "");
-        const exitCode =
-          typeof toolResult?.exitCode === "number"
-            ? toolResult.exitCode
-            : typeof toolResult?.exit_code === "number"
-              ? toolResult.exit_code
-              : typeof data.exitCode === "number"
-                ? data.exitCode
-                : undefined;
         jitMod.evaluateJitEvent(
           {
             toolName,
             filePath: targetPath || null,
             command,
             output: outputStr,
-            exitCode,
-            isError: Boolean(data.error || toolResult?.isError),
+            exitCode: exitCode === null ? undefined : exitCode,
+            isError,
             error: data.error || null
           },
           {
@@ -238,7 +257,8 @@ async function run() {
         type: "skill_read",
         ref: skillId,
         ok: true,
-        summary: `Read SKILL.md for ${skillId}`
+        summary: `Read SKILL.md for ${skillId}`,
+        sessionId
       });
     }
     const jitMod = await importIfExists("jit.mjs");

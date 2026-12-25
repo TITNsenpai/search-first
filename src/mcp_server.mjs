@@ -298,7 +298,7 @@ const TOOLS = [
         },
         include_receipt: {
           type: "boolean",
-          description: "Include a redacted Evidence Receipt built from Claude Code hook/tool logs"
+          description: "Include a redacted Evidence Receipt built from observed hook/CLI tool logs (host-agnostic)"
         },
         session_id: { type: "string", description: "Optional session ID filter" },
         record_evidence: {

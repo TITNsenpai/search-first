@@ -187,7 +187,8 @@ async function run() {
           output: outputStr,
           filePath: fileTarget,
           cwd,
-          sessionId
+          sessionId,
+          source: "claude-code-hook"
         });
       }
 

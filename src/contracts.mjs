@@ -1578,8 +1578,8 @@ export function verifySkillContract(
                 required: item.required !== false,
                 status: patOk ? "pass" : "fail",
                 evidence: patOk
-                  ? `Observed in Claude PostToolUse log: ${normTarget} (exit=0)`
-                  : `Observed in Claude PostToolUse log (${normTarget}, exit=0) but output did not match /${item.pattern}/`
+                  ? `Observed in tool log (${hookCmd.source || "hook"}): ${normTarget} (exit=0)`
+                  : `Observed in tool log (${hookCmd.source || "hook"}: ${normTarget}, exit=0) but output did not match /${item.pattern}/`
               });
             } else if ((hExit !== null && hExit !== 0) || hErr) {
               checks.push({
@@ -1588,7 +1588,7 @@ export function verifySkillContract(
                 type: item.type,
                 required: item.required !== false,
                 status: "fail",
-                evidence: `Observed failed command in Claude PostToolUse log: ${normTarget} (exit=${hExit ?? "err"})`
+                evidence: `Observed failed command in tool log (${hookCmd.source || "hook"}): ${normTarget} (exit=${hExit ?? "err"})`
               });
             } else {
               checks.push({

@@ -7,6 +7,7 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { spawnSync } from "child_process";
 import { fileURLToPath, pathToFileURL } from "url";
 import { scanCapabilities, scanWorkspaceOverlay, buildFastPathMap } from "../src/indexer.mjs";
 import { matchCapabilities } from "../src/matcher.mjs";
@@ -50,6 +51,7 @@ import {
   listExactCallApprovals,
   readAuditEvents,
   recordCompletionEvidence,
+  recordToolObservation,
   verifyCompletionEvidence,
   buildEvidenceReceipt,
   formatEvidenceReceiptMarkdown
@@ -240,7 +242,9 @@ Quickest Start (One Command):
                                          Single-use SHA-256 exact-call approval for PreToolUse gate
   search-first audit-log [--limit N] [--event <type>]
                                          Inspect redacted append-only audit-events.jsonl trail
-  search-first verify-evidence [--require <ref>...] [--record <type>:<ref>:<ok>] [--receipt] [--session <id>] [--markdown]
+  search-first run [--session <id>] [--cwd <dir>] -- <command...>
+                                         Universal command runner: records redacted exitCode & output for Evidence Receipt on any agent
+  search-first verify-evidence [--require <ref>...] [--record <type>:<ref>:<ok>] [--receipt] [--git-files] [--session <id>] [--markdown]
                                          Evidence-gated completion check against recorded observations
   search-first vault optimize [--yes]    (preview by default) Eliminate "20,000 Customization Token Budget Exceeded" (0 excluded skills!)
   search-first merge --dry-run           Preview overlapping skill clusters to merge into unified Super-Skills!
@@ -1012,6 +1016,57 @@ if (cmd === "up") {
     }
   }
   process.exit(report.status === "pass" ? 0 : report.status === "unverifiable" ? 2 : 1);
+} else if (cmd === "run") {
+  let sessionId = null;
+  let targetCwd = process.cwd();
+  const dashIdx = args.indexOf("--");
+  const flagArgs = dashIdx >= 0 ? args.slice(0, dashIdx) : [];
+  const cmdTokens = dashIdx >= 0 ? args.slice(dashIdx + 1) : [];
+  if (dashIdx < 0) {
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === "--session" && args[i + 1]) {
+        sessionId = args[i + 1];
+        i++;
+      } else if (args[i] === "--cwd" && args[i + 1]) {
+        targetCwd = path.resolve(args[i + 1]);
+        i++;
+      } else {
+        cmdTokens.push(...args.slice(i));
+        break;
+      }
+    }
+  } else {
+    for (let i = 0; i < flagArgs.length; i++) {
+      if (flagArgs[i] === "--session" && flagArgs[i + 1]) {
+        sessionId = flagArgs[i + 1];
+        i++;
+      } else if (flagArgs[i] === "--cwd" && flagArgs[i + 1]) {
+        targetCwd = path.resolve(flagArgs[i + 1]);
+        i++;
+      }
+    }
+  }
+  const commandStr = cmdTokens.join(" ").trim();
+  if (!commandStr) {
+    console.error("Usage: search-first run [--session <id>] [--cwd <dir>] -- <command...>");
+    process.exit(1);
+  }
+  const exec = spawnSync(commandStr, { shell: true, cwd: targetCwd, encoding: "utf8" });
+  if (exec.stdout) process.stdout.write(exec.stdout);
+  if (exec.stderr) process.stderr.write(exec.stderr);
+  const exitCode = typeof exec.status === "number" ? exec.status : null;
+  const isError = Boolean(exec.error || (exitCode !== null && exitCode !== 0));
+  recordToolObservation(AUDIT_PATH, {
+    toolName: "cli_run",
+    command: commandStr,
+    exitCode,
+    isError,
+    output: [exec.stdout, exec.stderr, exec.error?.message].filter(Boolean).join("\n"),
+    cwd: targetCwd,
+    sessionId,
+    source: "cli-runner"
+  });
+  process.exit(exitCode !== null ? exitCode : 1);
 } else if (cmd === "verify-evidence") {
   const reqs = [];
   const explicitSkills = [];
@@ -1025,6 +1080,7 @@ if (cmd === "up") {
   const resolvedConflicts = args.includes("--resolved-conflict");
   const receiptFlag = args.includes("--receipt");
   const markdownFlag = args.includes("--markdown");
+  const detectGitFiles = args.includes("--git-files");
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--require" && args[i + 1]) {
       reqs.push(args[i + 1]);
@@ -1099,10 +1155,11 @@ if (cmd === "up") {
     contractResults,
     unresolvedConflicts: resolvedConflicts ? [] : arb.unresolved,
     overrideReason,
-    includeReceipt: true
+    includeReceipt: true,
+    detectGitFiles
   });
   if (markdownFlag) {
-    console.log(formatEvidenceReceiptMarkdown(report.receipt || buildEvidenceReceipt(AUDIT_PATH, { sessionId, sinceMs, cwd: targetCwd, contractResults })));
+    console.log(formatEvidenceReceiptMarkdown(report.receipt || buildEvidenceReceipt(AUDIT_PATH, { sessionId, sinceMs, cwd: targetCwd, contractResults, detectGitFiles })));
   } else {
     console.log(JSON.stringify(report, null, 2));
   }

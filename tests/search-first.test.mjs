@@ -5145,7 +5145,8 @@ test("v15.1 Phase 2 Evidence Receipt MVP (Claude Code): success, failed command,
     const okReport = JSON.parse(okRes.stdout);
     assert.equal(okReport.receipt.status, "pass");
     assert.equal(okReport.receipt.verified, true);
-    assert.equal(okReport.receipt.source, "claude-code-hook-logs");
+    assert.equal(okReport.receipt.source, "tool-logs");
+    assert.deepEqual(okReport.receipt.sources, ["claude-code-hook"]);
     assert.ok(okReport.receipt.commands.some((c) => c.command === "npm test" && c.exitCode === 0 && c.isTestCommand === true));
     assert.ok(okReport.receipt.filesChanged.some((f) => f.path.endsWith("sum.mjs")));
     assert.ok(okReport.receipt.contracts.some((c) => c.skillId === "tdd-bugfix-contract" && c.status === "pass"));
@@ -5256,5 +5257,109 @@ test("v15.1 Phase 2 Evidence Receipt MVP (Claude Code): success, failed command,
     assert.equal(secretReceipt.status, "pass");
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("v15.1 Phase 2b Universal Evidence Receipt: Antigravity PostToolUse hook + host-agnostic CLI 'search-first run' + git changed-files fallback", async () => {
+  const { buildEvidenceReceipt } = await import("../src/security.mjs");
+  const cli = path.join(REPO_ROOT, "bin", "search-first.mjs");
+
+  // Part A: Antigravity PostToolUse hook E2E
+  const agHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-receipt-ag-"));
+  const agCfg = path.join(agHome, ".gemini", "config");
+  const agSkRoot = path.join(agCfg, "skills");
+  const agHookDir = path.join(agSkRoot, "search-first", "hook");
+  const agHooksDir = path.join(agCfg, "hooks");
+  const agWs = path.join(agHome, "ws");
+  const agAuditPath = path.join(agHookDir, "audit-events.jsonl");
+  fs.mkdirSync(agWs, { recursive: true });
+  fs.mkdirSync(path.join(agSkRoot, "tdd-bugfix-contract"), { recursive: true });
+  const agTddPath = path.join(agSkRoot, "tdd-bugfix-contract", "SKILL.md");
+  fs.copyFileSync(path.join(REPO_ROOT, "evals", "fixtures", "contracts", "tdd-bugfix-contract", "SKILL.md"), agTddPath);
+  const agEnv = { ...process.env, USERPROFILE: agHome, HOME: agHome, SEARCH_FIRST_HOME: agHome };
+
+  // Part B: Bare home directory with ZERO hooks (Tier B/C/D universal CLI runner + git status)
+  const genericHome = fs.mkdtempSync(path.join(os.tmpdir(), "sf-receipt-cli-"));
+  const gitRepo = path.join(genericHome, "repo");
+  fs.mkdirSync(gitRepo, { recursive: true });
+  const genEnv = { ...process.env, USERPROFILE: genericHome, HOME: genericHome, SEARCH_FIRST_HOME: genericHome, SEARCH_FIRST_DATA_DIR: path.join(genericHome, "sf-data") };
+  delete genEnv.NODE_TEST_CONTEXT;
+
+  const runCli = (cliArgs, env, cwd) => {
+    try {
+      const stdout = execFileSync(process.execPath, [cli, ...cliArgs], { encoding: "utf8", env, cwd });
+      return { code: 0, stdout, stderr: "" };
+    } catch (err) {
+      return { code: err.status ?? 1, stdout: String(err.stdout || ""), stderr: String(err.stderr || "") };
+    }
+  };
+
+  try {
+    installAll({ repoRoot: REPO_ROOT, homeDir: agHome, onlyAgents: ["antigravity"] });
+    const agPostHook = path.join(agHooksDir, "search_first_post_tool_use.mjs");
+    const runAgPost = (payload) =>
+      execFileSync(process.execPath, [agPostHook], { input: JSON.stringify(payload), encoding: "utf8", env: agEnv });
+
+    assert.equal(runAgPost({ conversationId: "ag-ok", cwd: agWs, toolCall: { name: "read_file", args: { Path: agTddPath } }, toolResult: {} }), "{}");
+    assert.equal(runAgPost({ conversationId: "ag-ok", cwd: agWs, toolCall: { name: "edit_file", args: { Path: path.join(agWs, "calc.mjs") } }, toolResult: {} }), "{}");
+    assert.equal(runAgPost({ conversationId: "ag-ok", cwd: agWs, toolCall: { name: "run_command", args: { CommandLine: "npm test" } }, toolResult: { exitCode: 0, stdout: "pass 2" } }), "{}");
+
+    const agReceipt = buildEvidenceReceipt(agAuditPath, { sessionId: "ag-ok", cwd: agWs });
+    assert.equal(agReceipt.status, "pass");
+    assert.equal(agReceipt.source, "tool-logs");
+    assert.deepEqual(agReceipt.sources, ["antigravity-hook"]);
+    assert.ok(agReceipt.filesChanged.some((f) => f.path.endsWith("calc.mjs")));
+    assert.ok(agReceipt.commands.some((c) => c.command === "npm test" && c.exitCode === 0));
+
+    assert.equal(runAgPost({ conversationId: "ag-noexit", cwd: agWs, toolCall: { name: "run_command", args: { CommandLine: "npm test" } }, toolResult: { stdout: "ok" } }), "{}");
+    const agNoExit = buildEvidenceReceipt(agAuditPath, { sessionId: "ag-noexit", cwd: agWs });
+    assert.equal(agNoExit.status, "unverified");
+
+    // Part B setup: real temp git repo with modified file
+    execFileSync("git", ["init"], { cwd: gitRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: gitRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "test"], { cwd: gitRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(gitRepo, "math.mjs"), "export const add = (a, b) => a + b;\n", "utf8");
+    fs.writeFileSync(
+      path.join(gitRepo, "math.test.mjs"),
+      'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { add } from "./math.mjs";\ntest("adds", () => { console.log("token=" + "sk_live_" + "FAKE9876543210abcdef9876"); assert.equal(add(1, 2), 3); });\n',
+      "utf8"
+    );
+    execFileSync("git", ["add", "."], { cwd: gitRepo, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: gitRepo, stdio: "ignore" });
+    fs.writeFileSync(path.join(gitRepo, "math.mjs"), "export const add = (a, b) => (a + b);\n", "utf8");
+
+    // Modified file with NO tests run -> unverified (exit 2)
+    const noTestRes = runCli(["verify-evidence", "--receipt", "--git-files", "--session", "cli-notest", "--cwd", gitRepo], genEnv, gitRepo);
+    assert.equal(noTestRes.code, 2, `expected exit 2, got ${noTestRes.code}: ${noTestRes.stdout} ${noTestRes.stderr}`);
+    const noTestRep = JSON.parse(noTestRes.stdout);
+    assert.equal(noTestRep.receipt.status, "unverified");
+    assert.ok(noTestRep.receipt.filesChanged.some((f) => f.path.endsWith("math.mjs")));
+    assert.ok(noTestRep.receipt.notTested.some((x) => /no test command/i.test(x)));
+
+    // Universal `search-first run` passes, redacts secret, verifies receipt via git status
+    const runOk = runCli(["run", "--session", "cli-ok", "--cwd", gitRepo, "--", "node", "--test"], genEnv, gitRepo);
+    assert.equal(runOk.code, 0, `expected run exit 0, got ${runOk.code}: ${runOk.stdout} ${runOk.stderr}`);
+    const verOk = runCli(["verify-evidence", "--receipt", "--git-files", "--session", "cli-ok", "--cwd", gitRepo], genEnv, gitRepo);
+    assert.equal(verOk.code, 0, `expected exit 0, got ${verOk.code}: ${verOk.stdout} ${verOk.stderr}`);
+    const verOkRep = JSON.parse(verOk.stdout);
+    assert.equal(verOkRep.receipt.status, "pass");
+    assert.equal(verOkRep.receipt.source, "tool-logs");
+    assert.ok(verOkRep.receipt.sources.includes("cli-runner"));
+    assert.ok(verOkRep.receipt.filesChanged.some((f) => f.path.endsWith("math.mjs")));
+    assert.ok(verOkRep.receipt.secretsRedactedCount >= 1);
+    assert.equal(JSON.stringify(verOkRep).includes("sk_live_" + "FAKE9876543210abcdef9876"), false);
+
+    // Universal `search-first run` failing command propagates exit code 1 and fails receipt
+    const runFail = runCli(["run", "--session", "cli-fail", "--cwd", gitRepo, "--", "node", "-e", "process.exit(1)"], genEnv, gitRepo);
+    assert.equal(runFail.code, 1);
+    const verFail = runCli(["verify-evidence", "--receipt", "--session", "cli-fail", "--cwd", gitRepo], genEnv, gitRepo);
+    assert.equal(verFail.code, 1);
+    const verFailRep = JSON.parse(verFail.stdout);
+    assert.equal(verFailRep.receipt.status, "fail");
+    assert.equal(verFailRep.receipt.failedCommands[0].exitCode, 1);
+  } finally {
+    fs.rmSync(agHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    fs.rmSync(genericHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
