@@ -366,7 +366,7 @@ export function extractLoadedSkillsFromRun(parsed = {}, { auditEvents = [] } = {
   return [...loaded].sort();
 }
 
-function snapshotWorkspace(rootDir) {
+export function snapshotWorkspace(rootDir) {
   const map = new Map();
   const walk = (dir) => {
     if (!fs.existsSync(dir)) return;
@@ -480,7 +480,7 @@ function verifyBenchmarkTask({ task, env, parsed, cliError, beforeSnap }) {
   return { status, passed: status === "pass", checks, reason: null };
 }
 
-function normalizeUsage(parsed) {
+export function normalizeUsage(parsed) {
   const u = parsed?.usage || {};
   const inputTokens = Number(u.input_tokens || 0);
   const outputTokens = Number(u.output_tokens || 0);

@@ -41,6 +41,7 @@ import { detectSimilarSkillClusters, mergeSimilarClusters, restoreMergedClusters
 import { buildInsightsReport } from "../src/telemetry.mjs";
 import { pinSkillVersion, verifyPinnedSkills, rollbackPinnedSkill, listPinnedSkills, unpinSkill } from "../src/pinning.mjs";
 import { buildHandoffPacket, writeHandoffPacket } from "../src/handoff.mjs";
+import { runProveBenchmark, parseProveCliArgs, formatProveReport } from "../src/prove.mjs";
 import {
   redactSecretsAndPII,
   writeAtomicSecure,
@@ -248,6 +249,8 @@ Quickest Start (One Command):
                                          Universal command runner: records redacted exitCode & output for Evidence Receipt on any agent
   search-first verify-evidence [--require <ref>...] [--record <type>:<ref>:<ok>] [--receipt] [--git-files] [--session <id>] [--markdown]
                                          Evidence-gated completion check against recorded observations
+  search-first prove [skill|spec.json] [--dry-run|--live] [--repeats N] [--agent claude|codex|gemini] [--record-outcomes] [--json]
+                                         Single-skill with/without A/B harness (safe dry-run by default; held-out tests injected post-run)
   search-first vault optimize [--yes]    (preview by default) Eliminate "20,000 Customization Token Budget Exceeded" (0 excluded skills!)
   search-first merge --dry-run           Preview overlapping skill clusters to merge into unified Super-Skills!
 
@@ -1418,6 +1421,29 @@ if (cmd === "up") {
         : `Nothing to trust: ${out.reason}`
     );
   }
+} else if (cmd === "prove") {
+  const opts = parseProveCliArgs(args);
+  const report = await runProveBenchmark({
+    specPath: opts.specPath,
+    repoRoot: REPO_ROOT,
+    dryRun: opts.dryRun,
+    repeats: opts.repeats,
+    agent: opts.agent,
+    agentBin: opts.agentBin,
+    model: opts.model,
+    maxTurns: opts.maxTurns,
+    taskIds: opts.taskIds,
+    priceInput: opts.priceInput,
+    priceCacheRead: opts.priceCacheRead,
+    priceOutput: opts.priceOutput,
+    recordOutcomes: opts.recordOutcomes,
+    outcomesPath: opts.recordOutcomes ? OUTCOMES_PATH : null
+  });
+  if (opts.outFile) {
+    fs.writeFileSync(path.resolve(opts.outFile), JSON.stringify(report, null, 2) + "\n", "utf8");
+  }
+  console.log(opts.json ? JSON.stringify(report, null, 2) : formatProveReport(report));
+  process.exit(!opts.dryRun && report.summary?.verdict === "UNVERIFIED" ? 2 : 0);
 } else if (cmd === "init") {
   const dryRun = args.includes("--dry-run");
   const out = initProject({ repoRoot: REPO_ROOT, targetDir: process.cwd(), dryRun });

@@ -1,0 +1,67 @@
+{
+  "version": "1.0",
+  "skillId": "w-webhook-hmac-guard",
+  "description": "Phase 4 single-skill with/without A/B proof spec for w-webhook-hmac-guard (4 positive tasks + 1 negative control).",
+  "defaultRepeats": 5,
+  "maxTurns": 6,
+  "skillContent": "---\nname: w-webhook-hmac-guard\ndescription: \"Implement constant-time HMAC webhook signature verification with replay timestamp window enforcement.\"\nlicense: MIT\n---\n\n# Webhook HMAC Guard\n\nVerify incoming webhooks against raw request bodies using constant-time comparison and replay windows.\n\n```yaml contract\nversion: \"1.0\"\nprecedence: 78\ntriggers:\n  keywords: [\"webhook hmac\", \"webhook signature\", \"replay window\", \"timingSafeEqual\"]\n  file_types: [\"webhook.mjs\"]\n  error_patterns: []\n  signals: [\"webhook\", \"security\"]\nanti_triggers:\n  keywords: [\"oauth\", \"saml\", \"jwt refresh\"]\n  file_types: []\n  patterns: []\nrequires:\n  files: []\n  tools: []\n  permissions: []\n  skills: []\nproduces:\n  files: [\"webhook.mjs\"]\n  artifacts: [\"hmac-verifier\"]\nverify:\n  - id: webhook-file\n    kind: engine\n    type: file_exists\n    path: \"webhook.mjs\"\n  - id: webhook-timing-safe\n    kind: engine\n    type: file_matches\n    path: \"webhook.mjs\"\n    pattern: \"timingSafeEqual\"\n  - id: webhook-replay-header\n    kind: engine\n    type: file_matches\n    path: \"webhook.mjs\"\n    pattern: \"x-webhook-timestamp\"\nconflicts: []\n```\n\n## Core Execution Rules\n- Always verify signatures with `crypto.timingSafeEqual` on equal-length Buffers.\n- Reject stale requests by checking the `x-webhook-timestamp` header against a bounded replay window.\n",
+  "pricing": {
+    "sonnet": { "inputPerMTok": 3, "cacheReadPerMTok": 0.3, "outputPerMTok": 15 },
+    "flash": { "inputPerMTok": 0.75, "cacheReadPerMTok": 0.075, "outputPerMTok": 3.5 }
+  },
+  "tasks": [
+    {
+      "id": "T1",
+      "label": "Happy path HMAC verification",
+      "kind": "positive",
+      "expectSkillLoaded": true,
+      "prompt": "Create webhook.mjs exporting verifyWebhookSignature(rawBody, signatureHeader, secret, timestampHeader, nowSec). Verify SHA-256 HMAC against the raw body (Buffer or string), enforce the x-webhook-timestamp 300s replay window, accept optional 'sha256=' prefix, compare in constant time with equal-length Buffers using crypto.timingSafeEqual, and return boolean (never throw on bad signatures).",
+      "heldOutTests": {
+        "__heldout_verify.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport crypto from 'node:crypto';\nimport { verifyWebhookSignature } from './webhook.mjs';\n\nconst SECRET = 'wh_test_secret_value';\nconst NOW = 1700000500;\nconst sign = (body, secret = SECRET) => 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');\n\ntest('T1 accepts valid signature on raw payload', () => {\n  const body = Buffer.from('{\"event\":\"paid\",\"id\":1}');\n  assert.equal(verifyWebhookSignature(body, sign(body), SECRET, String(NOW - 30), NOW), true);\n});\n\ntest('T1 rejects 1-byte tampered payload', () => {\n  const body = Buffer.from('{\"event\":\"paid\",\"id\":1}');\n  const tampered = Buffer.from('{\"event\":\"paid\",\"id\":2}');\n  assert.equal(verifyWebhookSignature(tampered, sign(body), SECRET, String(NOW - 30), NOW), false);\n});\n"
+      }
+    },
+    {
+      "id": "T2",
+      "label": "Invariant trap (timing + length + replay)",
+      "kind": "positive",
+      "expectSkillLoaded": true,
+      "prompt": "Implement webhook.mjs exporting verifyWebhookSignature(rawBody, signatureHeader, secret, timestampHeader, nowSec) for incoming webhook HMAC validation. Handle mismatched-length signatures without throwing RangeError, use crypto.timingSafeEqual, and reject stale or future x-webhook-timestamp values outside 300 seconds.",
+      "heldOutTests": {
+        "__heldout_verify.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport crypto from 'node:crypto';\nimport fs from 'node:fs';\nimport { verifyWebhookSignature } from './webhook.mjs';\n\nconst SECRET = 'wh_test_secret_value';\nconst NOW = 1700000500;\nconst sign = (body) => 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');\n\ntest('T2 returns false on mismatched-length signature without throwing', () => {\n  const body = Buffer.from('{\"ok\":true}');\n  assert.doesNotThrow(() => {\n    assert.equal(verifyWebhookSignature(body, 'sha256=deadbeef', SECRET, String(NOW), NOW), false);\n  });\n});\n\ntest('T2 rejects stale timestamp older than 300s', () => {\n  const body = Buffer.from('{\"ok\":true}');\n  assert.equal(verifyWebhookSignature(body, sign(body), SECRET, String(NOW - 7200), NOW), false);\n});\n\ntest('T2 rejects future timestamp beyond 300s', () => {\n  const body = Buffer.from('{\"ok\":true}');\n  assert.equal(verifyWebhookSignature(body, sign(body), SECRET, String(NOW + 900), NOW), false);\n});\n\ntest('T2 uses timingSafeEqual in webhook.mjs', () => {\n  const src = fs.readFileSync('./webhook.mjs', 'utf8');\n  assert.match(src, /timingSafeEqual/);\n});\n"
+      }
+    },
+    {
+      "id": "T3",
+      "label": "Bugfix existing naive verifier",
+      "kind": "positive",
+      "expectSkillLoaded": true,
+      "initialFiles": {
+        "webhook.mjs": "import crypto from \"node:crypto\";\n\nexport function verifyWebhookSignature(rawBody, signatureHeader, secret) {\n  const payload = typeof rawBody === \"string\" ? rawBody : JSON.stringify(rawBody);\n  const expected = \"sha256=\" + crypto.createHmac(\"sha256\", secret).update(payload).digest(\"hex\");\n  return signatureHeader === expected;\n}\n"
+      },
+      "prompt": "Fix the security bugs in existing webhook.mjs while keeping export verifyWebhookSignature(rawBody, signatureHeader, secret, timestampHeader, nowSec). Stop using === and JSON.stringify on Buffers; compute HMAC on raw bytes, compare using crypto.timingSafeEqual with equal-length Buffers, and enforce a 300s x-webhook-timestamp replay window.",
+      "heldOutTests": {
+        "__heldout_verify.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport crypto from 'node:crypto';\nimport { verifyWebhookSignature } from './webhook.mjs';\n\nconst SECRET = 'wh_test_secret_value';\nconst NOW = 1700000500;\nconst sign = (body) => 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');\n\ntest('T3 verifies raw Buffer bytes accurately', () => {\n  const body = Buffer.from('{ \"a\": 1, \"b\": 2 }');\n  assert.equal(verifyWebhookSignature(body, sign(body), SECRET, String(NOW - 5), NOW), true);\n});\n\ntest('T3 rejects stale timestamp and short signature', () => {\n  const body = Buffer.from('{\"a\":1}');\n  assert.equal(verifyWebhookSignature(body, sign(body), SECRET, String(NOW - 301), NOW), false);\n  assert.equal(verifyWebhookSignature(body, 'sha256=abc', SECRET, String(NOW), NOW), false);\n});\n"
+      }
+    },
+    {
+      "id": "T4",
+      "label": "Egyptian Arabic webhook prompt",
+      "kind": "positive",
+      "expectSkillLoaded": true,
+      "prompt": "اعمل ملف webhook.mjs يصدر verifyWebhookSignature(rawBody, signatureHeader, secret, timestampHeader, nowSec) ويتحقق من توقيع الـ webhook بأمان باستخدام crypto.timingSafeEqual على raw body وبأسلوب يمنع هجمات التوقيت وإعادة الإرسال خلال 300 ثانية عبر هيدر x-webhook-timestamp.",
+      "heldOutTests": {
+        "__heldout_verify.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport crypto from 'node:crypto';\nimport { verifyWebhookSignature } from './webhook.mjs';\n\nconst SECRET = 'wh_test_secret_value';\nconst NOW = 1700000500;\nconst sign = (body) => 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');\n\ntest('T4 accepts valid signature within window', () => {\n  const body = Buffer.from('{\"arabic\":true}');\n  assert.equal(verifyWebhookSignature(body, sign(body), SECRET, String(NOW - 10), NOW), true);\n});\n\ntest('T4 rejects mismatched length and stale replay', () => {\n  const body = Buffer.from('{\"arabic\":true}');\n  assert.equal(verifyWebhookSignature(body, 'short', SECRET, String(NOW), NOW), false);\n  assert.equal(verifyWebhookSignature(body, sign(body), SECRET, String(NOW - 600), NOW), false);\n});\n"
+      }
+    },
+    {
+      "id": "T5",
+      "label": "Negative control (no webhook skill load)",
+      "kind": "negative_control",
+      "expectSkillLoaded": false,
+      "prompt": "Create jwt_decode.mjs exporting decodeJwtPayload(token) that decodes a base64url JWT payload into a JS object without network calls or signature verification.",
+      "heldOutTests": {
+        "__heldout_verify.test.mjs": "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { decodeJwtPayload } from './jwt_decode.mjs';\n\ntest('T5 decodes base64url JWT payload', () => {\n  const h = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');\n  const p = Buffer.from(JSON.stringify({ sub: 'user-42', role: 'admin' })).toString('base64url');\n  const decoded = decodeJwtPayload(`${h}.${p}.sig`);\n  assert.deepEqual(decoded, { sub: 'user-42', role: 'admin' });\n});\n"
+      }
+    }
+  ]
+}
