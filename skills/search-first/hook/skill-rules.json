@@ -326,7 +326,7 @@
       }
     },
     {
-      "id": "threejs",
+      "id": "threejs-suite",
       "kind": "skill",
       "level": "SUGGEST",
       "priority": 9,
@@ -336,6 +336,21 @@
         "intent_patterns": [
           "(مشهد|موقع|صفحه|تجربه)[^\n]{0,140}?(ثري دي|3d|three\\.?js|webgl)",
           "\\b(build|create|render)\\b[^\n]{0,140}?\\b(three\\.?js|webgl|3d scene)\\b"
+        ]
+      }
+    },
+    {
+      "id": "figma-design-to-code",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "requireActionable": true,
+      "reason": "Translate Figma frames and components into production frontend code (React, Tailwind, HTML/CSS)",
+      "triggers": {
+        "keywords": ["figma-design-to-code", "figma to react", "figma to code", "فيجما لكود", "تصميم فيجما لكود"],
+        "intent_patterns": [
+          "\\b(turn|translate|convert|implement|export)\\b[^\n]{0,140}?\\bfigma\\b[^\n]{0,140}?\\b(code|react|tailwind|html|css|component|ui)\\b",
+          "(حول|ترجم|نفذ|ابني)[^\n]{0,140}?(فيجما|figma)[^\n]{0,140}?(كود|رياكت|react|tailwind|موقع|صفحه)"
         ]
       }
     },
