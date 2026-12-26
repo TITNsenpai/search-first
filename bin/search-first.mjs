@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * search-first v15.1.0 CLI
+ * search-first v15.2.0 CLI
  * Commands: up | undo | contract | verify-contract | verify-evidence | run | t2 | prove | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
  */
 
@@ -20,7 +20,7 @@ import {
 } from "../src/clarifier.mjs";
 import { detectWorkspaceContext } from "../src/context.mjs";
 import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillUsage, recordSkillPenalty } from "../src/memory.mjs";
-import { detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
+import { AGENT_CAPABILITY_TIERS, detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
 import { lintSkillContracts, verifySkillContract, parseSkillContract, arbitrateConflicts, draftSkillContract } from "../src/contracts.mjs";
@@ -51,6 +51,8 @@ import {
   issueExactCallApproval,
   listExactCallApprovals,
   readAuditEvents,
+  readVerificationEvents,
+  observedSkillIds,
   recordCompletionEvidence,
   recordToolObservation,
   verifyCompletionEvidence,
@@ -63,6 +65,10 @@ const cmd = rawCliArgs[0];
 const args = [];
 let explicitDataDir = process.env.SEARCH_FIRST_DATA_DIR || null;
 for (let i = 1; i < rawCliArgs.length; i++) {
+  if (cmd === "run" && rawCliArgs[i] === "--") {
+    args.push(...rawCliArgs.slice(i));
+    break;
+  }
   if (rawCliArgs[i] === "--data-dir" && rawCliArgs[i + 1]) {
     explicitDataDir = path.resolve(rawCliArgs[i + 1]);
     i++;
@@ -72,6 +78,15 @@ for (let i = 1; i < rawCliArgs.length; i++) {
 }
 
 const ACTIVE_HOME = process.env.SEARCH_FIRST_HOME || os.homedir();
+if (["read", "get", "search", "verify-contract", "verify-evidence", "run"].includes(cmd)) {
+  const sessionIdx = args.indexOf("--session");
+  const separator = args.indexOf("--");
+  if (sessionIdx >= 0 && (separator < 0 || sessionIdx < separator) &&
+      (!args[sessionIdx + 1]?.trim() || args[sessionIdx + 1].startsWith("--"))) {
+    console.error("--session needs a session ID.");
+    process.exit(1);
+  }
+}
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const REPO_HOOK_DIR = path.join(REPO_ROOT, "skills", "search-first", "hook");
@@ -98,11 +113,11 @@ function loadJsonSafe(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-function runTokenProfile() {
+function runTokenProfile(index = null) {
   const cases = loadJsonSafe(BENCHMARK_PATH) || [];
   const rulesConfig = loadJsonSafe(RULES_PATH);
-  const bm25Index = loadJsonSafe(INDEX_PATH);
-  const homeDir = os.homedir();
+  const bm25Index = index || loadJsonSafe(INDEX_PATH);
+  const homeDir = ACTIVE_HOME;
 
   let taskCount = 0;
   let simpleCount = 0;
@@ -220,14 +235,15 @@ if (!cmd || cmd === "--help" || cmd === "-h") {
   console.log(`search-first v${SEARCH_FIRST_VERSION} — Execution-Assurance Layer for Skills (Contracts, JIT Capsules, Verification & L2 Vault)
 
 Quickest Start (One Command):
-  search-first up [--dry-run]            Preview & install Tier A-C adapter, read-only audit (never moves/edits user skills), build index & verify
-  search-first search "<keywords>"       CLI capability scout (--role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
-  search-first read <id|path>...         CLI SKILL.md loader (single or batch; --section capsule|core|verification|full --offset N --max-chars N)
+  search-first up [--agent <id>] [--dry-run]   Preview, install, index and check selected agents (default: auto-detect)
+                                         Repeat --agent to select multiple targets, e.g. --agent codex --agent cursor
+  search-first search "<keywords>"       CLI capability scout (--session <id>, --role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
+  search-first read <id|path>...         CLI SKILL.md loader (single or batch; --session <id> --section capsule|core|verification|full --offset N --max-chars N)
   search-first contract lint [--dir <path>] [--strict] [--json]
                                          Validate skill contracts, verify items & anti-trigger coverage
   search-first contract draft <skill|path> [--json]
                                          Preview-only deterministic contract draft (never writes without human approval)
-  search-first verify-contract <skill> [--cwd <dir>] [--attest <id>=<evidence>] [--run-commands] [--json]
+  search-first verify-contract <skill> [--session <id>] [--cwd <dir>] [--attest <id>=<evidence>] [--run-commands] [--json]
                                          Run engine checks & collect attested evidence (pass/fail/unverifiable)
   search-first jit [--error "..."] [--file "..."] [--phase "..."] [--command "..."] [--cwd <dir>] [--scope <id>] [--json]
                                          Evaluate rate-limited event-driven JIT capsule injection
@@ -247,7 +263,7 @@ Quickest Start (One Command):
                                          Inspect redacted append-only audit-events.jsonl trail
   search-first run [--session <id>] [--cwd <dir>] -- <command...>
                                          Universal command runner: records redacted exitCode & output for Evidence Receipt on any agent
-  search-first verify-evidence [--require <ref>...] [--record <type>:<ref>:<ok>] [--receipt] [--git-files] [--session <id>] [--markdown]
+  search-first verify-evidence [--require <ref>...] [--require-skill <id>...] [--require-command "<cmd>"...] [--record <type>:<ref>:<ok>] [--receipt] [--git-files] [--session <id>] [--markdown]
                                          Evidence-gated completion check against recorded observations
   search-first prove [skill|spec.json] [--dry-run|--live] [--repeats N] [--agent claude|codex|gemini] [--record-outcomes] [--json]
                                          Single-skill with/without A/B harness (safe dry-run by default; held-out tests injected post-run)
@@ -255,7 +271,6 @@ Quickest Start (One Command):
   search-first merge --dry-run           Preview overlapping skill clusters to merge into unified Super-Skills!
 
 Commands:
-  search-first up [--dry-run]            Preview/install Tier A-C adapter, read-only audit (never moves/edits user skills), build index & verify
   search-first undo [--yes]               Reverse EVERYTHING (merge + vault + hooks); preview unless --yes
   search-first roi [--price N] [--turns N] [--json]   Token + dollar savings report you can show a client
   search-first merge [--yes|--dry-run] [--cluster <id>] [--min-size N] | restore [--cluster <id>]
@@ -271,23 +286,23 @@ Commands:
   search-first audit [--fix]             Diagnose (& auto-repair!) broken SKILL.md YAML frontmatters
   search-first mcp                       Run zero-dependency stdio MCP Server
   search-first init [--dry-run]          Initialize search-first inside the current Git repo for teams
-  search-first install [--dry-run]       Install globally across 9 detected AI coding agents
+  search-first install [--agent <id>] [--dry-run]   Install selected adapters without indexing
   search-first uninstall [--dry-run]     Remove search-first cleanly
   search-first test "<prompt>" [--explain] Dry-run 4-lane matcher + Phase 1/2 scoping & score breakdown
   search-first eval [--holdout] [--explain] [--activation [--dry-run]]  Run benchmark or 3-setup activation bench
-  search-first doctor                    Check installation, live hook probes & index health
+  search-first doctor [--agent <id>]     Check installation, live hook probes & index health
   search-first miss "<prompt>" --expected <skill>   Log miss AND auto-learn rule immediately
   search-first reject <skill>            Penalize a noisy skill in habit memory
   search-first memory                    Show learned rules & habit-boosted/penalized skills`);
   process.exit(0);
 }
 
-function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = false } = {}) {
+function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = false, onlyAgents = null } = {}) {
   const index = scanCapabilities({ homeDir, includeWorkspace: false });
   const fastPaths = buildFastPathMap(index, { homeDir });
   const payload = JSON.stringify(index);
   const fastPayload = JSON.stringify(fastPaths);
-  const shouldWriteRepoHook = !process.env.SEARCH_FIRST_HOME && !explicitDataDir;
+  const shouldWriteRepoHook = !onlyAgents && !process.env.SEARCH_FIRST_HOME && !explicitDataDir;
   if (shouldWriteRepoHook) {
     writeAtomicSecure(path.join(REPO_HOOK_DIR, "skill-index.json"), payload);
     writeAtomicSecure(path.join(REPO_HOOK_DIR, "skill-paths.json"), fastPayload);
@@ -300,9 +315,11 @@ function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = f
   console.log(
     `Synced ${index.docCount} deduplicated capabilities (${JSON.stringify(index.countsByKind)}) into ${kb} KB + ${fastKb} KB fast-path map (avgDocLen=${index.avgDocLen})`
   );
-  for (const agent of detectAgents(homeDir, { fallbackUnknownToTierC })) {
+  const written = new Set();
+  for (const agent of detectAgents(homeDir, { fallbackUnknownToTierC, onlyAgents })) {
     const installedSkillDir = path.join(agent.skillsDir, "search-first");
-    if (fs.existsSync(installedSkillDir)) {
+    if (!written.has(installedSkillDir) && fs.existsSync(installedSkillDir)) {
+      written.add(installedSkillDir);
       const targetHookDir = path.join(installedSkillDir, "hook");
       writeAtomicSecure(path.join(targetHookDir, "skill-index.json"), payload);
       writeAtomicSecure(path.join(targetHookDir, "skill-paths.json"), fastPayload);
@@ -312,6 +329,24 @@ function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = f
   return { index, kb, fastKb };
 }
 
+function parseAgentTargets() {
+  const valid = ["A", "B", "C"].flatMap((tier) => AGENT_CAPABILITY_TIERS[tier].agents);
+  const selected = new Set();
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (["--yes", "--dry-run", "--preview", "--fallback-tier-c"].includes(flag)) continue;
+    const id = flag === "--agent" ? args[++i] : flag.startsWith("--agent=") ? flag.slice(8) : null;
+    if (!valid.includes(id)) {
+      console.error(`Invalid target or option "${id || flag}". Use --agent with one of: ${valid.join(", ")}`);
+      process.exit(1);
+    }
+    selected.add(id);
+  }
+  return selected.size ? [...selected] : null;
+}
+
+const onlyAgents = ["up", "install", "doctor"].includes(cmd) ? parseAgentTargets() : null;
+
 if (cmd === "up") {
   const dryRun = args.includes("--dry-run") || args.includes("--preview");
   console.log("1/4 Previewing installation plan (read-only; user skills are never moved or edited)...");
@@ -319,6 +354,7 @@ if (cmd === "up") {
     repoRoot: REPO_ROOT,
     homeDir: ACTIVE_HOME,
     dryRun: true,
+    onlyAgents,
     fallbackUnknownToTierC: true
   });
   const tierLabels = (preview.agentDetails || []).map((a) => `${a.id} (Tier ${a.tier})`).join(", ") || "none";
@@ -326,7 +362,7 @@ if (cmd === "up") {
   for (const a of preview.actions) console.log(`    PLAN | ${a}`);
   console.log("    User skills moved/edited: 0 (read-only audit; vault/merge are separate opt-in commands)");
   if (dryRun) {
-    console.log("\n[DRY RUN] Nothing was written. Re-run `search-first up` (or `search-first up --yes`) to apply.");
+    console.log("\n[DRY RUN] Nothing was written. Repeat this command without --dry-run or --preview to apply.");
     process.exit(0);
   }
 
@@ -344,20 +380,21 @@ if (cmd === "up") {
   const inst = installAll({
     repoRoot: REPO_ROOT,
     homeDir: ACTIVE_HOME,
+    onlyAgents,
     fallbackUnknownToTierC: true
   });
   console.log(`    Agents configured: ${inst.agents.join(", ") || "none"}`);
-  const { index, kb } = runSyncAndPropagate({ homeDir: ACTIVE_HOME, fallbackUnknownToTierC: true });
+  const { index, kb } = runSyncAndPropagate({ homeDir: ACTIVE_HOME, fallbackUnknownToTierC: true, onlyAgents });
 
   console.log("4/4 Running health diagnostics & token profiler...");
   const docDataDir = resolveDataPaths({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir });
-  const doc = runDoctor({ homeDir: ACTIVE_HOME, dataDir: docDataDir });
+  const doc = runDoctor({ homeDir: ACTIVE_HOME, dataDir: onlyAgents ? explicitDataDir : docDataDir, onlyAgents });
   for (const c of doc.checks) {
     console.log(`    ${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
   }
-  const tp = runTokenProfile();
+  const tp = runTokenProfile(index);
   console.log(
-    `\nReady! ${index.docCount} capabilities in ${kb} KB | First turn avg: ~${tp.avgFirstTurnTokens} tok | Repeat session turn: ~${tp.avgSessionRepeatTokens} tok | Steps 2..N & greetings: 0 tok (${tp.fiveTurn30StepSession.savedVsNaivePct}% saved).`
+    `\n${doc.healthy ? "Ready!" : "Check warnings above."} ${index.docCount} capabilities in ${kb} KB | First turn avg: ~${tp.avgFirstTurnTokens} tok | Repeat session turn: ~${tp.avgSessionRepeatTokens} tok | Steps 2..N & greetings: 0 tok (${tp.fiveTurn30StepSession.savedVsNaivePct}% saved).`
   );
   process.exit(doc.healthy ? 0 : 1);
 } else if (cmd === "tokens") {
@@ -369,7 +406,7 @@ if (cmd === "up") {
   }
   console.log("\nSummary:", JSON.stringify({ ...tp, rows: undefined }, null, 2));
 } else if (cmd === "status") {
-  const agents = detectAgents().map((a) => a.id);
+  const agents = detectAgents(ACTIVE_HOME).map((a) => a.id);
   const idxExists = fs.existsSync(INDEX_PATH);
   const idx = idxExists ? loadJsonSafe(INDEX_PATH) : null;
   const kb = idxExists ? (fs.statSync(INDEX_PATH).size / 1024).toFixed(1) : "0";
@@ -521,15 +558,15 @@ if (cmd === "up") {
   );
   process.exit(totalPassed === totalCases ? 0 : 1);
 } else if (cmd === "doctor") {
-  const report = runDoctor({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir || (fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : undefined) });
+  const report = runDoctor({ homeDir: ACTIVE_HOME, onlyAgents, dataDir: explicitDataDir || (!onlyAgents && fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : undefined) });
   for (const c of report.checks) {
     console.log(`${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
   }
   process.exit(report.healthy ? 0 : 1);
 } else if (cmd === "install") {
-  const dryRun = args.includes("--dry-run");
+  const dryRun = args.includes("--dry-run") || args.includes("--preview");
   const fallbackTierC = args.includes("--fallback-tier-c");
-  const out = installAll({ repoRoot: REPO_ROOT, homeDir: ACTIVE_HOME, dryRun, fallbackUnknownToTierC: fallbackTierC });
+  const out = installAll({ repoRoot: REPO_ROOT, homeDir: ACTIVE_HOME, dryRun, onlyAgents, fallbackUnknownToTierC: fallbackTierC });
   console.log(`${dryRun ? "[DRY RUN] " : ""}Detected agents: ${out.agents.join(", ") || "none"}`);
   for (const a of out.actions) console.log("  " + a);
 } else if (cmd === "uninstall") {
@@ -619,7 +656,7 @@ if (cmd === "up") {
   }
   process.exit(report.remainingBrokenCount === 0 ? 0 : 1);
 } else if (cmd === "mcp") {
-  startMcpStdioServer();
+  startMcpStdioServer({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir });
 } else if (cmd === "dedup") {
   const minIdx = args.indexOf("--min-size");
   const minClusterSize = minIdx >= 0 ? Math.max(2, Number(args[minIdx + 1]) || 3) : 3;
@@ -675,6 +712,7 @@ if (cmd === "up") {
   const u = uninstallAll({ homeDir: ACTIVE_HOME, dryRun: dry, exactRestoreNewFiles: true });
   console.log(`${dry ? "[PREVIEW - nothing changed; add --yes to apply] " : ""}undo: merged suites restored=${m.restoredClusters} (${m.restoredSkills} skills) | vaulted skills restored=${vSkills} | frontmatters restored=${vFm} | agents cleaned=${u.agents.join(", ") || "none"}`);
 } else if (cmd === "search") {
+  const sessionIdx = args.indexOf("--session");
   const kindIdx = args.indexOf("--kind");
   const limIdx = args.indexOf("--limit");
   const modeIdx = args.indexOf("--mode");
@@ -689,6 +727,7 @@ if (cmd === "up") {
   const queryParts = [];
   for (let i = 0; i < args.length; i++) {
     if (
+      args[i] === "--session" ||
       args[i] === "--kind" ||
       args[i] === "--limit" ||
       args[i] === "--mode" ||
@@ -706,8 +745,9 @@ if (cmd === "up") {
     queryParts.push(args[i]);
   }
   const query = queryParts.join(" ").trim();
-  const handleRpc = createMcpHandler({ dataDir: HOOK_DIR });
+  const handleRpc = createMcpHandler({ homeDir: ACTIVE_HOME, dataDir: HOOK_DIR });
   const callArgs = { kind, limit, mode };
+  if (sessionIdx >= 0) callArgs.session_id = args[sessionIdx + 1];
   if (skillKind) callArgs.skill_kind = skillKind;
   if (profile) callArgs.profile = profile;
   if (roleQueries.length > 0) callArgs.queries = roleQueries;
@@ -720,6 +760,7 @@ if (cmd === "up") {
   });
   console.log(resp?.result?.content?.[0]?.text || JSON.stringify(resp));
 } else if (cmd === "read" || cmd === "get") {
+  const sessionIdx = args.indexOf("--session");
   const maxIdx = args.indexOf("--max-chars");
   const secIdx = args.indexOf("--section");
   const offIdx = args.indexOf("--offset");
@@ -730,7 +771,7 @@ if (cmd === "up") {
   const queryOpt = qIdx >= 0 ? args[qIdx + 1] : "";
   const idParts = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--max-chars" || args[i] === "--section" || args[i] === "--offset" || args[i] === "--query") {
+    if (args[i] === "--session" || args[i] === "--max-chars" || args[i] === "--section" || args[i] === "--offset" || args[i] === "--query") {
       i++;
       continue;
     }
@@ -740,12 +781,13 @@ if (cmd === "up") {
     console.error("Usage: search-first read <skill_id|path>... [--section full|core|verification|capsule] [--query \"...\"] [--offset N] [--max-chars N]");
     process.exit(1);
   }
-  const handleRpc = createMcpHandler({ dataDir: HOOK_DIR });
+  const handleRpc = createMcpHandler({ homeDir: ACTIVE_HOME, dataDir: HOOK_DIR });
   const callArgs =
     idParts.length > 1
       ? { skill_ids: idParts, section, offset }
       : { skill_id: idParts[0], section, offset };
   if (queryOpt) callArgs.query = queryOpt;
+  if (sessionIdx >= 0) callArgs.session_id = args[sessionIdx + 1];
   if (maxChars && maxChars > 0) callArgs.max_chars = maxChars;
   const resp = handleRpc({
     jsonrpc: "2.0",
@@ -1021,7 +1063,8 @@ if (cmd === "up") {
   const eventType = evIdx >= 0 ? args[evIdx + 1] : null;
   console.log(JSON.stringify(readAuditEvents(AUDIT_PATH, { limit, eventType }), null, 2));
 } else if (cmd === "verify-contract") {
-  const skillRef = args.find((a, i) => !a.startsWith("--") && (i === 0 || !["--cwd", "--attest"].includes(args[i - 1])));
+  const sessionIdx = args.indexOf("--session");
+  const skillRef = args.find((a, i) => !a.startsWith("--") && (i === 0 || !["--cwd", "--attest", "--session"].includes(args[i - 1])));
   if (!skillRef) {
     console.error('Usage: search-first verify-contract <skill|path> [--cwd <dir>] [--attest <checkId>=<evidence>] [--run-commands] [--json]');
     process.exit(1);
@@ -1042,13 +1085,14 @@ if (cmd === "up") {
   const doc = bm25Index?.docs?.find((d) => d.id === skillRef);
   const skillFile = fs.existsSync(skillRef) && skillRef.toLowerCase().endsWith(".md")
     ? path.resolve(skillRef)
-    : resolveSkillFile(skillRef, { docPath: doc?.path, cwd: targetCwd });
+    : resolveSkillFile(skillRef, { docPath: doc?.path, homeDir: ACTIVE_HOME, cwd: targetCwd });
   const targetInput = skillFile || (doc?.contract ? { id: doc.id, contract: doc.contract, workspaceOrigin: doc.workspaceOrigin } : null);
   if (!targetInput) {
     console.error(`Skill "${skillRef}" not found.`);
     process.exit(1);
   }
   const report = verifySkillContract(targetInput, {
+    sessionId: sessionIdx >= 0 ? args[sessionIdx + 1] : null,
     skillId: doc?.id || (fs.existsSync(skillRef) ? path.basename(path.dirname(path.resolve(skillRef))) : skillRef),
     cwd: targetCwd,
     auditPath: AUDIT_PATH,
@@ -1110,11 +1154,70 @@ if (cmd === "up") {
     console.error("Usage: search-first run [--session <id>] [--cwd <dir>] -- <command...>");
     process.exit(1);
   }
-  const exec = spawnSync(commandStr, { shell: true, cwd: targetCwd, encoding: "utf8" });
+  // Preserve argv exactly, including spaces, quotes and shell metacharacters.
+  // Keep the single-string shell syntax for existing compound commands.
+  const resolveWinCommand = (prog, cwd, envObj) => {
+    const hasSep = /[\\/]/.test(prog);
+    const pathVal = envObj.PATH || envObj.Path || process.env.PATH || process.env.Path || "";
+    // Never search cwd for bare command names (prevents untrusted cwd binary hijacking).
+    const dirs = hasSep ? [cwd] : pathVal.split(path.delimiter).filter(Boolean);
+    const exts = (envObj.PATHEXT || process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+    const lowerProg = prog.toLowerCase();
+    const hasKnownExt = exts.some((e) => lowerProg.endsWith(e.toLowerCase())) || /\.(?:mjs|cjs|js)$/i.test(prog);
+    for (const d of dirs) {
+      const base = hasSep ? path.resolve(cwd, prog) : path.join(d, prog);
+      const candidates = hasKnownExt ? [base] : [base, ...exts.map((e) => base + e)];
+      for (const c of candidates) {
+        try {
+          if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+            return { file: c, isBatch: /\.(?:cmd|bat)$/i.test(c) };
+          }
+        } catch {
+          // ignore unreadable PATH entry
+        }
+      }
+    }
+    return { file: prog, isBatch: /\.(?:cmd|bat)$/i.test(prog) };
+  };
+  const quoteWinCmdArg = (arg) => {
+    let s = String(arg).replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1");
+    s = `"${s}"`;
+    return s.replace(/[()%!^"<>&|]/g, "^$&");
+  };
+
+  let [program, ...argv] = cmdTokens;
+  const shell = argv.length === 0 && /\s/.test(program) && !fs.existsSync(path.resolve(targetCwd, program));
+  let exec;
+  if (!shell && process.platform === "win32") {
+    if (/^(npm|npx)(?:\.cmd)?$/i.test(program)) {
+      // Node cannot spawn Windows batch shims directly. Use the bundled JS entry point.
+      const name = program.toLowerCase().split(".")[0];
+      const cli = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", name + "-cli.js");
+      if (fs.existsSync(cli)) {
+        exec = spawnSync(process.execPath, [cli, ...argv], { shell: false, cwd: targetCwd, encoding: "utf8" });
+      }
+    }
+    if (!exec) {
+      const resolved = resolveWinCommand(program, targetCwd, process.env);
+      if (resolved.isBatch) {
+        const inner = [quoteWinCmdArg(resolved.file), ...argv.map(quoteWinCmdArg)].join(" ");
+        exec = spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${inner}"`], {
+          cwd: targetCwd,
+          encoding: "utf8",
+          windowsVerbatimArguments: true
+        });
+      } else {
+        exec = spawnSync(resolved.file, argv, { shell: false, cwd: targetCwd, encoding: "utf8" });
+      }
+    }
+  } else {
+    exec = spawnSync(program, argv, { shell, cwd: targetCwd, encoding: "utf8" });
+  }
   if (exec.stdout) process.stdout.write(exec.stdout);
   if (exec.stderr) process.stderr.write(exec.stderr);
   const exitCode = typeof exec.status === "number" ? exec.status : null;
-  const isError = Boolean(exec.error || (exitCode !== null && exitCode !== 0));
+  const isError = Boolean(exec.error || exec.signal || exitCode !== 0);
+  if (exec.error) console.error(exec.error.message);
   recordToolObservation(AUDIT_PATH, {
     toolName: "cli_run",
     command: commandStr,
@@ -1128,6 +1231,8 @@ if (cmd === "up") {
   process.exit(exitCode !== null ? exitCode : 1);
 } else if (cmd === "verify-evidence") {
   const reqs = [];
+  const requiredSkills = [];
+  const expectedChecks = [];
   const explicitSkills = [];
   const attestations = {};
   const pendingRecords = [];
@@ -1144,6 +1249,14 @@ if (cmd === "up") {
     if (args[i] === "--require" && args[i + 1]) {
       reqs.push(args[i + 1]);
       i++;
+    } else if (args[i] === "--require-skill" || args[i] === "--require-command") {
+      const flag = args[i];
+      const value = args[++i]?.trim();
+      if (!value || value.startsWith("--")) {
+        console.error(flag + " needs a value.");
+        process.exit(1);
+      }
+      (flag === "--require-skill" ? requiredSkills : expectedChecks).push(value);
     } else if (args[i] === "--skills" && args[i + 1]) {
       for (const s of args[i + 1].split(",").map((x) => x.trim()).filter(Boolean)) explicitSkills.push(s);
       i++;
@@ -1173,14 +1286,11 @@ if (cmd === "up") {
     }
   }
   for (const rec of pendingRecords) {
-    recordCompletionEvidence(AUDIT_PATH, { ...rec, summary: `CLI recorded ${rec.type}:${rec.ref}`, sessionId });
+    recordCompletionEvidence(AUDIT_PATH, { ...rec, summary: `CLI recorded ${rec.type}:${rec.ref}`, sessionId, cwd: targetCwd });
   }
-  const loadedIds = new Set(explicitSkills);
-  if (explicitSkills.length === 0) {
-    for (const ev of readAuditEvents(AUDIT_PATH, { limit: 200, sessionId })) {
-      if (ev.event === "evidence" && ev.type === "skill_read" && ev.ref) loadedIds.add(String(ev.ref));
-    }
-  }
+  const observed = observedSkillIds(readVerificationEvents(AUDIT_PATH, { sessionId, sinceMs, cwd: targetCwd }));
+  const loadedIds = new Set(explicitSkills.length ? explicitSkills : observed);
+  for (const id of requiredSkills) if (observed.includes(id)) loadedIds.add(id);
   const bm25Index = loadJsonSafe(INDEX_PATH);
   const wsTrusted = isWorkspaceTrusted(TRUST_PATH, targetCwd);
   const contractResults = [];
@@ -1188,7 +1298,10 @@ if (cmd === "up") {
   for (const sid of loadedIds) {
     const doc = bm25Index?.docs?.find((d) => d.id === sid);
     const sf = resolveSkillFile(sid, { docPath: doc?.path, homeDir: ACTIVE_HOME, cwd: targetCwd });
-    if (!sf && !doc?.contract) continue;
+    if (!sf && !doc?.contract) {
+      contractResults.push({ skillId: sid, status: "unverifiable", summary: "Skill unavailable for verification" });
+      continue;
+    }
     const ver = verifySkillContract(sf || { id: sid, contract: doc.contract, workspaceOrigin: doc.workspaceOrigin }, {
       skillId: sid,
       cwd: targetCwd,
@@ -1196,6 +1309,7 @@ if (cmd === "up") {
       attestations,
       allowCommands,
       workspaceTrusted: wsTrusted,
+      sinceMs,
       sessionId
     });
     if (ver.hasContract) contractResults.push(ver);
@@ -1208,6 +1322,8 @@ if (cmd === "up") {
   const arb = arbitrateConflicts(loadedForArb, { rulesConfig: loadJsonSafe(RULES_PATH) });
   const report = verifyCompletionEvidence(AUDIT_PATH, {
     requirements: reqs,
+    requiredSkills,
+    expectedChecks,
     sessionId,
     sinceMs,
     cwd: targetCwd,
@@ -1215,6 +1331,7 @@ if (cmd === "up") {
     unresolvedConflicts: resolvedConflicts ? [] : arb.unresolved,
     overrideReason,
     includeReceipt: true,
+    requireReceipt: receiptFlag || markdownFlag,
     detectGitFiles
   });
   if (markdownFlag) {
@@ -1222,7 +1339,7 @@ if (cmd === "up") {
   } else {
     console.log(JSON.stringify(report, null, 2));
   }
-  if (receiptFlag) {
+  if (receiptFlag || requiredSkills.length || expectedChecks.length) {
     const st = report.receipt?.status || "unverified";
     process.exit(st === "pass" ? 0 : st === "unverified" ? 2 : 1);
   }

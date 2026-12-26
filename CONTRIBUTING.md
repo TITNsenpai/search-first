@@ -35,4 +35,4 @@ npm run doctor        # Live hook probes and customization budget check
 
 ## Submitting Pull Requests
 - Keep PRs focused and include regression tests in `tests/search-first.test.mjs`.
-- Ensure `npm test` passes cleanly on Linux, macOS, and Windows (Node 18, 20, and 22) via GitHub Actions CI.
+- Ensure `npm test` passes cleanly on Linux, macOS, and Windows (Node 18, 20, 22 and 24) via GitHub Actions CI.

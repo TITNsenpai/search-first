@@ -569,9 +569,69 @@ export function readAuditEvents(auditPath, { limit = 50, sessionId = null, event
   }
 }
 
+const HOST_HOOK_SOURCES = new Set(["claude-code-hook", "antigravity-hook"]);
+
+function normalizeResolvedCwdKey(rawCwd) {
+  if (!rawCwd) return null;
+  const clean = redactSecretsAndPII(path.resolve(String(rawCwd)).replace(/\\/g, "/")).replace(/\/+$/, "");
+  return process.platform === "win32" ? clean.toLowerCase() : clean;
+}
+
+function normalizeStoredPathKey(rawPath) {
+  if (!rawPath) return null;
+  const clean = redactSecretsAndPII(String(rawPath).replace(/\\/g, "/")).replace(/\/+$/, "");
+  return process.platform === "win32" ? clean.toLowerCase() : clean;
+}
+
+// Use one time window and workspace for skill discovery, contracts and receipts.
+export function readVerificationEvents(auditPath, { sessionId = null, sinceMs = 3_600_000, cwd = null } = {}) {
+  const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 3_600_000);
+  const rootKey = normalizeResolvedCwdKey(cwd);
+  const scoped = readAuditEvents(auditPath, { limit: 1000, sessionId }).filter((ev) => {
+    if (!(Date.parse(ev.ts) >= cutoff)) return false;
+    return !rootKey || !ev.cwd || normalizeStoredPathKey(ev.cwd) === rootKey;
+  });
+  if (sessionId) return scoped;
+
+  // For unscoped Tier A checks (MCP/CLI without host UUID), auto-scope to the latest
+  // host-hook session in this workspace while still excluding named CLI sessions and older tabs.
+  let latestHookSessionId = null;
+  for (let i = scoped.length - 1; i >= 0; i--) {
+    const ev = scoped[i];
+    if (HOST_HOOK_SOURCES.has(ev.source) && ev.sessionId) {
+      latestHookSessionId = ev.sessionId;
+      break;
+    }
+  }
+  return scoped.filter((ev) => {
+    if (!ev.sessionId) return true;
+    if (rootKey && normalizeStoredPathKey(ev.sessionId) === rootKey) return true;
+    return Boolean(
+      HOST_HOOK_SOURCES.has(ev.source) &&
+      latestHookSessionId &&
+      ev.sessionId === latestHookSessionId
+    );
+  });
+}
+
+const SKILL_READ_SOURCES = new Set(["skill-loader", "claude-code-hook", "antigravity-hook"]);
+
+function firstSkillReads(events) {
+  const reads = new Map();
+  events.forEach((ev, index) => {
+    if (ev.event === "evidence" && ev.type === "skill_read" && ev.ok === true &&
+        ev.ref && SKILL_READ_SOURCES.has(ev.source) && !reads.has(ev.ref)) reads.set(ev.ref, index);
+  });
+  return reads;
+}
+
+export function observedSkillIds(events) {
+  return [...firstSkillReads(events).keys()];
+}
+
 export function recordCompletionEvidence(
   auditPath,
-  { type, ref, ok = true, summary = "", sessionId = null } = {}
+  { type, ref, ok = true, summary = "", sessionId = null, source = "manual", cwd = null, contractHash = null } = {}
 ) {
   const safeType = String(type || "check");
   const safeRef = String(ref || "");
@@ -579,6 +639,9 @@ export function recordCompletionEvidence(
   appendAuditEvent(auditPath, {
     event: "evidence",
     evidenceId,
+    source,
+    ...(cwd ? { cwd: path.resolve(cwd).replace(/\\/g, "/") } : {}),
+    ...(contractHash ? { contractHash } : {}),
     type: safeType,
     ref: safeRef,
     ok: Boolean(ok),
@@ -744,6 +807,7 @@ export function buildEvidenceReceipt(
     cwd = null,
     contractResults = [],
     requirements = [],
+    requiredSkills = [],
     unresolvedConflicts = [],
     overrideReason = "",
     expectedChecks = [],
@@ -754,21 +818,19 @@ export function buildEvidenceReceipt(
   } = {}
 ) {
   const auditExists = Boolean(auditPath && fs.existsSync(auditPath));
-  const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 3_600_000);
   const events = Array.isArray(preloadedEvents)
     ? preloadedEvents
-    : auditExists
-      ? readAuditEvents(auditPath, { limit: 1000, sessionId }).filter((ev) => {
-          const t = Date.parse(ev.ts || "");
-          return Number.isNaN(t) ? true : t >= cutoff;
-        })
-      : [];
+    : readVerificationEvents(auditPath, { sessionId, sinceMs, cwd });
+  const reads = firstSkillReads(events);
+  const skillsRead = [...reads.keys()];
+  const missingSkills = [...new Set(requiredSkills)].filter((id) => !reads.has(id)).map(redactSecretsAndPII);
+  const loadedAt = requiredSkills.reduce((idx, id) => Math.max(idx, reads.get(id) ?? -1), -1);
 
   const commands = [];
   const latestCmdByNorm = new Map();
   const fileMap = new Map();
   const failedFileChanges = [];
-  const sourceSet = new Set();
+  const sourceSet = new Set([...reads.values()].map((idx) => events[idx].source));
   let secretsRedactedCount = 0;
   let lastPassingTestIdx = -1;
 
@@ -869,18 +931,21 @@ export function buildEvidenceReceipt(
         const evRef = String(ev.ref || "").toLowerCase();
         return ev.evidenceId === req || evRef === reqLower || (evRef && evRef.includes(reqLower)) || String(ev.type || "").toLowerCase() === reqLower;
       });
-      const hitCmd = cleanCommands.some((c) => c.ok === true && c.command.toLowerCase().includes(reqLower));
+      const hitCmd = latestCmdByNorm.get(normalizeCommandText(req))?.ok === true;
       if (!hitEv && !hitCmd) missingReqs.push(req);
     }
   }
-  for (const rawExp of Array.isArray(expectedChecks) ? expectedChecks : []) {
-    const exp = String(rawExp || "").trim();
-    if (!exp) continue;
-    const hit = cleanCommands.some((c) => c.ok === true && c.command.toLowerCase().includes(exp.toLowerCase()));
-    if (!hit && !missingReqs.includes(exp)) missingReqs.push(exp);
-  }
-
   const notTested = [];
+  const missingCommands = [];
+  for (const command of new Set(expectedChecks.map(normalizeCommandText).filter(Boolean))) {
+    const last = latestCmdByNorm.get(command);
+    if (!last?.ok || last.idx <= loadedAt) {
+      const safe = redactSecretsAndPII(command);
+      missingCommands.push(safe);
+      notTested.push(`No successful run${loadedAt >= 0 ? " after loading required skills" : ""} for ${safe}`);
+    }
+  }
+  for (const id of missingSkills) notTested.push("No observed skill read for " + id);
   if ((!auditExists && filesChanged.length === 0) || (cleanCommands.length === 0 && filesChanged.length === 0 && contractSummaries.length === 0)) {
     notTested.push("No hook/tool observations found in audit log");
   }
@@ -924,6 +989,8 @@ export function buildEvidenceReceipt(
     filesChangedAfterLastTest.length > 0 ||
     missingExitCodeCommands.length > 0 ||
     unverifiableContracts.length > 0 ||
+    missingSkills.length > 0 ||
+    missingCommands.length > 0 ||
     missingReqs.length > 0 ||
     (filesChanged.length === 0 && !hasPassingCommand && !hasPassingContract)
   ) {
@@ -944,6 +1011,9 @@ export function buildEvidenceReceipt(
     sessionId,
     generatedAt: new Date().toISOString(),
     commands: cleanCommands,
+    skillsRead,
+    missingSkills,
+    missingCommands,
     failedCommands,
     testsRun,
     filesChanged,
@@ -967,6 +1037,9 @@ export function formatEvidenceReceiptMarkdown(receipt) {
     `- **Status:** \`${receipt.status}\` (source: \`${srcDetail}\`)`,
     `- **Summary:** ${redactSecretsAndPII(String(receipt.summary || ""))}`
   ];
+  if (receipt.skillsRead?.length) {
+    lines.push("", "### Skills read", ...receipt.skillsRead.map((id) => "- " + redactSecretsAndPII(id)));
+  }
   if (receipt.commands?.length) {
     lines.push("", "### Commands");
     for (const c of receipt.commands) {
@@ -1004,6 +1077,7 @@ export function verifyCompletionEvidence(
   auditPath,
   {
     requirements = [],
+    requiredSkills = [],
     sessionId = null,
     sinceMs = 3_600_000,
     cwd = null,
@@ -1011,15 +1085,12 @@ export function verifyCompletionEvidence(
     unresolvedConflicts = [],
     overrideReason = "",
     includeReceipt = false,
+    requireReceipt = includeReceipt,
     detectGitFiles = false,
     expectedChecks = []
   } = {}
 ) {
-  const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 3_600_000);
-  const events = readAuditEvents(auditPath, { limit: 1000, sessionId }).filter((ev) => {
-    const t = Date.parse(ev.ts || "");
-    return Number.isNaN(t) ? true : t >= cutoff;
-  });
+  const events = readVerificationEvents(auditPath, { sessionId, sinceMs, cwd });
 
   const okEvidence = events.filter((ev) => ev.event === "evidence" && ev.ok === true);
   const resolvedRefs = new Set();
@@ -1088,6 +1159,8 @@ export function verifyCompletionEvidence(
     });
     if (hit) {
       satisfied.push({ requirement: req, evidenceId: hit.evidenceId, type: hit.type, ref: hit.ref });
+    } else if (latestToolCmds.get(normalizeCommandText(req))?.ok === true) {
+      satisfied.push({ requirement: req, type: "tool_command", ref: req });
     } else {
       missing.push(req);
     }
@@ -1097,7 +1170,7 @@ export function verifyCompletionEvidence(
     ? contractResults.filter((c) => c && c.status === "fail")
     : [];
   const unverifiableContracts = Array.isArray(contractResults)
-    ? contractResults.filter((c) => c && c.hasContract && c.status === "unverifiable")
+    ? contractResults.filter((c) => c && c.status === "unverifiable")
     : [];
   const activeUnresolvedConflicts = Array.isArray(unresolvedConflicts) ? unresolvedConflicts : [];
 
@@ -1123,21 +1196,23 @@ export function verifyCompletionEvidence(
   const contractsBlocking = failedContracts.length > 0 && !contractOverride;
   const conflictsBlocking = activeUnresolvedConflicts.length > 0;
   const hasAnyCheck = reqs.length > 0 || (Array.isArray(contractResults) && contractResults.length > 0);
-  const complete =
+  const checksPassed =
     missing.length === 0 &&
     unresolvedActions.length === 0 &&
     !contractsBlocking &&
     !conflictsBlocking &&
-    (hasAnyCheck ? true : okEvidence.length > 0);
+    unverifiableContracts.length === 0;
 
+  const useReceipt = requireReceipt || hasToolObservations || detectGitFiles || requiredSkills.length > 0 || expectedChecks.length > 0;
   const receipt =
-    includeReceipt || hasToolObservations || detectGitFiles
+    includeReceipt || useReceipt
       ? buildEvidenceReceipt(auditPath, {
           sessionId,
           sinceMs,
           cwd,
           contractResults,
           requirements,
+          requiredSkills,
           unresolvedConflicts: activeUnresolvedConflicts,
           overrideReason,
           expectedChecks,
@@ -1148,6 +1223,9 @@ export function verifyCompletionEvidence(
         })
       : null;
 
+  // A successful runner observation is evidence even without a manual record.
+  // Keep legacy manual checks available outside the tool-logged receipt flow.
+  const complete = checksPassed && (useReceipt ? receipt.verified : hasAnyCheck || okEvidence.some((ev) => ev.type !== "skill_read"));
   return {
     complete,
     satisfied,

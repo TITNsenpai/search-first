@@ -598,7 +598,10 @@ export function isAdjacentTransposition(a, b) {
 }
 
 function getBridgeExpansion(key) {
-  return ARABIC_BRIDGE[key] || FRANCO_BRIDGE[key] || MULTILINGUAL_BRIDGE[key] || null;
+  for (const bridge of [ARABIC_BRIDGE, FRANCO_BRIDGE, MULTILINGUAL_BRIDGE]) {
+    if (Object.hasOwn(bridge, key)) return bridge[key];
+  }
+  return null;
 }
 
 const LOANWORD_PHONETIC_SWAPS = {
@@ -729,15 +732,21 @@ export function expandContractions(text) {
   return s;
 }
 
-export function normalizeText(text) {
-  if (!text) return "";
-  return expandContractions(String(text))
-    .toLowerCase()
+function normalizeScript(text) {
+  return expandContractions(text)
     .replace(/[\u064b-\u0652\u0670\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/ة/g, "ه")
     .replace(/ى/g, "ي")
+    // Arabic-Indic and Persian digits occur in both Arabizi and technical names.
+    .replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) & 15))
+    // Keep the identifier intact in forms like بالـPostgres, والـPDF and بـ3D.
+    .replace(/(^|[^\p{L}\p{N}_-])(?:[وف]?(?:[بكل]?ال|لل|[بكل])|[وف])(?=[a-z][a-z0-9]|\d+[a-z])/giu, "$1")
     .trim();
+}
+
+export function normalizeText(text) {
+  return normalizeScript(text).toLowerCase();
 }
 
 const STEM_VOWEL_RE = /[aeiouy]/;
@@ -1462,12 +1471,7 @@ export function tokenizeStructured(
   text,
   { expandArabic = false, forIndex = false, intent = null, knownPostings = null } = {}
 ) {
-  const preLower = expandContractions(String(text || ""))
-    .replace(/[\u064b-\u0652\u0670\u0640]/g, "")
-    .replace(/[أإآ]/g, "ا")
-    .replace(/ة/g, "ه")
-    .replace(/ى/g, "ي")
-    .trim();
+  const preLower = normalizeScript(text);
   const rawOrig = preLower.match(/[\p{L}\p{N}_-]+/gu) || [];
   const raw = rawOrig.map((w) => w.toLowerCase());
   const out = [];

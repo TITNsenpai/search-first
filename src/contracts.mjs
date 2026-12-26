@@ -20,13 +20,15 @@ import {
   resolveSafeSkillPath,
   evaluateDestructiveToolCall,
   appendAuditEvent,
-  readAuditEvents,
+  readVerificationEvents,
+  observedSkillIds,
   recordCompletionEvidence,
   redactSecretsAndPII,
   containsRawSecret
 } from "./security.mjs";
 import {
   normalizeText,
+  stemEnglishToken,
   tokenizeStructured,
   enrichNormalizedPromptForRules
 } from "./normalize.mjs";
@@ -51,6 +53,7 @@ const SECTION_ARRAY_KEYS = {
 };
 
 export const ENGINE_VERIFY_TYPES = new Set([
+  "skill_read",
   "file_exists",
   "file_matches",
   "file_not_matches",
@@ -781,11 +784,13 @@ export function buildTaskState(prompt, { cwd = null, workspaceContext = null, ta
   const structured = tokenizeStructured(rawPrompt, { expandArabic: true });
   const promptTokens = new Set();
   const surfaceTokens = new Set();
+  const keywordSlots = [];
   for (const item of structured) {
     if (!item?.term) continue;
     promptTokens.add(item.term);
     if (item.kind === "surface" || item.kind === "translit" || item.kind === "stem") {
       surfaceTokens.add(item.term);
+      (keywordSlots[item.srcIdx] ??= new Set()).add(item.term);
     }
   }
 
@@ -850,6 +855,7 @@ export function buildTaskState(prompt, { cwd = null, workspaceContext = null, ta
     enrichedPrompt,
     promptTokens,
     surfaceTokens,
+    keywordSlots,
     targetFiles,
     targetExts,
     workspaceFiles: wsFiles.files,
@@ -893,18 +899,18 @@ function fileTypeMatches(spec, filesSet, extsSet) {
 function keywordMatchesTaskState(rawKw, taskState) {
   const nkw = normalizeText(rawKw);
   if (!nkw) return false;
-  if (phraseMatchesText(nkw, taskState.normPrompt) || phraseMatchesText(nkw, taskState.enrichedPrompt)) {
-    return true;
-  }
-  if (!nkw.includes(" ") && (taskState.surfaceTokens.has(nkw) || taskState.promptTokens.has(nkw))) {
-    return true;
-  }
-  // Support Arabic/Franco triggers when keyword itself expands into a token present in the prompt
-  const kwToks = tokenizeStructured(nkw, { expandArabic: false });
-  if (kwToks.length === 1 && kwToks[0]?.term && taskState.promptTokens.has(kwToks[0].term)) {
-    return true;
-  }
-  return false;
+  if (phraseMatchesText(nkw, taskState.normPrompt)) return true;
+  // Related concepts and typo guesses can help lexical ranking, but cannot
+  // prove a contract clause. For example, داتابيز expands to both SQL and Firestore.
+  if (!nkw.includes(" ")) return taskState.surfaceTokens.has(nkw);
+  if (!/^[\p{L}\p{N}_ -]+$/u.test(nkw)) return false;
+  // Match phrases at adjacent source positions. Appended translations in
+  // enrichedPrompt have lost their order and can create spurious phrases.
+  const words = nkw.split(/ +/).map(stemEnglishToken);
+  const slots = taskState.keywordSlots || [];
+  return slots.some((slot, start) =>
+    slot.has(words[0]) && words.every((word, offset) => slots[start + offset]?.has(word))
+  );
 }
 
 /**
@@ -1276,6 +1282,7 @@ export function verifySkillContract(
     attestations = {},
     allowCommands = false,
     workspaceTrusted = false,
+    sinceMs = 3_600_000,
     sessionId = null
   } = {}
 ) {
@@ -1294,6 +1301,7 @@ export function verifySkillContract(
         summary: `Skill file not found: ${skillDocOrFile}`
       };
     }
+    workspaceOrigin = Boolean(resolveSafeSkillPath(skillDocOrFile, [path.join(cwd, ".agents", "skills")]));
     const raw = fs.readFileSync(skillDocOrFile, "utf8");
     parsed = parseSkillContract(raw, { skillId: resolvedId, filePath: skillDocOrFile });
   } else if (skillDocOrFile && typeof skillDocOrFile === "object") {
@@ -1357,13 +1365,23 @@ export function verifySkillContract(
     };
   }
 
-  const recentEvents = auditPath ? readAuditEvents(auditPath, { limit: 400, sessionId }) : [];
+  const recentEvents = readVerificationEvents(auditPath, { sessionId, sinceMs, cwd });
   const checks = [];
 
   for (const item of parsed.contract.verify || []) {
     const reqRef = `${resolvedId}:${item.id}`;
     if (item.kind === "engine") {
-      if (item.type === "file_exists") {
+      if (item.type === "skill_read") {
+        const observed = observedSkillIds(recentEvents).includes(resolvedId);
+        checks.push({
+          id: item.id,
+          kind: "engine",
+          type: item.type,
+          required: item.required !== false,
+          status: observed ? "pass" : "unverifiable",
+          evidence: observed ? `Observed skill read for ${resolvedId}` : `No observed skill read for ${resolvedId}`
+        });
+      } else if (item.type === "file_exists") {
         if (item.path.startsWith("*.")) {
           const hit = findGlobExtMatch(cwd, item.path, 3);
           checks.push({
@@ -1494,9 +1512,12 @@ export function verifySkillContract(
         }
       } else if (item.type === "command_exit_0" || item.type === "command_output_matches") {
         // Never allow agent attestation to fake an engine command check!
-        const priorExec = [...recentEvents]
-          .reverse()
-          .find((ev) => ev.event === "evidence" && ev.type === "command_exec" && ev.ref === reqRef);
+        const normTarget = String(item.command || "").trim().replace(/\s+/g, " ");
+        const latest = [...recentEvents].reverse().find((ev) =>
+          (ev.event === "evidence" && ev.type === "command_exec" && ev.ref === reqRef &&
+            ev.source === "contract-engine" && ev.contractHash === parsed.contractHash) ||
+          (ev.event === "tool_command" && String(ev.command || "").trim().replace(/\s+/g, " ") === normTarget)
+        );
 
         if (allowCommands && (!workspaceOrigin || workspaceTrusted)) {
           const gate = evaluateDestructiveToolCall("Bash", item.command);
@@ -1532,6 +1553,9 @@ export function verifySkillContract(
           if (auditPath) {
             recordCompletionEvidence(auditPath, {
               type: "command_exec",
+              source: "contract-engine",
+              contractHash: parsed.contractHash,
+              cwd,
               ref: reqRef,
               ok,
               summary,
@@ -1546,24 +1570,17 @@ export function verifySkillContract(
             status: ok ? "pass" : "fail",
             evidence: summary
           });
-        } else if (priorExec) {
+        } else if (latest?.event === "evidence") {
           checks.push({
             id: item.id,
             kind: "engine",
             type: item.type,
             required: item.required !== false,
-            status: priorExec.ok ? "pass" : "fail",
-            evidence: priorExec.summary || `Recorded command_exec=${priorExec.ok}`
+            status: latest.ok ? "pass" : "fail",
+            evidence: latest.summary || `Recorded command_exec=${latest.ok}`
           });
         } else {
-          const normTarget = String(item.command || "").trim().replace(/\s+/g, " ");
-          const hookCmd = [...recentEvents]
-            .reverse()
-            .find(
-              (ev) =>
-                ev.event === "tool_command" &&
-                String(ev.command || "").trim().replace(/\s+/g, " ") === normTarget
-            );
+          const hookCmd = latest;
           if (hookCmd) {
             const hExit = typeof hookCmd.exitCode === "number" && Number.isFinite(hookCmd.exitCode) ? hookCmd.exitCode : null;
             const hErr = Boolean(hookCmd.isError);
@@ -1625,6 +1642,7 @@ export function verifySkillContract(
           (ev) =>
             ev.event === "evidence" &&
             ev.type === "attestation" &&
+            (!ev.contractHash || ev.contractHash === parsed.contractHash) &&
             (ev.ref === reqRef || ev.ref === item.id) &&
             ev.ok === true &&
             String(ev.summary || "").trim().length >= 4
@@ -1634,6 +1652,8 @@ export function verifySkillContract(
         if (auditPath) {
           recordCompletionEvidence(auditPath, {
             type: "attestation",
+            cwd,
+            contractHash: parsed.contractHash,
             ref: reqRef,
             ok: true,
             summary: safeText,

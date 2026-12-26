@@ -15,7 +15,7 @@
 
 <div dir="rtl">
 
-# search-first (v15.1.0)
+# search-first (v15.2.0)
 
 **طبقة ضمان تنفيذ المهارات (`execution-assurance layer for skills`)**: مهارات بعقود قابلة للتحقق الآلي، تُحقن في لحظة الحاجة ككبسولات مضغوطة (`capsule`)، وتُفحص عند الإنهاء، وتُرتَّب حسب النتائج المسجّلة — **بدون أي مكتبات خارجية (`0 dependencies`)**.
 
@@ -27,7 +27,7 @@
 
 الوكيل يصنّف ويسأل ويختار وينفّذ ويتحقّق. الإنسان يوافق على أي خطوة مدمّرة.
 
-## ما الذي أضافته v15.0.0 – v15.1.0
+## ما الذي أضافته v15.0.0 – v15.2.0
 
 | المرحلة | الميزة |
 | :--- | :--- |
@@ -35,9 +35,10 @@
 | **2 — التحقق والأحكام** | `verify-contract` يفرّق بين الفحص الآلي وتأكيد الوكيل (`pass` / `fail` / `unverifiable`)؛ `verify_completion` يوقف الإغلاق لو فيه عقد فاشل بدون `override_reason` مسجّل؛ وتحكيم التعارض (`قواعد المستخدم > العقد المحدد > المهارة العامة`). |
 | **3 — الحقن اللحظي والكبسولات** | `jit` يعيد البحث عند فشل أداة أو تغيّر مجال/نوع ملف أو مرحلة (بحدود معدل تمنع الإزعاج)؛ وتحميل `section: "capsule"` وفّر **`90.1%`** عبر `913` ملف `SKILL.md` حقيقي. |
 | **4 — الترتيب حسب النتائج** | سجل محلي منقّح (`outcomes.jsonl`) بترتيب عادل للمهارات الجديدة (`cold-start fairness`) وتلاشي مع الوقت ومع تغيّر hash المهارة + تحويل التصحيحات لحالات `feedback-evals.json` تُقاس منفصلة في `eval`. |
-| **5 — التوافق الشامل (Tiers A–D)** | دعم رسمي لـ **Muse** (`~/.muse`) و`generic-tier-c` بقاعدة دائمة **`196` توكن** (`177` بدون علامات)؛ `up --dry-run` و`up` للقراءة فقط على مهارات المستخدم؛ و`undo --yes` يسترجع الملفات بالبايت عبر `.search-first-install.json`. |
+| **5 — التوافق الشامل (Tiers A–D)** | دعم رسمي لـ **Muse** (`~/.muse`) و`generic-tier-c` بقاعدة دائمة **`197` توكن** (`178` بدون علامات)؛ `up --dry-run` و`up` للقراءة فقط على مهارات المستخدم؛ و`undo --yes` يسترجع الملفات بالبايت عبر `.search-first-install.json`. |
 | **6 — التحصين** | فحص أمني لـ 6 فئات في `audit --strict` و`trust` (تقرير فقط بدون إيجابيات كاذبة على النصوص الدفاعية)، دعم عربي/فرانكو مباشر في `search_capabilities`، تثبيت واسترجاع بالبايت (`pin` / `rollback --yes`)، وحزمة تسليم بين الوكلاء (`handoff`). |
 | **v15.1.0 — إثبات التنفيذ و100 اختبار** | بوابة Tier 2 (`t2`)، إيصالات أدلة عامة لأي إيجنت (`run` + `verify-evidence --receipt --git-files`)، مسودة عقود معاينة فقط (`contract draft`)، بنشمارك التفعيل الثلاثي (`eval --activation --dry-run`)، اختبار A/B لمهارة واحدة (`prove --dry-run\|--live`) + بروتوكول يدوي لـ 3 مهارات ([docs/prove-protocol.md](./docs/prove-protocol.md))، وحزمة 100 اختبار (`holdout_v3.json` + `stress-100.test.mjs`). |
+| **v15.2.0 — تثبيت مستهدف وتحقق بالجلسة والترتيب** | `--agent` المتكرر لـ `up`/`install`/`doctor`، نسخ الملفات المنشورة فقط، فحص `skill_read` و`--require-skill`/`--require-command` بترتيب زمني في الجلسة (مع ربط تلقائي لآخر جلسة هوك في Tier A)، دعم العربية والفرانكو المختلط وعقود أدق، وحفظ حدود `argv` في `run` مع دعم shims `.cmd`/`.bat` على Windows. |
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
@@ -49,7 +50,7 @@
 </p>
 
 <p align="center" id="measured-results">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 166/166 اختبار ناجح، 84.0% أول تشغيل holdout v2، زمن توجيه 6-7ms" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 179/179 اختبار ناجح، 84.0% أول تشغيل holdout v2، زمن توجيه 6-7ms" width="100%"></picture>
 </p>
 
 <div dir="rtl">
@@ -60,7 +61,7 @@
 | :--- | :--- | :--- | :--- |
 | **Tier A** | Antigravity، Claude Code | هوك بداية الدور و`PostToolUse` (+ بوابة `PreToolUse` بـ SHA-256 في Claude Code)، سيرفر MCP بـ 8 أدوات | تصنيف T0/T1/T2، الأسئلة، التأكيد، المراجعة الذاتية |
 | **Tier B** | Cursor، Windsurf، Gemini CLI | سيرفر MCP بـ 8 أدوات، احتواء المسارات، `audit --strict` | لا توجد هوكس للمضيف — إعادة البحث و`verify_completion` إرشادية |
-| **Tier C** | **Muse**، Codex، Cline، Roo Code، OpenCode، `generic-tier-c` | أوامر CLI الحتمية فقط عند استدعائها (`search`, `read`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | قاعدة دائمة مضغوطة (`196` توكن) + بحث أصلي + إعلان واضح. **لا توجد بوابة آلية من المضيف.** |
+| **Tier C** | **Muse**، Codex، Cline، Roo Code، OpenCode، `generic-tier-c` | أوامر CLI الحتمية فقط عند استدعائها (`search`, `read`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | قاعدة دائمة مضغوطة (`197` توكن) + بحث أصلي + إعلان واضح. **لا توجد بوابة آلية من المضيف.** |
 | **Tier D** | CLI / CI فقط | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval` | لا يوجد |
 
 ## التثبيت السريع
@@ -81,13 +82,59 @@ npm run up
 
 <div dir="rtl">
 
+### تثبيت النسخة المحلية لوكيل محدد
+
+استخدم Node.js 18 أو أحدث. من مجلد المشروع، عاين التغييرات أولًا ثم ثبّت المهارة وافحصها.
+
+</div>
+
+```bash
+node ./bin/search-first.mjs up --agent codex --dry-run
+node ./bin/search-first.mjs up --agent codex
+node ./bin/search-first.mjs doctor --agent codex
+```
+
+<div dir="rtl">
+
+لاختيار أكثر من وكيل، كرّر الخيار مثل `--agent codex --agent cursor`. يمكنك تحديد الوكيل قبل تشغيله لأول مرة. يفحص المثبّت كل الأسماء قبل الكتابة، ويظل فهرس المهارات مشتركًا. يستخدم Codex وCline وRoo Code وOpenCode والوكيل العام المجلد نفسه `~/.agents/skills` ولكل منهم ملف قواعد منفصل. بدون `--agent` يستمر الاكتشاف التلقائي. يعرض أمر `undo` معاينة للتراجع عن **كل** عمليات التثبيت والدمج والنقل إلى الخزنة التي تديرها الأداة.
+
+### التحقق من قراءة المهارة وتشغيل الاختبارات
+
+في مشروع فيه اختبارات تعمل بأمر `npm test`، استبدل `my-skill` بمعرّف المهارة المثبّتة التي اخترتها. استخدم معرّف جلسة جديدًا لكل مهمة ونفّذ الخطوات من مجلد المشروع نفسه وبنفس مجلد بيانات الأداة.
+
+</div>
+
+```bash
+search-first search "داتابيز الـSQL" --session task-42
+search-first read my-skill --section capsule --session task-42
+# نفّذ التعديلات المطلوبة هنا
+search-first run --session task-42 -- npm test
+search-first verify-evidence --receipt --session task-42 --require-skill my-skill --require-command "npm test"
+```
+
+<div dir="rtl">
+
+عند التشغيل من المصدر، استبدل `search-first` بـ `node ./bin/search-first.mjs`. يمكنك تكرار `--require-skill` و`--require-command`. يتحقق الإيصال من نجاح الأمر المسجّل كاملًا بعد أول قراءة لكل مهارة مطلوبة، ويفحص عقود المهارات المحمّلة. المدة الافتراضية ساعة. عند غياب معرّف الجلسة يستبعد الفحص الجلسات المسمّاة. معاينة نتائج البحث والتسجيل اليدوي عبر `--record` لا يحققان شرطي القراءة وتشغيل الأمر.
+
+| كود الخروج | الإيصال | المعنى |
+| --- | --- | --- |
+| 0 | `pass` | توفرت الأدلة المطلوبة ونجحت الفحوص |
+| 1 | `fail` | فشل أمر أو فحص مطلوب، أو بقي تعارض دون حل |
+| 2 | `unverified` | الدليل ناقص أو قديم. راجع `missingSkills` و`missingCommands` و`notTested` |
+
+مع MCP، مرّر `session_id` نفسه إلى `get_skill_instructions` و`verify_completion`، وأرسل إلى الثانية قائمتَي `required_skills` و`required_commands`. يمكن للعقد اشتراط قراءة المهارة نفسها باستخدام `kind: engine` و`type: skill_read`. سجل القراءة يثبت تسليم التعليمات، وتحتاج جودة تطبيقها إلى مراجعة المخرجات والاختبارات.
+
+### البحث بالعربي والفرانكو والإنجليزي
+
+يتعرّف المحرّك على الكلمات التقنية الملتصقة بحروف عربية مثل `بالـSVG`، وعلى الأرقام العربية والفارسية في الفرانكو مثل `sammem sh٣ar`. تُستخدم الكلمات المتقاربة في المعنى لترتيب النتائج. تعتمد شروط العقود على الكلمات وصيغها وترتيبها، فيتجنب المحرّك استبعاد مهارة SQL في طلب مثل «داتابيز SQL» بسبب ارتباط كلمة «داتابيز» بـ Firestore.
+
 ## النتائج المقاسة (Windows 11 — لقطة مرجعية)
 
 لقطة من جهاز واحد (`Windows 11`، `Node v25.2.1`، مكتبة مهارات المؤلف). **النتائج تعتمد مباشرة على المهارات والـ Plugins وسيرفرات الـ MCP المثبّتة على جهازك** — أي إضافة أو حذف أو تعديل يغيّر الاختيارات وأرقام التوكنز.
 
 | القياس | النتيجة | طريقة القياس |
 | :--- | :--- | :--- |
-| الاختبارات الآلية | **`166/166` ناجح (`0` فشل)** | `npm test` |
+| الاختبارات الآلية | **`179/179` ناجح (`0` فشل)** | `npm test` |
 | `evals/holdout_v3.json` — **أول تشغيل (blind، قبل أي ضبط)** | **`41/50` (`82.0%`)**، Top-1 `20/32` (`62.5%`)، `0` FP، متوسط `10.12ms` | أول تشغيل خام (`v15.1.0`) |
 | `evals/holdout_v3.json` — **بعد الضبط (post-tuning regression)** | **`50/50` (`100.0%` بعد الضبط)**، Top-1 `25/32` (`78.1%`)، `0` FP، متوسط `6.64ms` | In-memory (`1,172` doc / `746.5 KB`) |
 | `evals/holdout_v2.json` — **أول تشغيل (blind، قبل أي ضبط في `v13.3.0`)** | **`42/50` (`84.0%`)**، Top-1 `30/36` (`83.3%`)، `2` FP | `CHANGELOG.md` (`v13.3.0`) |

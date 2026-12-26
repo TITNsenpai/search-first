@@ -29,10 +29,10 @@ function probeHook(hookPath, stdinPayload, homeDir, validateFn) {
   }
 }
 
-export function runDoctor({ homeDir = os.homedir(), dataDir } = {}) {
+export function runDoctor({ homeDir = os.homedir(), dataDir, onlyAgents = null } = {}) {
   const checks = [];
-  let agents = detectAgents(homeDir);
-  if (agents.length === 0) {
+  let agents = detectAgents(homeDir, { onlyAgents });
+  if (!onlyAgents?.length) {
     const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
     if (fs.existsSync(manifestPath)) {
       try {
@@ -116,8 +116,8 @@ export function runDoctor({ homeDir = os.homedir(), dataDir } = {}) {
     }
   }
 
-  if (dataDir) {
-    const idxPath = path.join(dataDir, "skill-index.json");
+  if (effectiveDataDir && (dataDir || onlyAgents?.length)) {
+    const idxPath = path.join(effectiveDataDir, "skill-index.json");
     if (fs.existsSync(idxPath)) {
       try {
         const idx = JSON.parse(fs.readFileSync(idxPath, "utf8"));

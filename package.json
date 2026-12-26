@@ -1,6 +1,6 @@
 {
   "name": "search-first-agent",
-  "version": "15.1.0",
+  "version": "15.2.0",
   "description": "Execution-assurance layer for AI-agent skills: machine-checkable contracts, JIT capsule loading, compliance verification, outcome-weighted routing & universal Tier A-D compatibility (0 deps)",
   "type": "module",
   "license": "MIT",

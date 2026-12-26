@@ -4,7 +4,7 @@ description: "Use before acting on any non-trivial task to route Skills, Plugins
 license: MIT
 ---
 
-# Search First (v15.1.0 — Execution-Assurance Layer for Skills)
+# Search First (v15.2.0 — Execution-Assurance Layer for Skills)
 
 ## Architecture Principle
 
@@ -30,6 +30,8 @@ The agent thinks and decides. The human approves anything destructive.
 
 ## Deterministic Controls & Legacy Mode
 
+- For a verifiable run, use the same unique session ID and project directory for search, read, execution and verification. Pass `--session <id>` to CLI commands or `session_id` to MCP tools. Run checks via `search-first run --session <id> -- <program> <args...>` on hosts without hooks.
+- Use `verify-evidence --receipt --session <id> --require-skill <skill>` or MCP `verify_completion` with `required_skills` to check observed reads. A read proves only that instructions were loaded. Report the actual command results and any missing contract checks separately.
 - Engine-side controls enforce `BLOCK`/`WARN` guardrails, Claude Code `PreToolUse` single-use SHA-256 approvals (`search-first approve`), redacted `audit-events.jsonl`, `PostToolUse` rate-limited JIT triggers, content security scans (`audit --strict`), SHA-256 hash pinning/rollback (`pin` / `rollback`), and handoff packets (`handoff`).
 - Set `SEARCH_FIRST_MODE=legacy` only for the old heuristic BM25 hook injector.
 - **Receipt Line (Only When a Skill Was Loaded):** Include `Skills used: <names>` **only** when at least one skill was actually loaded (or `Skill lookup skipped: <reason>` if lookup was bypassed on a non-trivial task). Omit this line when no skill was loaded.
@@ -55,10 +57,9 @@ produces:
   files: []
   artifacts: ["routing-loadout", "verification-report"]
 verify:
-  - id: skill-manifest-present
+  - id: skill-loaded
     kind: engine
-    type: file_exists
-    path: "SKILL.md"
+    type: skill_read
   - id: loadout-announced
     kind: attested
     type: checklist

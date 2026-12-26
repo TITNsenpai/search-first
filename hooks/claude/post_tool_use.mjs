@@ -123,7 +123,7 @@ async function run() {
     const targetPath = toolInput.file_path || toolInput.path || toolInput.Path || "";
     const cwd = typeof data.cwd === "string" && data.cwd ? data.cwd : process.cwd();
     const sessionId = data.session_id || data.sessionId || cwd || "default";
-    const folderSlug = extractSkillSlugFromPath(targetPath);
+    const folderSlug = /^(Read|read_file)$/.test(toolName) ? extractSkillSlugFromPath(targetPath) : null;
 
     // 0. AskUserQuestion -> advance Tier 2 state machine from SCOUTED -> AWAITING_ANSWERS (requires 2-4 Qs)
     if (toolName === "AskUserQuestion" || toolName === "ask_question") {
@@ -227,7 +227,7 @@ async function run() {
       return;
     }
 
-    if (folderSlug === "search-first") return;
+    if (data.error || toolResponse?.is_error || toolResponse?.isError || toolResponse?.error) return;
 
     const [recallMod, secMod] = await Promise.all([
       importIfExists("recall.mjs"),
@@ -247,7 +247,9 @@ async function run() {
 
     let skillId = null;
     if (safePath) {
-      const fmName = extractFrontmatterName(readFirstKilobyte(safePath));
+      const head = readFirstKilobyte(safePath);
+      if (!head.trim()) return;
+      const fmName = extractFrontmatterName(head);
       skillId = fmName
         ? secMod.sanitizeSkillId(fmName, folderSlug)
         : secMod.sanitizeSkillId(folderSlug);
@@ -260,6 +262,17 @@ async function run() {
       skillId = secMod.sanitizeSkillId(folderSlug);
     }
 
+    if (skillId && safePath && secMod?.recordCompletionEvidence) {
+      secMod.recordCompletionEvidence(AUDIT_PATH, {
+        type: "skill_read",
+        source: "claude-code-hook",
+        cwd,
+        ref: skillId,
+        ok: true,
+        summary: `Read SKILL.md for ${skillId}`,
+        sessionId
+      });
+    }
     if (!skillId || skillId === "search-first") return;
 
     const [telMod, memMod] = await Promise.all([
@@ -272,15 +285,8 @@ async function run() {
     if (memMod) {
       memMod.recordSkillUsage(USAGE_PATH, skillId);
     }
-    if (secMod?.recordCompletionEvidence) {
-      secMod.recordCompletionEvidence(AUDIT_PATH, {
-        type: "skill_read",
-        ref: skillId,
-        ok: true,
-        summary: `Read SKILL.md for ${skillId}`,
-        sessionId
-      });
-    }
+    // The offline folder fallback is useful for telemetry only.
+    if (!safePath) return;
     const jitMod = await importIfExists("jit.mjs");
     if (jitMod?.recordLoadedSkillForJit) {
       jitMod.recordLoadedSkillForJit(JIT_STATE_PATH, sessionId, skillId);

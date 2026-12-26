@@ -51,7 +51,8 @@ import {
   writeAtomicSecure,
   isWorkspaceTrusted,
   appendAuditEvent,
-  readAuditEvents,
+  readVerificationEvents,
+  observedSkillIds,
   recordCompletionEvidence,
   verifyCompletionEvidence
 } from "./security.mjs";
@@ -198,7 +199,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "English keywords for a single task" },
+        query: { type: "string", description: "Task keywords, including English, Arabic or Franco-Arabic" },
         queries: {
           type: "array",
           items: { type: "string" },
@@ -274,6 +275,16 @@ const TOOLS = [
           type: "array",
           items: { type: "string" },
           description: "Optional loaded skill IDs to verify contracts for (defaults to session skill_read events)"
+        },
+        required_skills: {
+          type: "array",
+          items: { type: "string" },
+          description: "Require an observed read of each skill ID in the session, in addition to verification"
+        },
+        required_commands: {
+          type: "array",
+          items: { type: "string" },
+          description: "Require successful logged commands after any required skill reads. Match the full command."
         },
         cwd: { type: "string", description: "Optional workspace root for engine contract checks" },
         attestations: {
@@ -585,7 +596,7 @@ export function rankCapabilities(
   for (let sIdx = 0; sIdx < numSlots; sIdx++) {
     for (const [term, weight] of slots[sIdx].entries()) {
       const plist = postings[term];
-      if (!plist || plist.length === 0) continue;
+      if (!Array.isArray(plist) || plist.length === 0) continue;
       const df = plist.length >>> 1;
       const idf = Math.log(1 + (N - df + 0.5) / (df + 0.5));
       for (let i = 0; i < plist.length; i += 2) {
@@ -717,14 +728,15 @@ export function rankCapabilities(
         total *= 0.45;
       }
     }
-    // Skip weak 1-slot noise on large corpora when querying across multiple slots
-    if (N >= 50 && numSlots >= 3 && !kind && matchedSlots === 1 && !fullIdHit && specificIdHits === 0 && semBonus === 0) {
+    const cFit = contractFitByIdx.get(di) || null;
+    const contractHit = cFit?.hasTriggerHit && cFit.fitScore > 0;
+    // A positive contract match must survive even a weak lexical overlap.
+    if (!contractHit && N >= 50 && numSlots >= 3 && !kind && matchedSlots === 1 && !fullIdHit && specificIdHits === 0 && semBonus === 0) {
       continue;
     }
     const reqSlots = numSlots >= minMatchedSlots ? minMatchedSlots : 1;
-    const cFit = contractFitByIdx.get(di) || null;
     total *= weights.lexicalWeight;
-    if (cFit && cFit.hasTriggerHit && cFit.fitScore > 0) {
+    if (contractHit) {
       total += (25 + cFit.fitScore) * weights.contractWeight;
     } else if (cFit && cFit.missingPreconditions?.length > 0 && cFit.fitScore < 0) {
       total += cFit.fitScore * weights.contractWeight;
@@ -739,7 +751,7 @@ export function rankCapabilities(
       }).outcomeDelta;
       total += outcomeDelta;
     }
-    if ((cFit && cFit.hasTriggerHit && cFit.fitScore > 0) || (total >= minScore && (matchedSlots >= reqSlots || fullIdHit))) {
+    if (contractHit || (total >= minScore && (matchedSlots >= reqSlots || fullIdHit))) {
       scored.push({ d, sc: total, fullIdHit, cFit, outcomeDelta, matchedTokens: [...bySlot.keys()].map((si) => [...slots[si].keys()][0]).filter(Boolean) });
     }
   }
@@ -824,18 +836,18 @@ export function rankCapabilities(
 }
 
 export function resolveDataPaths({ homeDir = os.homedir(), dataDir = null } = {}) {
-  if (dataDir && fs.existsSync(dataDir)) return dataDir;
+  if (dataDir) return dataDir;
   const candidates = [
     path.join(homeDir, ".gemini", "config", "skills", "search-first", "hook"),
     path.join(homeDir, ".claude", "skills", "search-first", "hook"),
     path.join(homeDir, ".cursor", "skills", "search-first", "hook"),
     path.join(homeDir, ".muse", "skills", "search-first", "hook"),
-    path.join(homeDir, ".agents", "skills", "search-first", "hook")
+    path.join(homeDir, ".agents", "skills", "search-first", "hook"),
+    path.join(homeDir, ".codeium", "windsurf", "skills", "search-first", "hook"),
+    path.join(homeDir, ".gemini", "skills", "search-first", "hook")
   ];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return candidates[0];
+  const existing = candidates.filter((dir) => fs.existsSync(dir));
+  return existing.find((dir) => fs.existsSync(path.join(dir, "..", "SKILL.md"))) || existing[0] || candidates[0];
 }
 
 export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defaultCwd = process.cwd() } = {}) {
@@ -940,6 +952,19 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const auditPath = path.join(hookDir, "audit-events.jsonl");
       const wsTrusted = isWorkspaceTrusted(trustPath, defaultCwd);
 
+      const markLoaded = (skillId) => {
+        recordSkillUsage(usagePath, skillId);
+        recordVerifiedSkillOpen(telPath, skillId);
+        recordCompletionEvidence(auditPath, {
+          type: "skill_read",
+          source: "skill-loader",
+          ref: skillId,
+          sessionId: args.session_id ? String(args.session_id) : null,
+          cwd: defaultCwd,
+          summary: `Loaded ${skillId} (${section})`
+        });
+      };
+
       const loadOneSkill = (skillId, file, doc, budget) => {
         const untrustedHeader =
           doc?.workspaceOrigin && !wsTrusted
@@ -951,23 +976,20 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
             taskSignals: args.task_signals || null,
             maxChars: Math.min(budget, args.max_chars ? Number(args.max_chars) : 1400)
           });
-          return untrustedHeader + cap.text;
+          return cap.text?.trim() ? untrustedHeader + cap.text : null;
         }
         if (section === "verification") {
           const ver = extractSkillVerification(file, { maxChars: Math.min(budget, 4000) });
-          return (
-            untrustedHeader +
-            (ver ||
-              `No dedicated ## Verification section found in "${skillId}". Load with section='full' or section='core'.`)
-          );
+          return ver?.trim() ? untrustedHeader + ver : null;
         }
         if (section === "core") {
           const core =
             extractSkillCore(file, { maxChars: Math.min(budget, 1200), compact: false }) ||
             readSkillPage(file, { offset: 0, maxChars: Math.min(budget, 1200) }).text;
-          return untrustedHeader + core;
+          return core?.trim() ? untrustedHeader + core : null;
         }
         const page = readSkillPage(file, { offset: pageOffset, maxChars: budget });
+        if (!page.text.trim()) return null;
         const footer = page.hasMore
           ? `\n\n[PAGINATED: chars ${page.offset}..${page.nextOffset} of ${page.totalChars}. Pass offset=${page.nextOffset} to read next page.]`
           : "";
@@ -1003,6 +1025,10 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
             continue;
           }
           const content = loadOneSkill(skillId, file, doc, perSkillBudget);
+          if (!content) {
+            blocks.push(`=== SKILL: ${skillId} (EMPTY SECTION OR PAGE) ===`);
+            continue;
+          }
           try {
             const rawSkill = fs.readFileSync(file, "utf8");
             const parsedC = parseSkillContract(rawSkill, { skillId, filePath: file });
@@ -1010,19 +1036,12 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
           } catch {
             loadedForArbitration.push({ id: skillId, contract: doc?.contract || null, rawContent: "" });
           }
-          recordSkillUsage(usagePath, skillId);
-          recordVerifiedSkillOpen(telPath, skillId);
-          recordCompletionEvidence(auditPath, {
-            type: "skill_read",
-            ref: skillId,
-            ok: true,
-            summary: `Loaded ${skillId} (${section})`
-          });
+          markLoaded(skillId);
           loadedCount++;
           blocks.push(`=== SKILL: ${skillId} (${file.replace(/\\/g, "/")}) ===\n${content}`);
         }
         if (loadedCount === 0) {
-          return { isError: true, content: [{ type: "text", text: `None of the requested skills were found: ${ids.join(", ")}` }] };
+          return { isError: true, content: [{ type: "text", text: blocks.join("\n") }] };
         }
         if (loadedForArbitration.length >= 2) {
           const rulesCfg = fs.existsSync(rulesPath) ? JSON.parse(fs.readFileSync(rulesPath, "utf8")) : null;
@@ -1067,14 +1086,10 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         };
       }
       const text = loadOneSkill(skillId, file, doc, maxChars);
-      recordSkillUsage(usagePath, skillId);
-      recordVerifiedSkillOpen(telPath, skillId);
-      recordCompletionEvidence(auditPath, {
-        type: "skill_read",
-        ref: skillId,
-        ok: true,
-        summary: `Loaded ${skillId} (${section})`
-      });
+      if (!text) {
+        return { isError: true, content: [{ type: "text", text: `No content for "${skillId}" in this section or page. Try section='full' and offset=0.` }] };
+      }
+      markLoaded(skillId);
       updatePendingScoutState(hookDir, null);
       const t2StatePathSingle = path.join(hookDir, "t2-state.json");
       if (fs.existsSync(t2StatePathSingle)) {
@@ -1325,6 +1340,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       recordModelSearch(path.join(hookDir, "telemetry.json"), { hadResults: matches.length > 0 });
       appendAuditEvent(path.join(hookDir, "audit-events.jsonl"), {
         event: "capability_scout",
+        sessionId: args.session_id ? String(args.session_id) : null,
         mode: isScout ? "scout" : "direct",
         roles: roleQueries.length,
         matchCount: matches.length
@@ -1440,6 +1456,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
           ref: args.record_evidence.ref,
           ok: args.record_evidence.ok !== false,
           summary: args.record_evidence.summary || "",
+          cwd: targetCwd,
           sessionId
         });
       }
@@ -1448,15 +1465,12 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const explicitSkills = Array.isArray(args.skills)
         ? args.skills.map((s) => String(s || "").trim()).filter(Boolean)
         : null;
-      const loadedSkillIds = new Set(explicitSkills || []);
-      if (!explicitSkills) {
-        const recent = readAuditEvents(auditPath, { limit: 200, sessionId });
-        for (const ev of recent) {
-          if (ev.event === "evidence" && ev.type === "skill_read" && ev.ref) {
-            loadedSkillIds.add(String(ev.ref));
-          }
-        }
-      }
+      const requiredSkills = Array.isArray(args.required_skills)
+        ? args.required_skills.map((s) => String(s || "").trim()).filter(Boolean)
+        : [];
+      const observed = observedSkillIds(readVerificationEvents(auditPath, { sessionId, cwd: targetCwd }));
+      const loadedSkillIds = new Set(explicitSkills || observed);
+      for (const id of requiredSkills) if (observed.includes(id)) loadedSkillIds.add(id);
 
       const idx = getOrBuildIndex(targetCwd);
       const contractResults = [];
@@ -1464,7 +1478,10 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       for (const sid of loadedSkillIds) {
         const doc = idx.docs?.find((d) => d.id === sid);
         const file = resolveSkillFile(sid, { docPath: doc?.path, homeDir, cwd: targetCwd });
-        if (!file && !doc?.contract) continue;
+        if (!file && !doc?.contract) {
+          contractResults.push({ skillId: sid, status: "unverifiable", summary: "Skill unavailable for verification" });
+          continue;
+        }
         const ver = verifySkillContract(file || { id: sid, contract: doc.contract, workspaceOrigin: doc.workspaceOrigin }, {
           skillId: sid,
           cwd: targetCwd,
@@ -1501,6 +1518,8 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const unresolvedConflicts = args.resolved_conflicts ? [] : arb.unresolved;
 
       const verification = verifyCompletionEvidence(auditPath, {
+        requiredSkills,
+        expectedChecks: Array.isArray(args.required_commands) ? args.required_commands : [],
         requirements: Array.isArray(args.requirements) ? args.requirements : [],
         sessionId,
         cwd: targetCwd,

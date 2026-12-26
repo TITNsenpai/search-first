@@ -496,7 +496,7 @@ function bm25Search(queryTokensOrStructured, index, limit = 9, { intent = null }
     const postings = index.postings;
     for (const qItem of uniqueEntries) {
       const q = qItem.term;
-      let plist = postings[q];
+      let plist = Object.hasOwn(postings, q) ? postings[q] : null;
       let fuzzyFactor = 1.0;
       let hitTerm = q;
       let usedFuzzyPosting = false;

@@ -145,6 +145,7 @@ export function resolveSkillFile(
           },
           { file: path.join(homeDir, ".codeium", "windsurf", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
           { file: path.join(homeDir, ".gemini", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".muse", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
           { file: path.join(homeDir, ".noca-agent", "skills", cleanId, "SKILL.md"), roots: allowedRoots }
         );
         if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {

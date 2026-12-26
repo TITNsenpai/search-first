@@ -134,12 +134,12 @@ async function run() {
     const targetPath = toolArgs.Path || toolArgs.path || toolArgs.file_path || "";
     const cwd = typeof data.cwd === "string" && data.cwd ? data.cwd : process.cwd();
     const sessionId = data.conversationId || data.sessionId || cwd || "default";
-    const folderSlug = extractSkillSlugFromPath(targetPath);
+    const folderSlug = /^(Read|read_file)$/.test(toolName) ? extractSkillSlugFromPath(targetPath) : null;
+    const toolResult = data.toolResult || data.tool_response || data.result || {};
 
     // Non-SKILL.md events -> record redacted evidence observation + evaluate JIT inflection (ALWAYS emit `{}`!)
     if (!folderSlug) {
       const command = String(toolArgs.CommandLine || toolArgs.command || toolArgs.cmd || "");
-      const toolResult = data.toolResult || data.tool_response || data.result || {};
       const outputStr =
         typeof toolResult === "string"
           ? toolResult
@@ -199,7 +199,7 @@ async function run() {
       return;
     }
 
-    if (data.error || folderSlug === "search-first") {
+    if (data.error || toolResult?.isError || toolResult?.is_error || toolResult?.error) {
       emitEmpty();
       return;
     }
@@ -225,7 +225,9 @@ async function run() {
 
     let skillId = null;
     if (safePath) {
-      const fmName = extractFrontmatterName(readFirstKilobyte(safePath));
+      const head = readFirstKilobyte(safePath);
+      if (!head.trim()) { emitEmpty(); return; }
+      const fmName = extractFrontmatterName(head);
       skillId = fmName
         ? secMod.sanitizeSkillId(fmName, folderSlug)
         : secMod.sanitizeSkillId(folderSlug);
@@ -241,6 +243,17 @@ async function run() {
       skillId = secMod.sanitizeSkillId(folderSlug);
     }
 
+    if (skillId && safePath && secMod?.recordCompletionEvidence) {
+      secMod.recordCompletionEvidence(AUDIT_PATH, {
+        type: "skill_read",
+        source: "antigravity-hook",
+        cwd,
+        ref: skillId,
+        ok: true,
+        summary: `Read SKILL.md for ${skillId}`,
+        sessionId
+      });
+    }
     if (!skillId || skillId === "search-first") {
       emitEmpty();
       return;
@@ -252,14 +265,9 @@ async function run() {
     ]);
     if (telMod) telMod.recordVerifiedSkillOpen(TELEMETRY_PATH, skillId);
     if (memMod) memMod.recordSkillUsage(USAGE_PATH, skillId);
-    if (secMod?.recordCompletionEvidence) {
-      secMod.recordCompletionEvidence(AUDIT_PATH, {
-        type: "skill_read",
-        ref: skillId,
-        ok: true,
-        summary: `Read SKILL.md for ${skillId}`,
-        sessionId
-      });
+    if (!safePath) {
+      emitEmpty();
+      return;
     }
     const jitMod = await importIfExists("jit.mjs");
     if (jitMod?.recordLoadedSkillForJit) {

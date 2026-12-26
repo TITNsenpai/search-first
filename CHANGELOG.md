@@ -1,5 +1,13 @@
 # Changelog
 
+## [15.2.0] - 2026-12-26 — Targeted Agent Install, Session-Ordered Verification & Multilingual Contract Hardening
+
+- Added repeatable `--agent` targeting for `up`, `install` and `doctor`. Undo uses the recorded adapters. Installation and project initialization copy only the published skill files, leaving audit logs and approvals in their original data directory.
+- Fixed multilingual contract matching for attached Arabic prefixes, mixed digit scripts and inflected phrases. Related concepts affect lexical scores without triggering hard contract exclusions. Added regression coverage for weak lexical matches in large libraries and queries containing `constructor`.
+- Added the `skill_read` engine check, session-aware CLI and MCP reads, and repeatable `--require-skill` and `--require-command` checks. The receipt reports missing evidence and checks that required commands succeeded after the required reads. Explicit sessions and project directories isolate verification, while unscoped Tier A checks (`claude-code` / `antigravity`) auto-scope to the latest host-hook session in the workspace (still excluding older tabs and named CLI sessions).
+- Preserved argument boundaries and exit codes in `run` across POSIX and Windows (including `.cmd`/`.bat` shims resolved via `PATHEXT` without searching `cwd`, invoked through `cmd.exe /d /s /c` with verbatim escaping). Use an explicit shell for shell pipelines.
+- Added 13 automated tests (`179/179` total). On the four bundled contract fixtures, both routing paths picked the intended skill first for 9 of 9 multilingual regression prompts, up from 7 of 9 at `269fdc6`. This small development set measures the cases covered by the changes.
+
 ## [15.1.0] - 2026-12-26 — Execution Proof, Universal Evidence Receipts & 100-Test Hardening
 Moves `search-first` from "picks skills" to **"proves the work was done"** while keeping zero runtime dependencies, Node >= 18 compatibility, and full backward compatibility for existing `15.0.0` state/packet schemas.
 

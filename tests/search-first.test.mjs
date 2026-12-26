@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   normalizeText,
   stemArabicToken,
@@ -70,6 +70,7 @@ import {
   appendAuditEvent,
   readAuditEvents,
   recordCompletionEvidence,
+  recordToolObservation,
   verifyCompletionEvidence
 } from "../src/security.mjs";
 import { scanWorkspaceOverlay } from "../src/indexer.mjs";
@@ -5505,4 +5506,347 @@ test("v15.1 Phase 3 Contract Draft: deterministic preview generation, round-trip
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
+});
+
+function isolatedSetup(t) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "sf-setup-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const home = path.join(root, "home");
+  const cwd = path.join(root, "project");
+  for (const dir of [home, cwd]) fs.mkdirSync(dir);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, SEARCH_FIRST_HOME: home };
+  delete env.SEARCH_FIRST_DATA_DIR;
+  delete env.NOCA_SKILLS_DIR;
+  delete env.NODE_TEST_CONTEXT;
+  const cli = (args, expected = 0, options = {}) => {
+    const result = spawnSync(process.execPath, [path.join(REPO_ROOT, "bin", "search-first.mjs"), ...args], {
+      cwd, env, encoding: "utf8", timeout: 30000, ...options
+    });
+    assert.equal(result.status, expected, JSON.stringify({ args, ...result }));
+    return result.stdout;
+  };
+  return { home, cwd, env, cli };
+}
+
+test("Contract routing keeps Arabic, mixed-script, Franco and English keyword evidence in source order", (t) => {
+  const { home, cwd } = isolatedSetup(t);
+  const idx = scanCapabilities({ homeDir: home, cwd, extraDirs: [path.join(REPO_ROOT, "evals", "fixtures", "contracts")] });
+  for (const [query, expected, clause] of [
+    ["ترحيل داتابيز الـSQL", "sql-migration-pro", "داتابيز sql"],
+    ["راجع الـPostgres للداتابيز", "sql-migration-pro", "postgres"],
+    ["راجع قواعد فايرستور", "firestore-rules-guard", "قواعد فايرستور"],
+    ["صمّم لوجو بالـSVG", "svg-brand-mark", "لوجو svg"],
+    ["sammem sh٣ar", "svg-brand-mark", "sammem sh3ar"],
+    ["۳ayez logo", "svg-brand-mark", "3ayez logo"],
+    ["salla٧ bug", "tdd-bugfix-contract", "salla7 bug"],
+    ["Fix failing tests", "tdd-bugfix-contract", "failing test"],
+    ["Review SQL migrations", "sql-migration-pro", "sql migration"]
+  ]) {
+    const meta = {};
+    assert.equal(rankCapabilities(query, idx, { outMeta: meta })[0]?.id, expected, query);
+    assert.ok(meta.byId.get(expected).matchedContractClauses.includes("triggers.keywords:" + clause), query);
+    assert.equal(matchCapabilities(query, { bm25Index: idx }).candidates[0]?.id, expected, query);
+  }
+  const sql = idx.docs.find((d) => d.id === "sql-migration-pro").contract;
+  const firestore = idx.docs.find((d) => d.id === "firestore-rules-guard").contract;
+  assert.equal(evaluateContractFit(sql, buildTaskState("داتابيز")).excluded, false);
+  assert.equal(evaluateContractFit(firestore, buildTaskState("داتابيز")).hasTriggerHit, false);
+  assert.equal(evaluateContractFit(sql, buildTaskState("SQL والـFirestore")).excluded, true);
+  assert.equal(evaluateContractFit(firestore, buildTaskState("SQL migrations")).excluded, true);
+  assert.equal(evaluateContractFit(firestore, buildTaskState("SQL and unrelated migrations")).excluded, false);
+  assert.equal(evaluateContractFit(firestore, buildTaskState("migrations for SQL")).excluded, false);
+});
+
+test("Programming identifiers that coincide with Object properties are ordinary query terms", () => {
+  const idx = JSON.parse('{"docs":[{"id":"sample","len":4}],"postings":{}}');
+  for (const word of ["constructor", "__proto__"]) {
+    assert.ok(tokenize(word, { expandArabic: true }).includes(word));
+    assert.deepEqual(rankCapabilities(word, idx), []);
+    assert.doesNotThrow(() => matchCapabilities("راجع " + word, { bm25Index: idx }));
+  }
+});
+
+test("A strong contract trigger survives the large-corpus weak lexical hit filter", () => {
+  const docs = Array.from({ length: 55 }, (_, n) => ({ id: "tool-" + n, len: 8 }));
+  docs[0].contract = { triggers: { keywords: ["magenta lantern"] } };
+  const idx = { docs, docCount: docs.length, postings: { lantern: [0, 1] } };
+  const hits = rankCapabilities("repair magenta lantern", idx, { allowNgramFallback: false });
+  assert.equal(hits[0]?.id, "tool-0");
+});
+
+test("Targeted up previews, validates every target before writing and leaves other adapters untouched on undo", (t) => {
+  const { home, cli } = isolatedSetup(t);
+  const other = path.join(home, ".claude", "skills", "search-first", "hook");
+  fs.mkdirSync(other, { recursive: true });
+  const sentinel = path.join(other, "skill-index.json");
+  fs.writeFileSync(sentinel, '{"docs":[],"docCount":0}');
+  const before = fs.readFileSync(sentinel);
+  const targets = ["--agent", "codex", "--agent=cursor"];
+  const dry = cli(["up", ...targets, "--dry-run"]);
+  assert.match(dry, /codex \(Tier C\)/);
+  assert.match(dry, /cursor \(Tier B\)/);
+  assert.doesNotMatch(dry, /claude-code/);
+  cli(["up", "--agent", "codex", "--agent", "typo"], 1);
+  cli(["install", "--agent"], 1);
+  assert.deepEqual(fs.readdirSync(home), [".claude"]);
+  const rules = path.join(home, ".codex", "AGENTS.md");
+  fs.mkdirSync(path.dirname(rules));
+  const original = Buffer.from("# User instructions\r\nKeep these bytes.\r\n");
+  fs.writeFileSync(rules, original);
+  cli(["up", ...targets]);
+  cli(["up", ...targets]);
+  assert.match(cli(["doctor", ...targets]), /OK\s+\| bm25-index/);
+  assert.equal(fs.readFileSync(rules, "utf8").split("<!-- search-first:standing-rule -->").length, 3);
+  assert.ok(fs.existsSync(path.join(home, ".cursor", "mcp.json")));
+  assert.ok(fs.existsSync(path.join(home, ".agents", "skills", "search-first", "hook", "skill-index.json")));
+  assert.deepEqual(fs.readFileSync(sentinel), before);
+  cli(["undo", "--yes"]);
+  assert.deepEqual(fs.readFileSync(rules), original);
+  assert.deepEqual(fs.readFileSync(sentinel), before);
+  assert.equal(fs.existsSync(path.join(home, ".cursor")), false);
+});
+
+test("Windsurf and Gemini CLI work as the only installed adapter, even with SEARCH_FIRST_HOME separate from HOME", (t) => {
+  const { home, cwd, cli, env } = isolatedSetup(t);
+  for (const agent of ["windsurf", "gemini-cli"]) {
+    const options = { env: { ...env, HOME: cwd, USERPROFILE: cwd } };
+    cli(["up", "--agent", agent], 0, options);
+    assert.ok(JSON.parse(cli(["status"], 0, options)).totalCapabilities >= 1);
+    assert.match(cli(["read", "search-first", "--section", "capsule"], 0, options), /\[CONTRACT\]/);
+    cli(["undo", "--yes"], 0, options);
+    assert.deepEqual(fs.readdirSync(home), []);
+  }
+});
+
+test("Installation and project init copy packaged skill files only, without local state from a development checkout", (t) => {
+  const { home, cwd } = isolatedSetup(t);
+  const fakeRepo = path.join(cwd, "source");
+  const src = path.join(fakeRepo, "skills", "search-first");
+  fs.mkdirSync(path.join(src, "hook"), { recursive: true });
+  fs.writeFileSync(path.join(src, "SKILL.md"), "# Test");
+  fs.writeFileSync(path.join(src, "hook", "skill-rules.json"), "{}");
+  for (const name of ["approvals.json", "audit-events.jsonl", "outcomes.jsonl", "feedback-evals.json"]) {
+    fs.writeFileSync(path.join(src, "hook", name), "private");
+  }
+  installAll({ repoRoot: fakeRepo, homeDir: home, onlyAgents: ["codex"] });
+  initProject({ repoRoot: fakeRepo, targetDir: cwd });
+  for (const dir of [home, cwd]) {
+    const files = fs.readdirSync(path.join(dir, ".agents", "skills", "search-first", "hook"));
+    assert.deepEqual(files.filter((f) => f !== ".gitignore"), ["skill-rules.json"]);
+  }
+});
+
+test("CLI run keeps argv boundaries, forwards --data-dir after --, and records actual exit codes", (t) => {
+  const { cwd, cli, env } = isolatedSetup(t);
+  const data = path.join(cwd, "audit");
+  const options = { env: { ...env, SEARCH_FIRST_DATA_DIR: data } };
+  const argv = ["a b", "literal & value", "a'b", "--data-dir", "child-only", ""];
+  const result = cli(["run", "--session", "argv", "--", process.execPath, "-e",
+    "console.log(JSON.stringify(process.argv.slice(1)))", "--", ...argv], 0, options);
+  assert.deepEqual(JSON.parse(result), argv);
+  cli(["run", "--session", "fail", "--", process.execPath, "-e", "process.exit(7)"], 7, options);
+  const failed = JSON.parse(cli(["verify-evidence", "--receipt", "--session", "fail"], 1, options));
+  assert.equal(failed.receipt.failedCommands[0].exitCode, 7);
+  assert.equal(failed.complete, false);
+  assert.equal(fs.existsSync(path.join(cwd, "child-only")), false);
+});
+
+test("Observed skill reads and exact successful commands are required in the same CLI session and in order", (t) => {
+  const { home, cwd, cli } = isolatedSetup(t);
+  const dir = path.join(home, ".agents", "skills", "demo");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "SKILL.md"), "---\nname: demo\ndescription: Verify an example.\n---\n# Demo\n- Run unit tests.\n");
+  fs.writeFileSync(path.join(cwd, "demo.test.mjs"), 'import test from "node:test"; test("example", () => {});');
+  cli(["up", "--agent", "codex"]);
+  const session = ["--session", "one"];
+  const required = ["verify-evidence", ...session, "--receipt", "--require-skill", "demo", "--require-command", "node --test"];
+  const run = ["run", ...session, "--", "node", "--test"];
+  cli(["search", "demo", ...session]);
+  cli(["read", "demo", "--session", "other"]);
+  cli(run);
+  const manual = JSON.parse(cli([...required, "--record", "skill_read:demo:true"], 2));
+  assert.deepEqual(manual.receipt.skillsRead, []);
+  assert.deepEqual(manual.receipt.missingSkills, ["demo"]);
+  assert.equal(manual.complete, false);
+  cli(["read", "demo", ...session, "--offset", "5000"], 1);
+  cli(["read", "demo", ...session, "--section", "verification"], 1);
+  assert.deepEqual(JSON.parse(cli(required, 2)).receipt.skillsRead, []);
+  cli(["read", "demo", ...session, "--section", "capsule"]);
+  const stale = JSON.parse(cli(required, 2));
+  assert.deepEqual(stale.receipt.skillsRead, ["demo"]);
+  assert.deepEqual(stale.receipt.missingCommands, ["node --test"]);
+  cli(run);
+  const pass = JSON.parse(cli(required));
+  assert.equal(pass.complete, true);
+  assert.equal(pass.receipt.verified, true);
+  assert.deepEqual(pass.receipt.missingCommands, []);
+  const unscoped = JSON.parse(cli(["verify-evidence", "--require-skill", "demo", "--require-command", "node --test"], 2));
+  assert.deepEqual(unscoped.receipt.skillsRead, []);
+  assert.deepEqual(unscoped.receipt.commands, []);
+  const unknown = JSON.parse(cli([...required, "--skills", "no-such-skill"], 2));
+  assert.equal(unknown.complete, false);
+  assert.deepEqual(unknown.unverifiableContracts, ["no-such-skill"]);
+  assert.match(cli([...required, "--markdown"]), /Skills read\s+- demo/);
+  assert.deepEqual(JSON.parse(cli([...required, "--require-command", "node"], 2)).receipt.missingCommands, ["node"]);
+  assert.deepEqual(JSON.parse(cli([...required, "--require-skill", "absent"], 2)).receipt.missingSkills, ["absent"]);
+  assert.deepEqual(JSON.parse(cli([...required, "--cwd", home], 2)).receipt.skillsRead, []);
+  cli(["verify-evidence", "--require-skill"], 1);
+  cli(["verify-evidence", "--require-command"], 1);
+  cli(["verify-evidence", "--session"], 1);
+});
+
+test("Observed reads via MCP batch return only delivered content and verify the router without a project SKILL.md", (t) => {
+  const { home, cwd, cli } = isolatedSetup(t);
+  cli(["up", "--agent", "codex"]);
+  const rpc = createMcpHandler({ homeDir: home, defaultCwd: cwd });
+  const call = (name, args) => rpc({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }).result;
+  const session_id = "example";
+  const verify = (args) => JSON.parse(call("verify_completion", { session_id, ...args }).content[0].text);
+  const required = { required_skills: ["search-first"], required_commands: ["node --version"] };
+  const fake = verify({ ...required, record_evidence: { type: "skill_read", ref: "search-first", ok: true } });
+  assert.deepEqual(fake.receipt.missingSkills, ["search-first"]);
+  const loaded = call("get_skill_instructions", { skill_ids: ["search-first", "no-such-skill", "search-first"], session_id });
+  assert.match(loaded.content[0].text, /NOT FOUND/);
+  const pending = verify(required);
+  assert.equal(pending.complete, false);
+  assert.deepEqual(pending.receipt.skillsRead, ["search-first"]);
+  assert.equal(pending.contractResults[0].checks.find((c) => c.type === "skill_read").status, "pass");
+  assert.equal(pending.contractResults[0].status, "unverifiable");
+  cli(["run", "--session", session_id, "--", "node", "--version"]);
+  const passed = verify({ ...required, attestations: { "loadout-announced": "Skills used: search-first" } });
+  assert.equal(passed.complete, true);
+  assert.equal(passed.receipt.status, "pass");
+  assert.equal(passed.contractResults[0].status, "pass");
+  assert.deepEqual(verify({ ...required, session_id: "other" }).receipt.skillsRead, []);
+  const check = ["verify-contract", "search-first", "--json", "--session"];
+  assert.equal(JSON.parse(cli([...check, session_id])).status, "pass");
+  assert.equal(JSON.parse(cli([...check, "other"], 2)).status, "unverifiable");
+});
+
+test("Read evidence from Claude Code and Antigravity ignores edits, failed reads and missing files", (t) => {
+  const { home, cwd, env } = isolatedSetup(t);
+  const agents = ["claude-code", "antigravity"];
+  installAll({ repoRoot: REPO_ROOT, homeDir: home, onlyAgents: agents });
+  for (const agent of detectAgents(home)) {
+    const skill = path.join(agent.skillsDir, "demo", "SKILL.md");
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    fs.writeFileSync(skill, "---\nname: demo\n---\n# Demo");
+    const hook = path.join(agent.hooksDir, "search_first_post_tool_use.mjs");
+    const audit = path.join(agent.skillsDir, "search-first", "hook", "audit-events.jsonl");
+    const sessionId = "test-" + agent.id;
+    const read = agent.id === "claude-code" ? "Read" : "read_file";
+    const post = (tool, file, response = {}) => execFileSync(process.execPath, [hook], {
+      cwd, env, input: JSON.stringify({ sessionId, cwd, tool_name: tool, tool_input: { file_path: file }, tool_response: response })
+    });
+    const reads = () => verifyCompletionEvidence(audit, { sessionId, cwd, includeReceipt: true }).receipt.skillsRead;
+    post("Edit", skill);
+    post(read, skill, { is_error: true });
+    post(read, path.join(agent.skillsDir, "absent", "SKILL.md"));
+    assert.deepEqual(reads(), []);
+    post(read, skill);
+    assert.deepEqual(reads(), ["demo"]);
+  }
+});
+
+test("Engine evidence cannot come from manual command claims, expired events or another project", (t) => {
+  const { home, cwd } = isolatedSetup(t);
+  const auditPath = path.join(home, "audit.jsonl");
+  const opts = { auditPath, sessionId: "one", cwd };
+  const skill = { id: "example", contract: { verify: [{ kind: "engine", type: "command_exit_0", command: "node --test", id: "check" }] } };
+  recordCompletionEvidence(auditPath, { ...opts, type: "command_exec", ref: "example:check", ok: true });
+  appendAuditEvent(auditPath, {
+    event: "tool_command", command: "node --test", exitCode: 0, sessionId: "one", cwd, ts: "2000-01-01T00:00:00Z"
+  });
+  const command = { sessionId: "one", toolName: "Bash", command: "node --test", exitCode: 0 };
+  recordToolObservation(auditPath, { ...command, cwd: home });
+  const verify = () => verifySkillContract(skill, opts).status;
+  assert.equal(verify(), "unverifiable");
+  recordToolObservation(auditPath, { ...command, cwd });
+  assert.equal(verify(), "pass");
+  recordToolObservation(auditPath, { ...command, cwd, exitCode: 1 });
+  assert.equal(verify(), "fail");
+});
+
+test("CLI run executes Windows .cmd/.bat shims while preserving exact argv boundaries and metacharacters", (t) => {
+  const { cwd, cli, env } = isolatedSetup(t);
+  const binDir = path.join(cwd, "bin-shims");
+  const dataDir = path.join(cwd, "audit-data");
+  fs.mkdirSync(binDir, { recursive: true });
+  const echoJs = path.join(cwd, "echo-args.mjs");
+  fs.writeFileSync(echoJs, "console.log(JSON.stringify(process.argv.slice(2)));\n", "utf8");
+  const trickyArgs = ["a b", "literal & value", "a'b", "%TEMP%", "a|b", "--data-dir", "child-only", ""];
+  const shimEnv = {
+    ...env,
+    PATH: `${binDir}${path.delimiter}${env.PATH || env.Path || ""}`,
+    SEARCH_FIRST_DATA_DIR: dataDir
+  };
+
+  if (process.platform === "win32") {
+    fs.writeFileSync(
+      path.join(binDir, "shim-tool.cmd"),
+      `@echo off\r\n"${process.execPath}" "${echoJs}" %*\r\n`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(cwd, "local-shim.cmd"),
+      `@echo off\r\n"${process.execPath}" "${echoJs}" %*\r\n`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(binDir, "fail-shim.cmd"),
+      "@echo off\r\nexit /b 5\r\n",
+      "utf8"
+    );
+    const localOut = cli(["run", "--session", "win-local", "--", ".\\local-shim.cmd", ...trickyArgs], 0, { env: shimEnv });
+    assert.deepEqual(JSON.parse(localOut), trickyArgs);
+  } else {
+    const posixShim = path.join(binDir, "shim-tool");
+    fs.writeFileSync(
+      posixShim,
+      `#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\n`,
+      "utf8"
+    );
+    fs.chmodSync(posixShim, 0o755);
+    const failShim = path.join(binDir, "fail-shim");
+    fs.writeFileSync(failShim, "#!/bin/sh\nexit 5\n", "utf8");
+    fs.chmodSync(failShim, 0o755);
+  }
+
+  const out = cli(["run", "--session", "win-shim", "--", "shim-tool", ...trickyArgs], 0, { env: shimEnv });
+  assert.deepEqual(JSON.parse(out), trickyArgs);
+  assert.equal(fs.existsSync(path.join(cwd, "child-only")), false);
+  cli(["run", "--session", "win-fail", "--", "fail-shim"], 5, { env: shimEnv });
+  const failed = JSON.parse(cli(["verify-evidence", "--receipt", "--session", "win-fail"], 1, { env: shimEnv }));
+  assert.equal(failed.receipt.failedCommands[0].exitCode, 5);
+});
+
+test("Unscoped verify_completion and verify-evidence auto-scope to latest Tier A host-hook session without mixing older hook tabs or named CLI sessions", (t) => {
+  const { home, cwd } = isolatedSetup(t);
+  const auditPath = path.join(home, "audit.jsonl");
+
+  // Only named CLI session exists -> unscoped must stay unverified and exclude it
+  recordCompletionEvidence(auditPath, { type: "skill_read", source: "skill-loader", ref: "cli-skill", sessionId: "cli-named", cwd });
+  recordToolObservation(auditPath, { toolName: "cli_run", command: "npm test", exitCode: 0, sessionId: "cli-named", cwd, source: "cli-runner" });
+  const onlyCli = verifyCompletionEvidence(auditPath, { cwd, includeReceipt: true });
+  assert.deepEqual(onlyCli.receipt.skillsRead, []);
+  assert.equal(onlyCli.receipt.status, "unverified");
+
+  // Older Tier A host-hook tab in same cwd
+  recordCompletionEvidence(auditPath, { type: "skill_read", source: "claude-code-hook", ref: "old-skill", sessionId: "uuid-old", cwd });
+  recordToolObservation(auditPath, { toolName: "Bash", command: "npm test", exitCode: 0, sessionId: "uuid-old", cwd, source: "claude-code-hook" });
+
+  // Latest Tier A host-hook session (simulate backslash / case difference on Windows)
+  const storedCwd = process.platform === "win32" ? cwd.replace(/\//g, "\\").toLowerCase() : cwd;
+  recordCompletionEvidence(auditPath, { type: "skill_read", source: "claude-code-hook", ref: "active-skill", sessionId: "uuid-active", cwd: storedCwd });
+  recordToolObservation(auditPath, { toolName: "Bash", command: "node --test", exitCode: 0, sessionId: "uuid-active", cwd: storedCwd, source: "claude-code-hook" });
+
+  const res = verifyCompletionEvidence(auditPath, {
+    cwd,
+    includeReceipt: true,
+    requiredSkills: ["active-skill"],
+    expectedChecks: ["node --test"]
+  });
+  assert.equal(res.complete, true);
+  assert.equal(res.receipt.status, "pass");
+  assert.deepEqual(res.receipt.skillsRead, ["active-skill"]);
 });

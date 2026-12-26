@@ -98,7 +98,7 @@ export function resolveNodeExecutable() {
   return exec && fs.existsSync(exec) ? exec.replace(/\\/g, "/") : "node";
 }
 
-export function detectAgents(homeDir = os.homedir(), { fallbackUnknownToTierC = false } = {}) {
+export function detectAgents(homeDir = os.homedir(), { fallbackUnknownToTierC = false, onlyAgents = null } = {}) {
   const clineDocs = path.join(homeDir, "Documents", "Cline");
   const clineDot = path.join(homeDir, ".cline");
   const agConfigDir = path.join(homeDir, ".gemini", "config");
@@ -190,36 +190,22 @@ export function detectAgents(homeDir = os.homedir(), { fallbackUnknownToTierC = 
       rulesFile: path.join(homeDir, ".config", "opencode", "AGENTS.md")
     }
   ];
-  const matched = candidates.filter((a) => fs.existsSync(a.marker));
-  if (matched.length === 0 && fallbackUnknownToTierC && homeDir && fs.existsSync(homeDir)) {
-    return [
-      {
-        id: "generic-tier-c",
-        tier: "C",
-        marker: homeDir,
-        skillsDir: path.join(homeDir, ".agents", "skills"),
-        rulesFile: path.join(homeDir, "AGENTS.md"),
-        isFallback: true
-      }
-    ];
+  const fallback = {
+    id: "generic-tier-c",
+    tier: "C",
+    marker: homeDir,
+    skillsDir: path.join(homeDir, ".agents", "skills"),
+    rulesFile: path.join(homeDir, "AGENTS.md"),
+    isFallback: true
+  };
+  // An explicit target also works before the host's first launch.
+  if (onlyAgents?.length) {
+    return [...candidates, fallback].filter((a) => onlyAgents.includes(a.id));
   }
+  const matched = candidates.filter((a) => fs.existsSync(a.marker));
+  if (!matched.length && fallbackUnknownToTierC && homeDir && fs.existsSync(homeDir)) return [fallback];
   return matched;
 }
-
-const RUNTIME_STATE_FILES = new Set([
-  "skill-index.json",
-  "skill-paths.json",
-  "learned-rules.json",
-  "usage-memory.json",
-  "last-turn.json",
-  "turn-cache.json",
-  "session-memory.json",
-  "trusted-workspaces.json",
-  "telemetry.json",
-  "backups",
-  "sync.lock",
-  "t2-state.json"
-]);
 
 function stripJsoncSafe(raw) {
   // Strip block comments, line comments outside strings, and trailing commas before } or ]
@@ -281,14 +267,13 @@ export function readConfigJsonSafe(filePath) {
   }
 }
 
-function copyDirRecursive(src, dst) {
-  fs.mkdirSync(dst, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (RUNTIME_STATE_FILES.has(entry.name) || entry.name.endsWith(".tmp")) continue;
-    const s = path.join(src, entry.name);
-    const d = path.join(dst, entry.name);
-    if (entry.isDirectory()) copyDirRecursive(s, d);
-    else fs.copyFileSync(s, d);
+function copySkillBundle(src, dst) {
+  // Only the published skill files belong in another agent or team project.
+  // A development checkout can also contain local audit logs, pins and approvals.
+  for (const file of ["SKILL.md", "hook/skill-rules.json"]) {
+    const target = path.join(dst, file);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(src, file), target);
   }
 }
 
@@ -439,10 +424,7 @@ export function installAll({
   useAbsoluteNode = true,
   fallbackUnknownToTierC = false
 } = {}) {
-  let agents = detectAgents(homeDir, { fallbackUnknownToTierC });
-  if (onlyAgents && onlyAgents.length > 0) {
-    agents = agents.filter((a) => onlyAgents.includes(a.id));
-  }
+  const agents = detectAgents(homeDir, { fallbackUnknownToTierC, onlyAgents });
   const actions = [];
   const skillSrc = path.join(repoRoot, "skills", "search-first");
   const nodeBin = useAbsoluteNode ? resolveNodeExecutable() : "node";
@@ -508,7 +490,7 @@ export function installAll({
       if (agent.settingsJson) recordPreInstallFile(agent.settingsJson);
       if (agent.mcpJson) recordPreInstallFile(agent.mcpJson);
 
-      copyDirRecursive(skillSrc, skillDst);
+      copySkillBundle(skillSrc, skillDst);
       const engineDst = bundleEngine(repoRoot, skillDst);
       actions.push(`[${agent.id}] engine -> ${engineDst}`);
 
@@ -717,7 +699,7 @@ export function initProject({ repoRoot, targetDir = process.cwd(), dryRun = fals
   ];
 
   if (!dryRun) {
-    copyDirRecursive(skillSrc, skillDst);
+    copySkillBundle(skillSrc, skillDst);
     bundleEngine(repoRoot, skillDst);
     // Self-protecting hook/.gitignore prevents team Git repos from ever committing local runtime state!
     const hookGitignore = path.join(skillDst, "hook", ".gitignore");
@@ -733,16 +715,9 @@ export function initProject({ repoRoot, targetDir = process.cwd(), dryRun = fals
 
 export function uninstallAll({ homeDir = os.homedir(), dryRun = false, exactRestoreNewFiles = false } = {}) {
   const manifest = loadInstallManifest(homeDir);
-  const detected = detectAgents(homeDir);
-  const agentMap = new Map(detected.map((a) => [a.id, a]));
-  if (Array.isArray(manifest?.installedAgents)) {
-    for (const snapAgent of manifest.installedAgents) {
-      if (snapAgent?.id && !agentMap.has(snapAgent.id)) {
-        agentMap.set(snapAgent.id, snapAgent);
-      }
-    }
-  }
-  const agents = [...agentMap.values()];
+  // A targeted installation owns only the adapters in its manifest.
+  const onlyAgents = manifest?.installedAgents?.map((agent) => agent.id);
+  const agents = detectAgents(homeDir, { onlyAgents });
   const actions = [];
 
   const restoreFileFromManifest = (filePath, fallbackFn) => {
