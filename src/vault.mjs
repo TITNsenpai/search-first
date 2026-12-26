@@ -268,6 +268,10 @@ function listPluginSkillFiles(pluginsRoot, { configJsonPath = null, includeDisab
       if (disabled.has(pEntry.name)) continue;
       const pluginDir = path.join(pluginsRoot, pEntry.name);
       const skillsSub = path.join(pluginDir, "skills");
+      const rootSkill = loadSingleSkillDir(skillsSub);
+      if (rootSkill) {
+        pushItem({ ...rootSkill, slug: pEntry.name }, pEntry.name);
+      }
       for (const s of listSkillDirs(skillsSub)) {
         pushItem(s, pEntry.name);
       }

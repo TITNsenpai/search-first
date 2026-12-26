@@ -25,6 +25,7 @@
     "evals/benchmark.json",
     "evals/holdout.json",
     "evals/holdout_v2.json",
+    "evals/holdout_v3.json",
     "evals/activation-bench.json",
     "evals/run-activation-bench.mjs",
     "evals/fixtures/",

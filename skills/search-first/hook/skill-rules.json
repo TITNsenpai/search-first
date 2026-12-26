@@ -116,7 +116,8 @@
         "keywords": ["انشر", "publish", "deploy"],
         "intent_patterns": [
           "(انشر|نشر|شارك)[^\n]{0,140}?(بوست(?!ر)|منشور|موقع|حزمه)",
-          "\\b(publish|deploy)\\b[^\n]{0,140}?\\b(post|package|production|prod|npm)\\b"
+          "\\b(publish|deploy)\\b[^\n]{0,140}?\\b(post|package|production|prod|npm)\\b",
+          "\\b(?:gh\\s+release\\s+create|twine\\s+upload|cargo\\s+publish)\\b"
         ]
       }
     },
@@ -239,7 +240,7 @@
       "triggers": {
         "keywords": [
           "debug", "bug", "error", "depurar", "typeerror", "referenceerror", "syntaxerror", "rangeerror",
-          "stacktrace", "traceback", "ديباج", "خطأ برمجي", "مشكلة في الكود", "بيطلع ايرور"
+          "stacktrace", "traceback", "memory leak", "byekrash", "ديباج", "خطأ برمجي", "مشكلة في الكود", "بيطلع ايرور"
         ],
         "intent_patterns": [
           "(حل|صلح|اكتشف)[^\n]{0,140}?(مشكله|خطا|باج|عطل|ايرور)",
@@ -304,9 +305,9 @@
       "triggers": {
         "keywords": ["writing-skills", "skill-creator", "تطوير مهارة", "انشاء مهارة", "المهاره محتاجه شغل"],
         "intent_patterns": [
-          "(طور|صلح|انشئ|اعمل|حسن|ظبط)[^\n]{0,140}?(مهاره|المهاره|سكيل)",
+          "(طور|صلح|انشئ|اعمل|حسن|ظبط|اكتب|ابني|صمم)[^\n]{0,140}?(مهاره|المهاره|سكيل)",
           "(مهاره|المهاره|سكيل)[^\n]{0,140}?(شغل|تطوير|تحسين|ناقصه|مشاكل)",
-          "\\b(create|develop|improve|upgrade|fix)\\b[^\n]{0,140}?\\b(skill|skill\\.md)\\b"
+          "\\b(create|develop|improve|upgrade|fix|write|author|draft)\\b[^\n]{0,140}?\\b(skill|skill\\.md)\\b"
         ]
       }
     },
@@ -485,10 +486,26 @@
       "priority": 9,
       "reason": "Write failing unit or integration tests first before implementing production code (TDD)",
       "triggers": {
-        "keywords": ["tdd", "test-driven", "test driven", "failing test first"],
+        "keywords": ["tdd", "test-driven", "test driven", "failing test first", "اختبار فاشل"],
         "intent_patterns": [
           "\\b(write|add|create)\\b[^\n]{0,80}?\\b(unit|integration|failing)?\\s*tests?\\s+(first|before)\\b",
-          "\\b(tdd|test[- ]driven)\\b"
+          "\\b(tdd|test[- ]driven)\\b",
+          "(?:اختبار|تست)[^\n]{0,60}?(?:فاشل|الاول|قبل)"
+        ]
+      }
+    },
+    {
+      "id": "verification-before-completion",
+      "kind": "skill",
+      "level": "SUGGEST",
+      "priority": 9,
+      "reason": "Run verification commands and collect real evidence before claiming a task is complete",
+      "triggers": {
+        "keywords": ["verification-before-completion", "verify before claiming"],
+        "intent_patterns": [
+          "(?:اتاكد|تحقق)[^\n]{0,100}?(?:اختبار|اختبارات|تست|دليل)",
+          "(?:قبل ما تقول)[^\n]{0,80}?(?:خلصت|تمام|اتاكد|دليل)",
+          "\\bverify\\b[^\n]{0,80}?\\bbefore\\s+claiming\\b"
         ]
       }
     },

@@ -502,16 +502,22 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
     return [];
   }
   const addedNames = [];
+  const targets = [];
+  if (scope === "plugin" && fs.existsSync(path.join(dirPath, "SKILL.md"))) {
+    targets.push({ entryName: prefix || path.basename(dirPath), candidateFile: path.join(dirPath, "SKILL.md") });
+  }
   for (const entry of entries) {
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-    const candidateFile = path.join(dirPath, entry.name, "SKILL.md");
+    targets.push({ entryName: entry.name, candidateFile: path.join(dirPath, entry.name, "SKILL.md") });
+  }
+  for (const { entryName, candidateFile } of targets) {
     // Enforce realpath containment so symlinked SKILL.md files cannot read outside dirPath!
     const safeFile = resolveSafeSkillPath(candidateFile, [dirPath]);
     if (!safeFile) continue;
     try {
       const raw = fs.readFileSync(safeFile, "utf8");
       const fm = parseFrontmatter(raw.slice(0, 4096));
-      const baseName = sanitizeSkillId(fm.name || entry.name, entry.name);
+      const baseName = sanitizeSkillId(fm.name || entryName, entryName);
       if (!baseName) continue;
       const description = sanitizeUntrustedSkillText(fm.description || "", { maxChars: 300 });
 
@@ -551,7 +557,7 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
       if (fp) seenFingerprints.add(fp);
       addedNames.push(baseName);
 
-      const quality = computeSkillQualityScore(raw, fm, path.join(dirPath, entry.name));
+      const quality = computeSkillQualityScore(raw, fm, path.dirname(safeFile));
       const combinedTags = [...new Set([...(fm.tags || []), ...recoveredTags])]
         .map((t) => sanitizeUntrustedSkillText(t, { maxChars: 60 }))
         .filter(Boolean)
@@ -559,7 +565,7 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
       const tagText = combinedTags.length > 0 ? combinedTags.join(" ").replace(/[_-]+/g, " ") : "";
       const pluginFolderTokens =
         scope === "plugin" && prefix
-          ? `${prefix.replace(/[_-]+/g, " ")} ${entry.name.replace(/[_-]+/g, " ")} ${pluginMetaText}`.trim()
+          ? `${prefix.replace(/[_-]+/g, " ")} ${entryName.replace(/[_-]+/g, " ")} ${pluginMetaText}`.trim()
           : prefix;
       const contractParsed = parseSkillContract(raw, { skillId: id, filePath: safeFile });
       const contractTriggerText =
@@ -597,7 +603,7 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
         contractVersion: contractParsed.hasContract && contractParsed.valid ? contractParsed.contract.version : undefined,
         idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
         description: compactSummary(description, 92),
-        path: scope === "workspace" ? `.agents/skills/${entry.name}/SKILL.md` : encodeCompactPath(candidateFile, homeDir, { isSkill: true }),
+        path: scope === "workspace" ? `.agents/skills/${entryName}/SKILL.md` : encodeCompactPath(candidateFile, homeDir, { isSkill: true }),
         tokens: tokenize(textForIndex, { forIndex: true }),
         concepts: computeConceptProfile(textForIndex),
         simhash: computeLatinSimHash(`${id} ${indexDescription.slice(0, 120)}`)
