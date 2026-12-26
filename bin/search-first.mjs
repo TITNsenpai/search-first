@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * search-first v15.2.0 CLI
- * Commands: up | undo | contract | verify-contract | verify-evidence | run | t2 | prove | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
+ * search-first v16.0.0 CLI
+ * Commands: up | undo | contract | verify-contract | verify-evidence | run | sandbox | workflow | project | usage | quality | costs | dashboard | t2 | prove | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
  */
 
 import fs from "fs";
@@ -65,7 +65,7 @@ const cmd = rawCliArgs[0];
 const args = [];
 let explicitDataDir = process.env.SEARCH_FIRST_DATA_DIR || null;
 for (let i = 1; i < rawCliArgs.length; i++) {
-  if (cmd === "run" && rawCliArgs[i] === "--") {
+  if (["run", "sandbox"].includes(cmd) && rawCliArgs[i] === "--") {
     args.push(...rawCliArgs.slice(i));
     break;
   }
@@ -91,7 +91,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const REPO_HOOK_DIR = path.join(REPO_ROOT, "skills", "search-first", "hook");
 const LIVE_HOOK_DIR = resolveDataPaths({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir });
-const HOOK_DIR = explicitDataDir || (fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : REPO_HOOK_DIR);
+const HOOK_DIR = explicitDataDir || (fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : path.join(ACTIVE_HOME, ".search-first"));
 const RULES_PATH = fs.existsSync(path.join(HOOK_DIR, "skill-rules.json"))
   ? path.join(HOOK_DIR, "skill-rules.json")
   : path.join(REPO_HOOK_DIR, "skill-rules.json");
@@ -238,7 +238,16 @@ Quickest Start (One Command):
   search-first up [--agent <id>] [--dry-run]   Preview, install, index and check selected agents (default: auto-detect)
                                          Repeat --agent to select multiple targets, e.g. --agent codex --agent cursor
   search-first search "<keywords>"       CLI capability scout (--session <id>, --role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
-  search-first read <id|path>...         CLI SKILL.md loader (single or batch; --session <id> --section capsule|core|verification|full --offset N --max-chars N)
+  search-first read <id|path>...         --section auto|capsule|core|verification|full --budget N --session ID --json --known-key KEY
+  search-first search "..." --lean       Minimal shortlist with confidence and possible gaps
+  search-first workflow plan "goal" [--role query] [--skill id] --session ID
+  search-first workflow check id... | next | verify --require-command "..." | fail | choose id | status
+  search-first project show | prefer ID | avoid ID | forget ID
+  search-first usage record --session ID --skill ID --model ID --input N --output N [--cost USD]
+  search-first quality | costs | dashboard --out report.html
+  search-first eval --offline
+  search-first sandbox [--input file] -- program args...
+  search-first verify-contract <id> --sandbox [--input file]
   search-first contract lint [--dir <path>] [--strict] [--json]
                                          Validate skill contracts, verify items & anti-trigger coverage
   search-first contract draft <skill|path> [--json]
@@ -302,13 +311,9 @@ function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = f
   const fastPaths = buildFastPathMap(index, { homeDir });
   const payload = JSON.stringify(index);
   const fastPayload = JSON.stringify(fastPaths);
-  const shouldWriteRepoHook = !onlyAgents && !process.env.SEARCH_FIRST_HOME && !explicitDataDir;
-  if (shouldWriteRepoHook) {
-    writeAtomicSecure(path.join(REPO_HOOK_DIR, "skill-index.json"), payload);
-    writeAtomicSecure(path.join(REPO_HOOK_DIR, "skill-paths.json"), fastPayload);
-  } else if (explicitDataDir) {
-    writeAtomicSecure(path.join(explicitDataDir, "skill-index.json"), payload);
-    writeAtomicSecure(path.join(explicitDataDir, "skill-paths.json"), fastPayload);
+  if (explicitDataDir || (!onlyAgents && cmd === "sync")) {
+    writeAtomicSecure(path.join(HOOK_DIR, "skill-index.json"), payload);
+    writeAtomicSecure(path.join(HOOK_DIR, "skill-paths.json"), fastPayload);
   }
   const kb = (Buffer.byteLength(payload, "utf8") / 1024).toFixed(1);
   const fastKb = (Buffer.byteLength(fastPayload, "utf8") / 1024).toFixed(1);
@@ -347,7 +352,15 @@ function parseAgentTargets() {
 
 const onlyAgents = ["up", "install", "doctor"].includes(cmd) ? parseAgentTargets() : null;
 
-if (cmd === "up") {
+if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"].includes(cmd) || (cmd === "eval" && args.includes("--offline"))) {
+  try {
+    const { runExtension } = await import("../src/commands.mjs");
+    process.exitCode = runExtension(cmd, args, { dir: HOOK_DIR, homeDir: ACTIVE_HOME, cwd: process.cwd(), repo: REPO_ROOT });
+  } catch (err) {
+    console.error(err.message);
+    process.exitCode = 1;
+  }
+} else if (cmd === "up") {
   const dryRun = args.includes("--dry-run") || args.includes("--preview");
   console.log("1/4 Previewing installation plan (read-only; user skills are never moved or edited)...");
   const preview = installAll({
@@ -496,7 +509,7 @@ if (cmd === "up") {
   const feedbackCases = noFeedback ? [] : loadFeedbackEvalCases(FEEDBACK_EVAL_PATH);
   const rulesConfig = loadJsonSafe(RULES_PATH);
   const bm25Index = loadJsonSafe(INDEX_PATH);
-  const outcomeEvents = readOutcomeEvents(OUTCOMES_PATH);
+  const outcomeEvents = readOutcomeEvents(OUTCOMES_PATH, { cwd: process.cwd() });
   const latencies = [];
 
   const runSuiteCases = (suiteCases) => {
@@ -595,7 +608,7 @@ if (cmd === "up") {
   const learned = learnFromMiss(LEARNED_PATH, rawPrompt, expected);
   const fbCase = recordCorrectionEvalCase(FEEDBACK_EVAL_PATH, { prompt: rawPrompt, wrongPick, correctPick: expected });
   if (wrongPick) {
-    recordOutcomeEvent(OUTCOMES_PATH, { skillId: wrongPick, outcome: "correction", correctedTo: expected, source: "cli-miss" });
+    recordOutcomeEvent(OUTCOMES_PATH, { cwd: process.cwd(), skillId: wrongPick, outcome: "correction", correctedTo: expected, source: "cli-miss" });
   }
   for (const agent of detectAgents()) {
     const installedHookDir = path.join(agent.skillsDir, "search-first", "hook");
@@ -656,7 +669,7 @@ if (cmd === "up") {
   }
   process.exit(report.remainingBrokenCount === 0 ? 0 : 1);
 } else if (cmd === "mcp") {
-  startMcpStdioServer({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir });
+  startMcpStdioServer({ homeDir: ACTIVE_HOME, dataDir: HOOK_DIR });
 } else if (cmd === "dedup") {
   const minIdx = args.indexOf("--min-size");
   const minClusterSize = minIdx >= 0 ? Math.max(2, Number(args[minIdx + 1]) || 3) : 3;
@@ -719,7 +732,7 @@ if (cmd === "up") {
   const skIdx = args.indexOf("--skill-kind");
   const profIdx = args.indexOf("--profile");
   const kind = kindIdx >= 0 ? args[kindIdx + 1] : "all";
-  const limit = limIdx >= 0 ? Number(args[limIdx + 1]) || 8 : 8;
+  const limit = limIdx >= 0 ? Number(args[limIdx + 1]) || 3 : 3;
   const mode = modeIdx >= 0 ? args[modeIdx + 1] : "auto";
   const skillKind = skIdx >= 0 ? args[skIdx + 1] : undefined;
   const profile = profIdx >= 0 ? args[profIdx + 1] : undefined;
@@ -742,11 +755,11 @@ if (cmd === "up") {
       i++;
       continue;
     }
-    queryParts.push(args[i]);
+    if (args[i] !== "--lean") queryParts.push(args[i]);
   }
   const query = queryParts.join(" ").trim();
   const handleRpc = createMcpHandler({ homeDir: ACTIVE_HOME, dataDir: HOOK_DIR });
-  const callArgs = { kind, limit, mode };
+  const callArgs = { kind, limit, mode, lean: args.includes("--lean") };
   if (sessionIdx >= 0) callArgs.session_id = args[sessionIdx + 1];
   if (skillKind) callArgs.skill_kind = skillKind;
   if (profile) callArgs.profile = profile;
@@ -766,12 +779,13 @@ if (cmd === "up") {
   const offIdx = args.indexOf("--offset");
   const qIdx = args.indexOf("--query");
   const maxChars = maxIdx >= 0 ? Number(args[maxIdx + 1]) : undefined;
-  const section = secIdx >= 0 ? args[secIdx + 1] : "full";
+  const section = secIdx >= 0 ? args[secIdx + 1] : undefined;
   const offset = offIdx >= 0 ? Number(args[offIdx + 1]) || 0 : 0;
   const queryOpt = qIdx >= 0 ? args[qIdx + 1] : "";
   const idParts = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--session" || args[i] === "--max-chars" || args[i] === "--section" || args[i] === "--offset" || args[i] === "--query") {
+    if (args[i] === "--json") continue;
+    if (args[i] === "--budget" || args[i] === "--known-key" || args[i] === "--session" || args[i] === "--max-chars" || args[i] === "--section" || args[i] === "--offset" || args[i] === "--query") {
       i++;
       continue;
     }
@@ -786,6 +800,8 @@ if (cmd === "up") {
     idParts.length > 1
       ? { skill_ids: idParts, section, offset }
       : { skill_id: idParts[0], section, offset };
+  if (args.includes("--budget")) callArgs.budget = Number(args[args.indexOf("--budget") + 1]);
+  if (args.includes("--known-key")) callArgs.known_key = args[args.indexOf("--known-key") + 1];
   if (queryOpt) callArgs.query = queryOpt;
   if (sessionIdx >= 0) callArgs.session_id = args[sessionIdx + 1];
   if (maxChars && maxChars > 0) callArgs.max_chars = maxChars;
@@ -800,7 +816,7 @@ if (cmd === "up") {
     console.error(text);
     process.exit(1);
   }
-  process.stdout.write(text);
+  process.stdout.write(args.includes("--json") ? JSON.stringify({ text, ...resp.result._meta }) : text);
 } else if (cmd === "outcomes") {
   const sub = args[0] === "record" ? "record" : "report";
   const getFlag = (flag) => {
@@ -820,6 +836,7 @@ if (cmd === "up") {
     const bm25Index = loadJsonSafe(INDEX_PATH);
     const doc = bm25Index?.docs?.find((d) => d.id === skillId);
     const ev = recordOutcomeEvent(OUTCOMES_PATH, {
+      cwd: process.cwd(),
       skillId,
       contractVersion: doc?.contractVersion || null,
       contractHash: doc?.contractHash || null,
@@ -836,7 +853,7 @@ if (cmd === "up") {
     console.log(JSON.stringify({ recorded: ev, ...(fb ? { feedbackEval: fb } : {}) }, null, 2));
   } else {
     const skillFilter = getFlag("--skill") || null;
-    const agg = aggregateSkillOutcomes(OUTCOMES_PATH, { skillId: skillFilter });
+    const agg = aggregateSkillOutcomes(OUTCOMES_PATH, { skillId: skillFilter, cwd: process.cwd() });
     if (args.includes("--json")) {
       console.log(JSON.stringify(agg, null, 2));
     } else {
@@ -1064,14 +1081,14 @@ if (cmd === "up") {
   console.log(JSON.stringify(readAuditEvents(AUDIT_PATH, { limit, eventType }), null, 2));
 } else if (cmd === "verify-contract") {
   const sessionIdx = args.indexOf("--session");
-  const skillRef = args.find((a, i) => !a.startsWith("--") && (i === 0 || !["--cwd", "--attest", "--session"].includes(args[i - 1])));
+  const skillRef = args.find((a, i) => !a.startsWith("--") && (i === 0 || !["--cwd", "--attest", "--session", "--input"].includes(args[i - 1])));
   if (!skillRef) {
     console.error('Usage: search-first verify-contract <skill|path> [--cwd <dir>] [--attest <checkId>=<evidence>] [--run-commands] [--json]');
     process.exit(1);
   }
   const cwdIdx = args.indexOf("--cwd");
   const targetCwd = cwdIdx >= 0 && args[cwdIdx + 1] ? path.resolve(args[cwdIdx + 1]) : process.cwd();
-  const allowCommands = args.includes("--run-commands");
+  const allowCommands = args.includes("--run-commands") || args.includes("--sandbox");
   const jsonFlag = args.includes("--json");
   const attestations = {};
   for (let i = 0; i < args.length; i++) {
@@ -1098,10 +1115,12 @@ if (cmd === "up") {
     auditPath: AUDIT_PATH,
     attestations,
     allowCommands,
+    sandboxInputs: args.includes("--sandbox") ? args.flatMap((v,i) => v === "--input" ? [args[i+1]] : []) : null,
     workspaceTrusted: isWorkspaceTrusted(TRUST_PATH, targetCwd)
   });
-  if (report.hasContract) {
+  if (report.hasContract && !args.includes("--sandbox")) {
     recordOutcomeEvent(OUTCOMES_PATH, {
+      cwd: targetCwd,
       skillId: report.skillId,
       contractVersion: report.contractVersion || null,
       contractHash: report.contractHash || null,

@@ -20,6 +20,7 @@
  */
 
 import fs from "fs";
+import { workspaceDigest } from "./integrity.mjs";
 import path from "path";
 import crypto from "crypto";
 import { execFileSync } from "child_process";
@@ -591,27 +592,35 @@ export function readVerificationEvents(auditPath, { sessionId = null, sinceMs = 
     if (!(Date.parse(ev.ts) >= cutoff)) return false;
     return !rootKey || !ev.cwd || normalizeStoredPathKey(ev.cwd) === rootKey;
   });
-  if (sessionId) return scoped;
-
-  // For unscoped Tier A checks (MCP/CLI without host UUID), auto-scope to the latest
-  // host-hook session in this workspace while still excluding named CLI sessions and older tabs.
-  let latestHookSessionId = null;
-  for (let i = scoped.length - 1; i >= 0; i--) {
-    const ev = scoped[i];
-    if (HOST_HOOK_SOURCES.has(ev.source) && ev.sessionId) {
-      latestHookSessionId = ev.sessionId;
-      break;
+  let events = scoped;
+  if (!sessionId) {
+    // For unscoped Tier A checks (MCP/CLI without host UUID), auto-scope to the latest
+    // host-hook session in this workspace while still excluding named CLI sessions and older tabs.
+    let latestHookSessionId = null;
+    for (let i = scoped.length - 1; i >= 0; i--) {
+      const ev = scoped[i];
+      if (HOST_HOOK_SOURCES.has(ev.source) && ev.sessionId) {
+        latestHookSessionId = ev.sessionId;
+        break;
+      }
+    }
+    events = scoped.filter((ev) => {
+      if (!ev.sessionId) return true;
+      if (rootKey && normalizeStoredPathKey(ev.sessionId) === rootKey) return true;
+      return Boolean(
+        HOST_HOOK_SOURCES.has(ev.source) &&
+        latestHookSessionId &&
+        ev.sessionId === latestHookSessionId
+      );
+    });
+  }
+  if (cwd && events.some((e) => e.snapshot)) {
+    const current = workspaceDigest(cwd, path.dirname(auditPath));
+    for (const ev of events) {
+      if (ev.snapshot && ev.snapshot !== current) ev.stale = true;
     }
   }
-  return scoped.filter((ev) => {
-    if (!ev.sessionId) return true;
-    if (rootKey && normalizeStoredPathKey(ev.sessionId) === rootKey) return true;
-    return Boolean(
-      HOST_HOOK_SOURCES.has(ev.source) &&
-      latestHookSessionId &&
-      ev.sessionId === latestHookSessionId
-    );
-  });
+  return events;
 }
 
 const SKILL_READ_SOURCES = new Set(["skill-loader", "claude-code-hook", "antigravity-hook"]);
@@ -642,6 +651,8 @@ export function recordCompletionEvidence(
     source,
     ...(cwd ? { cwd: path.resolve(cwd).replace(/\\/g, "/") } : {}),
     ...(contractHash ? { contractHash } : {}),
+    ...(ok && cwd && source === "contract-engine" && type === "command_exec"
+      ? { snapshot: workspaceDigest(cwd, path.dirname(auditPath)) || "unknown" } : {}),
     type: safeType,
     ref: safeRef,
     ok: Boolean(ok),
@@ -768,6 +779,8 @@ export function recordToolObservation(
       isError: errFlag,
       ok,
       isTestCommand: isTestRunnerCommand(rawCmd),
+      ...(ok && cwd && (source === "cli-runner" || isTestRunnerCommand(rawCmd))
+        ? { snapshot: workspaceDigest(cwd, path.dirname(auditPath)) || "unknown" } : {}),
       outputSnippet: safeOut,
       secretsRedacted,
       cwd: safeCwd,
@@ -850,6 +863,7 @@ export function buildEvidenceReceipt(
         isError: errFlag,
         ok,
         isTestCommand,
+        ...(ev.stale ? { stale: true } : {}),
         outputSnippet: redactSecretsAndPII(String(ev.outputSnippet || "")).slice(0, 320),
         secretsRedacted: Boolean(ev.secretsRedacted),
         ts: ev.ts || null,
@@ -936,10 +950,12 @@ export function buildEvidenceReceipt(
     }
   }
   const notTested = [];
+  const staleChecks = [...latestCmdByNorm.values()].filter(c => c.stale && (c.isTestCommand || expectedChecks.map(normalizeCommandText).includes(normalizeCommandText(c.command))));
+  for (const c of staleChecks) notTested.push("Workspace changed or snapshot unavailable. Rerun " + c.command);
   const missingCommands = [];
   for (const command of new Set(expectedChecks.map(normalizeCommandText).filter(Boolean))) {
     const last = latestCmdByNorm.get(command);
-    if (!last?.ok || last.idx <= loadedAt) {
+    if (!last?.ok || last.stale || last.idx <= loadedAt) {
       const safe = redactSecretsAndPII(command);
       missingCommands.push(safe);
       notTested.push(`No successful run${loadedAt >= 0 ? " after loading required skills" : ""} for ${safe}`);
@@ -991,6 +1007,7 @@ export function buildEvidenceReceipt(
     unverifiableContracts.length > 0 ||
     missingSkills.length > 0 ||
     missingCommands.length > 0 ||
+    staleChecks.length > 0 ||
     missingReqs.length > 0 ||
     (filesChanged.length === 0 && !hasPassingCommand && !hasPassingContract)
   ) {
@@ -1159,7 +1176,7 @@ export function verifyCompletionEvidence(
     });
     if (hit) {
       satisfied.push({ requirement: req, evidenceId: hit.evidenceId, type: hit.type, ref: hit.ref });
-    } else if (latestToolCmds.get(normalizeCommandText(req))?.ok === true) {
+    } else if (latestToolCmds.get(normalizeCommandText(req))?.ok === true && !latestToolCmds.get(normalizeCommandText(req)).stale) {
       satisfied.push({ requirement: req, type: "tool_command", ref: req });
     } else {
       missing.push(req);

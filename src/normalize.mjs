@@ -821,6 +821,14 @@ export function stemArabicToken(tok) {
   };
 
   addCanonical(tok);
+  // Dialect request forms (e.g. صمملي, سوّيلي, بتصلحلي). Match only
+  // recognized roots to keep technical nouns and names intact.
+  if (tok.endsWith("لي")) {
+    const root = tok.slice(0, -2);
+    for (const stem of [root, root.replace(/^(?:بت|ب|ت|ن|و)/, "")]) {
+      if (ARABIC_BRIDGE[stem] || ARABIC_CANONICAL[stem] || /^(?:صمم|صلح|ارسم|ظبط|عدل|اكتب|اعمل|سوي|دير)$/.test(stem)) addCanonical(stem);
+    }
+  }
   let cur = tok;
 
   let strippedDef = false;
@@ -871,7 +879,7 @@ const FRANCO_DIGIT_WORD_RE = /^(?=.*[a-z])(?=.*[2356789])[a-z0-9]{3,}$/i;
 const FRANCO_MARKER_WORDS = new Set([
   "msh", "el", "ya", "keda", "awi", "gedan", "3shan", "3ashan", "bye3mel", "byhaneg",
   "shaklo", "shakla", "lazem", "momken", "tayeb", "tamam", "tammam", "mafeesh", "mafesh",
-  "ezay", "emta", "3ayez", "3awez", "lel", "fel"
+  "bghit", "abgha", "beddi", "baddi", "n7eb", "ezay", "emta", "3ayez", "3awez", "lel", "fel"
 ]);
 const CONTEXT_3D_WORDS = new Set([
   "3d", "threejs", "three", "blender", "webgl", "shader", "glsl", "gltf", "glb",
@@ -1519,6 +1527,7 @@ export function tokenizeStructured(
   for (let srcIdx = 0; srcIdx < raw.length; srcIdx++) {
     const origTok = rawOrig[srcIdx];
     const tok = raw[srcIdx];
+    if (!forIndex && raw.length > 1 && /^(?:ابغي|ابي|ابغا|عاوز|عايز|بدي|بغيت|بغينا|نحب|عاوزه|عايزه|محتاج|bghit|abgha|beddi|baddi|n7eb)$/i.test(tok)) continue;
     if (tok.length < 2 || STOP_WORDS.has(tok)) continue;
     if (forIndex && INDEX_BOILERPLATE_WORDS.has(tok)) continue;
     if (suppressedTerms && suppressedTerms.has(tok)) continue;
@@ -1588,7 +1597,9 @@ export function tokenizeStructured(
           continue;
         }
         if (expandArabic) {
-          const francoForms = normalizeFrancoToken(tok, { hasFrancoContext, has3dContext, knownPostings });
+          const short = hasFrancoContext && /^(?:el|al)(?:logo|sh3ar|bug|design|site|app|code|database|api|sql|server|project|dashboard)$/.test(tok) ? tok.slice(2) : tok;
+          if (short !== tok) pushToken(short, srcIdx, tok, "stem", 0.9);
+          const francoForms = normalizeFrancoToken(short, { hasFrancoContext, has3dContext, knownPostings });
           if (francoForms.length > 0) {
             const allStop = francoForms.every((ar) => STOP_WORDS.has(ar));
             if (allStop) continue;

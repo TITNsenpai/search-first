@@ -13,6 +13,7 @@
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { sandbox } from "./sandbox.mjs";
 import { spawnSync } from "child_process";
 import {
   isSafeRegexPattern,
@@ -1281,6 +1282,7 @@ export function verifySkillContract(
     auditPath = null,
     attestations = {},
     allowCommands = false,
+    sandboxInputs = null,
     workspaceTrusted = false,
     sinceMs = 3_600_000,
     sessionId = null
@@ -1519,7 +1521,7 @@ export function verifySkillContract(
           (ev.event === "tool_command" && String(ev.command || "").trim().replace(/\s+/g, " ") === normTarget)
         );
 
-        if (allowCommands && (!workspaceOrigin || workspaceTrusted)) {
+        if (allowCommands && (sandboxInputs || !workspaceOrigin || workspaceTrusted)) {
           const gate = evaluateDestructiveToolCall("Bash", item.command);
           if (gate.blocked) {
             checks.push({
@@ -1532,7 +1534,9 @@ export function verifySkillContract(
             });
             continue;
           }
-          const exec = spawnSync(item.command, {
+          const exec = sandboxInputs ? sandbox(["/bin/sh", "-c", item.command], {
+            inputs: sandboxInputs, cwd, timeout: item.timeout_ms || 15000
+          }) : spawnSync(item.command, {
             shell: true,
             cwd,
             timeout: item.timeout_ms || 15_000,
@@ -1550,7 +1554,7 @@ export function verifySkillContract(
               ? `exit=0${item.type === "command_output_matches" ? ` matched /${item.pattern}/` : ""}`
               : `exit=${exec.status ?? "err"}${!patOk ? ` output did not match /${item.pattern}/` : ""}`
           ).slice(0, 200);
-          if (auditPath) {
+          if (auditPath && !sandboxInputs) {
             recordCompletionEvidence(auditPath, {
               type: "command_exec",
               source: "contract-engine",
@@ -1568,8 +1572,11 @@ export function verifySkillContract(
             type: item.type,
             required: item.required !== false,
             status: ok ? "pass" : "fail",
-            evidence: summary
+            evidence: sandboxInputs ? "Sandbox inputs only. " + summary : summary
           });
+        } else if (latest?.stale) {
+          checks.push({ id: item.id, kind: "engine", type: item.type, required: item.required !== false,
+            status: "unverifiable", evidence: "Workspace changed or snapshot unavailable. Rerun the check." });
         } else if (latest?.event === "evidence") {
           checks.push({
             id: item.id,
@@ -1649,7 +1656,7 @@ export function verifySkillContract(
         );
       if (directText.length >= 4) {
         const safeText = redactSecretsAndPII(directText).slice(0, 220);
-        if (auditPath) {
+        if (auditPath && !sandboxInputs) {
           recordCompletionEvidence(auditPath, {
             type: "attestation",
             cwd,
@@ -1705,7 +1712,7 @@ export function verifySkillContract(
   const passedCount = checks.filter((c) => c.status === "pass").length;
   const summary = `${status}: ${passedCount}/${checks.length} checks passed, ${failed.length} failed, ${unverifiable.length} unverifiable`;
 
-  if (auditPath) {
+  if (auditPath && !sandboxInputs) {
     appendAuditEvent(auditPath, {
       event: "contract_verified",
       skillId: resolvedId,
@@ -1721,6 +1728,7 @@ export function verifySkillContract(
   return {
     skillId: resolvedId,
     hasContract: true,
+    ...(sandboxInputs ? { commandScope: "sandbox-only" } : {}),
     contractVersion: parsed.contract.version,
     contractHash: parsed.contractHash || null,
     skillHash: parsed.skillHash || null,

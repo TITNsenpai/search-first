@@ -1,5 +1,15 @@
 # Changelog
 
+## [16.0.0] - 2026-12-26 — Lean Search, Loss-Averse Auto Context, CLI Workflow Graph, Workspace Digests & Project Analytics
+
+- Added lean capability search (`--lean`), heuristic confidence tie handling (`ask` when top candidates sit within 7%), official documentation gap links, expanded Arabic/Franco dialect routing, and a reproducible 17-case offline benchmark (`eval --offline`: `17/17`, `0` FP, `4,068 → 841` estimated search tokens). Default search limit is now `3`.
+- Added loss-averse automatic context loading (`section: "auto"` in `src/budget.mjs`) with optional per-skill `--budget` ceilings (rejecting all-or-nothing without manufacturing `skill_read` evidence) and explicit `--known-key` / `known_key` reuse keys. Legacy `capsule`, `core`, `verification`, and paginated `full` reads remain available. Trimmed `TIER_C_STANDING_RULE_SNIPPET` from `197` to **`165` estimated tokens** (`146` body-only, `624` chars).
+- Added CLI workflow planning and execution graph (`src/workflow.mjs`, `src/commands.mjs`): `workflow plan | check | next | verify | fail | choose | status` with dependency ordering, conflict/cycle checks, no stored raw goal text, single active step loading, evidence gates, failed-choice exclusion, and alternative selection.
+- Added project-scoped preferences (`project show | prefer | avoid | forget`), usage/cost tracking (`usage record`, `quality`, `costs`), and a static RTL Arabic HTML dashboard (`dashboard --out report.html` with strict CSP `default-src 'none'`). CLI data falls back to `~/.search-first` when no adapter is installed.
+- Added bounded `workspaceDigest` snapshots (`src/integrity.mjs`) flagging modified/untracked/deleted worktree files as `stale` (`unverified`), plus opt-in Linux `sandbox` execution (`bwrap` + `prlimit`, fail-closed with no host fallback). See [docs/workflows.md](./docs/workflows.md).
+- Preserved all `v15.2.0` Windows `.cmd`/`.bat` runner fixes (`resolveWinCommand` + `quoteWinCmdArg`), Tier A `latestHookSessionId` auto-scoping alongside `workspaceDigest` staleness checks, and added Windows path-casing hardening in `src/integrity.mjs` and `src/workflow.mjs`.
+- **Verification:** `npm test` **`197/197` passing (`0` fail)**; `eval --offline` `17/17` (`0` FP, `0` changedPicks); `benchmark` `32/32` (`Top-1 24/24`, `0` FP), `holdout` `52/52` (`Top-1 40/47`, `0` FP), `holdout_v2` `50/50` (`Top-1 32/36`, `0` FP), `holdout_v3` `50/50` (`Top-1 25/32`, `0` FP); `contract lint --dir skills --strict` `1/1 (100%)`; `TOOLS.length === 8`; zero runtime npm dependencies.
+
 ## [15.2.0] - 2026-12-26 — Targeted Agent Install, Session-Ordered Verification & Multilingual Contract Hardening
 
 - Added repeatable `--agent` targeting for `up`, `install` and `doctor`. Undo uses the recorded adapters. Installation and project initialization copy only the published skill files, leaving audit logs and approvals in their original data directory.

@@ -23,6 +23,8 @@ jobs:
           node-version: ${{ matrix.node-version }}
       - name: Run full test suite (security, vault, merger, routing)
         run: npm test
+      - name: Check offline routing and search output costs
+        run: node ./bin/search-first.mjs eval --offline
       - name: Verify CLI entrypoint
         run: node ./bin/search-first.mjs --help
       - name: Verify npm package contents

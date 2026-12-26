@@ -1,4 +1,4 @@
-# Security & Privacy Policy (v15.2.0)
+# Security & Privacy Policy (v15.1.0)
 
 ## Architecture Principle
 `search-first` is strictly (1) a **deterministic engine** (indexing, ranking, contract checking, budget math, guardrails, audit logging, outcome statistics) and (2) an **instruction protocol**. The engine never thinks, reasons, learns by itself, or decides. Every security scan and warning is **report-only** — final verdicts belong to the human.
@@ -25,7 +25,7 @@
 
    - Lines framed as prohibitions/defenses (`never`, `do not`, `avoid`, `forbid`, `prevent`, `block`, `detect`, `anti-pattern`, `malicious`) and contract `anti_triggers` / `file_not_matches` blocks are excluded to reduce false positives.
 5. **Contract Command Safety & Exact-Call Approvals:**
-   - Contract command execution requires `allowCommands` (`--run-commands`) and clearance from `evaluateDestructiveToolCall`. Skills resolved under the project's `.agents/skills` also require workspace trust. Inspect installed skills and commands before enabling execution.
+   - Host contract command execution requires `allowCommands` (`--run-commands`) and clearance from `evaluateDestructiveToolCall`. Skills resolved under the project's `.agents/skills` also require workspace trust. Inspect installed skills and commands before enabling execution.
    - Single-use SHA-256 approvals (`approvals.json`, `search-first approve --tool <name> --command "<exact cmd>"`) gate destructive `Bash` calls on Claude Code `PreToolUse`.
 6. **Skill Version Pinning & Byte-for-Byte Rollback (`src/pinning.mjs`):**
    - `search-first pin` snapshots raw file bytes and SHA-256 hashes under `<dataDir>/pins/snapshots/` + `pins-manifest.json` so silent edits to a skill file cannot corrupt outcome statistics or bypass review. `search-first rollback` previews by default and restores raw bytes with `--yes`.
@@ -44,10 +44,18 @@
 | --- | --- | --- | --- |
 | **Tier A** | **Antigravity**, **Claude Code** | Turn-start hook, `PostToolUse` JIT/containment & evidence capture (plus Claude Code `PreToolUse` `Bash` SHA-256 hard deny), 8-tool MCP server (`verify_completion`, capsule loading), `realpathSync` containment, `audit --strict`, `pin`/`rollback` | T0/T1/T2 classification, scoping questions, contract attestations, conflict escalation, honest self-audit |
 | **Tier B** | **Cursor**, **Windsurf**, **Gemini CLI** | 8-tool MCP server (`search_capabilities`, `get_skill_instructions`, `verify_completion`), `realpathSync` containment, `audit --strict`, `pin`/`rollback` | No host turn/tool hooks — T0/T1/T2, JIT re-search on failure/domain shift, calling `verify_completion`, self-audit |
-| **Tier C** | **Muse** (`~/.muse`), **Codex**, **Cline**, **Roo Code**, **OpenCode**, `generic-tier-c` | Deterministic CLI commands **only when invoked** (`search`, `read --section capsule`, `jit`, `verify-contract`, `verify-evidence`, `outcomes`, `pin`, `handoff`) | **Instruction-only:** compact `<= 200`-token standing rule (`197` tok w/ markers), native skill search, visible loadout, JIT re-search, self-audit, plain admission if lookup was skipped. **No automatic host gate.** |
+| **Tier C** | **Muse** (`~/.muse`), **Codex**, **Cline**, **Roo Code**, **OpenCode**, `generic-tier-c` | Deterministic CLI commands **only when invoked** (`search`, `read --section capsule`, `jit`, `verify-contract`, `verify-evidence`, `outcomes`, `pin`, `handoff`) | **Instruction-only:** compact `<= 200`-token standing rule (`165` tok w/ markers), native skill search, visible loadout, JIT re-search, self-audit, plain admission if lookup was skipped. **No automatic host gate.** |
 | **Tier D** | **CLI-Only / CI Scripts** | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `pin --verify` | None (no agent prompt layer) |
 
 > **Honest limit:** `search-first` runs in the user's host account without OS container/VM sandboxing. On Tier C agents (including **Muse**), there is **no deterministic host gate** preventing an agent from ignoring instructions; the strongest guarantee is the compact mandatory protocol + visible loadout line + contract verification + self-audit so skipping or non-compliance becomes visible instead of silent.
 
 ## Reporting a Vulnerability
 Please open a private security advisory on GitHub rather than posting exploit details in a public issue.
+
+## Local v16 controls
+
+- Run `sandbox --input file -- program args` or `verify-contract ID --sandbox --input file` only after inspecting the proposed command and inputs. These opt-in operations require Linux with `/usr/bin/bwrap` and `/usr/bin/prlimit`. There is no host fallback. The contract safety gate still applies. Ordinary `run` executes on the host.
+- Sandbox commands see a read-only system runtime and selected input copies, an empty environment with a minimal PATH, and ephemeral scratch space. The kernel and system runtime are shared. Do not pass secrets or execute malicious binaries. Sandbox contract checks cannot attest to the complete host project. Command output may contain arbitrary text.
+- Project state is local to the adapter or explicit data directory. It includes hashed scope keys, identifiers, candidate paths, preferences, usage counts, command evidence and outcomes. Use short non-secret labels. Keep state and exported dashboards private. A dashboard is a snapshot, not a service.
+- Workspace digests cover Git tracked and non-ignored untracked files below the working directory. The fallback walk excludes `.git` and `node_modules`. The selected nested state directory is excluded. Use a dedicated location. Snapshot limits include 128 MiB, 20,000 entries and a three-second traversal budget. If coverage is unavailable, recheck in a smaller scope. No file bodies are logged by the digest. The digest cannot detect reverted edits, ignored dependency changes, runtime changes or forged local audit files.
+- Automatic loading defers optional sections using syntax heuristics. Read the full skill when uncertain. Trust, approvals, and contract verification remain independent of ranking and token preferences.

@@ -45,9 +45,9 @@ const SYNC_THROTTLE_MS = 60_000;
 const MAX_CACHE_ENTRIES = 48;
 const NUMERIC_CHOICE_RE = /^\s*\d+(?:[\s,،]+\d+)*\s*$/;
 const MODEL_FIRST_NUDGE =
-  "[SF] Vaulted skills live outside prompt! T0 chat: answer. T1: search_capabilities->load 1-2. T2 broad: scout(+marketplace)->call ask_question/inline Qs->prune->load.";
+  "[SF] Vaulted skills live outside prompt! T0 chat: answer. T1: search_capabilities(lean)->load best fit. T2 broad: scout->call ask_question if needed->prune->load.";
 const MODEL_FIRST_REPEAT_NUDGE =
-  "[SF] Task? T1: search_capabilities->load 1-2. T2 broad: scout(queries)->ask Qs->prune->batch load.";
+  "[SF] Task? T1: search_capabilities(lean). T2: scout->clarify->prune. Load this step only.";
 const STEP5_PRUNE_NUDGE =
   "[SF | STEP 5 PRUNE] User answered! Review scouted tools: DROP unused ones to save tokens, re-search only new needs, then batch-load ONLY final 1-3 skills via get_skill_instructions(skill_ids).";
 
@@ -303,7 +303,7 @@ async function runModelFirst(prompt, cwd, cacheKey, scopeKey, { pendingScoutActi
     additionalContext = "[SF-T2 | OVERRIDDEN BY USER] Tier-2 gate unlocked by user override.";
   } else if (t2Res?.action === "answered") {
     const phase = t2Res.session?.currentPhase || "phase-1";
-    additionalContext = `[SF-T2 | STEP 5 PRUNE & LOAD | state=ANSWERED] User answers recorded! Review scouted tools, DROP unused picks, and load 1-3 skills for ${phase} via get_skill_instructions({ skill_ids, pruned_ids, phase: "${phase}", section: "capsule" }) (or 'search-first read <id> --section capsule') to unlock Write/Edit.`;
+    additionalContext = `[SF-T2 | STEP 5 PRUNE & LOAD | state=ANSWERED] User answers recorded! Review scouted tools, DROP unused picks, and load 1-3 skills for ${phase} via get_skill_instructions({ skill_ids, pruned_ids, phase: "${phase}", section: "auto" }) (or 'search-first read <id> --section auto') to unlock Write/Edit.`;
   } else if (t2Res?.action === "questions-skipped") {
     additionalContext = "[SF-T2 | QUESTIONS SKIPPED BY USER] Complete multi-role search (if not done) and load 1-3 phase skills to unlock Write/Edit.";
   } else {

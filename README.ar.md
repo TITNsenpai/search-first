@@ -15,7 +15,7 @@
 
 <div dir="rtl">
 
-# search-first (v15.2.0)
+# search-first (v16.0.0)
 
 **طبقة ضمان تنفيذ المهارات (`execution-assurance layer for skills`)**: مهارات بعقود قابلة للتحقق الآلي، تُحقن في لحظة الحاجة ككبسولات مضغوطة (`capsule`)، وتُفحص عند الإنهاء، وتُرتَّب حسب النتائج المسجّلة — **بدون أي مكتبات خارجية (`0 dependencies`)**.
 
@@ -27,7 +27,7 @@
 
 الوكيل يصنّف ويسأل ويختار وينفّذ ويتحقّق. الإنسان يوافق على أي خطوة مدمّرة.
 
-## ما الذي أضافته v15.0.0 – v15.2.0
+## ما الذي أضافته v15.0.0 – v16.0.0
 
 | المرحلة | الميزة |
 | :--- | :--- |
@@ -35,10 +35,11 @@
 | **2 — التحقق والأحكام** | `verify-contract` يفرّق بين الفحص الآلي وتأكيد الوكيل (`pass` / `fail` / `unverifiable`)؛ `verify_completion` يوقف الإغلاق لو فيه عقد فاشل بدون `override_reason` مسجّل؛ وتحكيم التعارض (`قواعد المستخدم > العقد المحدد > المهارة العامة`). |
 | **3 — الحقن اللحظي والكبسولات** | `jit` يعيد البحث عند فشل أداة أو تغيّر مجال/نوع ملف أو مرحلة (بحدود معدل تمنع الإزعاج)؛ وتحميل `section: "capsule"` وفّر **`90.1%`** عبر `913` ملف `SKILL.md` حقيقي. |
 | **4 — الترتيب حسب النتائج** | سجل محلي منقّح (`outcomes.jsonl`) بترتيب عادل للمهارات الجديدة (`cold-start fairness`) وتلاشي مع الوقت ومع تغيّر hash المهارة + تحويل التصحيحات لحالات `feedback-evals.json` تُقاس منفصلة في `eval`. |
-| **5 — التوافق الشامل (Tiers A–D)** | دعم رسمي لـ **Muse** (`~/.muse`) و`generic-tier-c` بقاعدة دائمة **`197` توكن** (`178` بدون علامات)؛ `up --dry-run` و`up` للقراءة فقط على مهارات المستخدم؛ و`undo --yes` يسترجع الملفات بالبايت عبر `.search-first-install.json`. |
+| **5 — التوافق الشامل (Tiers A–D)** | دعم رسمي لـ **Muse** (`~/.muse`) و`generic-tier-c` بقاعدة دائمة **`165` توكن** (`146` بدون علامات)؛ `up --dry-run` و`up` للقراءة فقط على مهارات المستخدم؛ و`undo --yes` يسترجع الملفات بالبايت عبر `.search-first-install.json`. |
 | **6 — التحصين** | فحص أمني لـ 6 فئات في `audit --strict` و`trust` (تقرير فقط بدون إيجابيات كاذبة على النصوص الدفاعية)، دعم عربي/فرانكو مباشر في `search_capabilities`، تثبيت واسترجاع بالبايت (`pin` / `rollback --yes`)، وحزمة تسليم بين الوكلاء (`handoff`). |
 | **v15.1.0 — إثبات التنفيذ و100 اختبار** | بوابة Tier 2 (`t2`)، إيصالات أدلة عامة لأي إيجنت (`run` + `verify-evidence --receipt --git-files`)، مسودة عقود معاينة فقط (`contract draft`)، بنشمارك التفعيل الثلاثي (`eval --activation --dry-run`)، اختبار A/B لمهارة واحدة (`prove --dry-run\|--live`) + بروتوكول يدوي لـ 3 مهارات ([docs/prove-protocol.md](./docs/prove-protocol.md))، وحزمة 100 اختبار (`holdout_v3.json` + `stress-100.test.mjs`). |
 | **v15.2.0 — تثبيت مستهدف وتحقق بالجلسة والترتيب** | `--agent` المتكرر لـ `up`/`install`/`doctor`، نسخ الملفات المنشورة فقط، فحص `skill_read` و`--require-skill`/`--require-command` بترتيب زمني في الجلسة (مع ربط تلقائي لآخر جلسة هوك في Tier A)، دعم العربية والفرانكو المختلط وعقود أدق، وحفظ حدود `argv` في `run` مع دعم shims `.cmd`/`.bat` على Windows. |
+| **v16.0.0 — البحث المختصر، السياق التلقائي، مخطط العمل ولوحة عربية** | `search --lean` ومؤشر ثقة (`ask` عند فارق `<= 7%`) واختبار `eval --offline` (`17/17` مع تقليص `4,068 → 841` توكن)، وضع القراءة التلقائي `section: "auto"` مع `--budget` و`--known-key`، محرك `workflow plan\|check\|next\|verify\|fail\|choose\|status`، بصمات سلامة المشروع `workspaceDigest` (`stale`)، تفضيلات `project` وتقارير `quality`/`costs` ولوحة HTML عربية (`dashboard`)، وعزل Linux اختياري (`sandbox`). راجع [دليل التشغيل](./docs/workflows.md). |
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
@@ -50,7 +51,7 @@
 </p>
 
 <p align="center" id="measured-results">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 179/179 اختبار ناجح، 84.0% أول تشغيل holdout v2، زمن توجيه 6-7ms" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 197/197 اختبار ناجح، 84.0% أول تشغيل holdout v2، قاعدة Tier C بحجم 165 توكن" width="100%"></picture>
 </p>
 
 <div dir="rtl">
@@ -61,8 +62,8 @@
 | :--- | :--- | :--- | :--- |
 | **Tier A** | Antigravity، Claude Code | هوك بداية الدور و`PostToolUse` (+ بوابة `PreToolUse` بـ SHA-256 في Claude Code)، سيرفر MCP بـ 8 أدوات | تصنيف T0/T1/T2، الأسئلة، التأكيد، المراجعة الذاتية |
 | **Tier B** | Cursor، Windsurf، Gemini CLI | سيرفر MCP بـ 8 أدوات، احتواء المسارات، `audit --strict` | لا توجد هوكس للمضيف — إعادة البحث و`verify_completion` إرشادية |
-| **Tier C** | **Muse**، Codex، Cline، Roo Code، OpenCode، `generic-tier-c` | أوامر CLI الحتمية فقط عند استدعائها (`search`, `read`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | قاعدة دائمة مضغوطة (`197` توكن) + بحث أصلي + إعلان واضح. **لا توجد بوابة آلية من المضيف.** |
-| **Tier D** | CLI / CI فقط | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval` | لا يوجد |
+| **Tier C** | **Muse**، Codex، Cline، Roo Code، OpenCode، `generic-tier-c` | أوامر CLI الحتمية فقط عند استدعائها (`search --lean`, `read --section auto|capsule`, `workflow`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | قاعدة دائمة مضغوطة (`165` توكن) + بحث أصلي + إعلان واضح. **لا توجد بوابة آلية من المضيف.** |
+| **Tier D** | CLI / CI فقط | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `eval --offline` | لا يوجد |
 
 ## التثبيت السريع
 
@@ -134,16 +135,17 @@ search-first verify-evidence --receipt --session task-42 --require-skill my-skil
 
 | القياس | النتيجة | طريقة القياس |
 | :--- | :--- | :--- |
-| الاختبارات الآلية | **`179/179` ناجح (`0` فشل)** | `npm test` |
+| الاختبارات الآلية | **`197/197` ناجح (`0` فشل)** | `npm test` |
+| اختبار المقارنة المعزول (`eval --offline`) | **`17/17` (`0` FP، `0` تغيّر بالنتيجة)**، توكن البحث `4,068 → 841` | 4 عقود ثابتة (`src/offline.mjs`) |
 | `evals/holdout_v3.json` — **أول تشغيل (blind، قبل أي ضبط)** | **`41/50` (`82.0%`)**، Top-1 `20/32` (`62.5%`)، `0` FP، متوسط `10.12ms` | أول تشغيل خام (`v15.1.0`) |
-| `evals/holdout_v3.json` — **بعد الضبط (post-tuning regression)** | **`50/50` (`100.0%` بعد الضبط)**، Top-1 `25/32` (`78.1%`)، `0` FP، متوسط `6.64ms` | In-memory (`1,172` doc / `746.5 KB`) |
+| `evals/holdout_v3.json` — **بعد الضبط (post-tuning regression)** | **`50/50` (`100.0%` بعد الضبط)**، Top-1 `25/32` (`78.1%`)، `0` FP، متوسط `13.24ms` | فهرس مؤقت (`1,174` doc / `748.6 KB`) |
 | `evals/holdout_v2.json` — **أول تشغيل (blind، قبل أي ضبط في `v13.3.0`)** | **`42/50` (`84.0%`)**، Top-1 `30/36` (`83.3%`)، `2` FP | `CHANGELOG.md` (`v13.3.0`) |
-| `evals/holdout_v2.json` — **بعد الضبط (post-tuning regression، ليست مجموعة عمياء)** | **`50/50` (`100.0%` بعد الضبط)**، Top-1 `32/36` (`88.9%`)، `0` FP، متوسط `4.33ms` | In-memory (`1,172` doc / `746.5 KB`) |
-| `evals/holdout.json` — **بعد الضبط** (أول تشغيل في `v13.2.0`: `65.4%`) | `52/52` (`100.0%` بعد الضبط)، Top-1 `39/47` (`83.0%`)، `0` FP، متوسط `3.46ms` | In-memory (`1,172` doc / `746.5 KB`) |
-| `evals/benchmark.json` — **مجموعة تطوير مضبوطة** (`legacy` BM25) | `32/32` (`100.0%` بعد الضبط)، Top-1 `23/24` (`95.8%`)، `0` FP، متوسط `4.90ms` | In-memory (`1,172` doc / `746.5 KB`) |
+| `evals/holdout_v2.json` — **بعد الضبط (post-tuning regression، ليست مجموعة عمياء)** | **`50/50` (`100.0%` بعد الضبط)**، Top-1 `32/36` (`88.9%`)، `0` FP، متوسط `12.48ms` | فهرس مؤقت (`1,174` doc / `748.6 KB`) |
+| `evals/holdout.json` — **بعد الضبط** (أول تشغيل في `v13.2.0`: `65.4%`) | `52/52` (`100.0%` بعد الضبط)، Top-1 `40/47` (`85.1%`)، `0` FP، متوسط `12.41ms` | فهرس مؤقت (`1,174` doc / `748.6 KB`) |
+| `evals/benchmark.json` — **مجموعة تطوير مضبوطة** (`legacy` BM25) | `32/32` (`100.0%` بعد الضبط)، Top-1 `24/24` (`100.0%`)، `0` FP، متوسط `14.59ms` | فهرس مؤقت (`1,174` doc / `748.6 KB`) |
 | توفير الكبسولة (المستودع + 4 أمثلة عقود) | `2,868 → 1,028` توكن (**توفير `1,840` توكن — `64.2%`**) | `measureCapsuleSavings` |
 | توفير الكبسولة (`913` مهارة مثبّتة حقيقية) | `1,939,451 → 192,106` توكن (**توفير `1,747,345` توكن — `90.1%`**) | `measureCapsuleSavings` |
-| حجم قاعدة Tier C الدائمة | `197` توكن شاملة العلامات (`178` للنص فقط، `747` حرف) | `estimateTokens` |
+| حجم قاعدة Tier C الدائمة | `165` توكن شاملة العلامات (`146` للنص فقط، `624` حرف) | `estimateTokens` |
 
 ## الحدود الصريحة
 

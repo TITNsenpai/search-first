@@ -72,7 +72,7 @@ export function buildHandoffPacket({
   const rulesConfig = loadJsonSafe(path.join(hookDir, "skill-rules.json"));
   const learnedRules = loadLearnedRules(path.join(hookDir, "learned-rules.json"));
   const usageMemory = loadUsageMemory(path.join(hookDir, "usage-memory.json"));
-  const outcomeEvents = readOutcomeEvents(path.join(hookDir, "outcomes.jsonl"));
+  const outcomeEvents = readOutcomeEvents(path.join(hookDir, "outcomes.jsonl"), { cwd });
   const trustPath = path.join(hookDir, "trusted-workspaces.json");
   const auditPath = path.join(hookDir, "audit-events.jsonl");
   const wsTrusted = isWorkspaceTrusted(trustPath, cwd);

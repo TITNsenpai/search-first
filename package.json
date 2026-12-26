@@ -1,6 +1,6 @@
 {
   "name": "search-first-agent",
-  "version": "15.2.0",
+  "version": "16.0.0",
   "description": "Execution-assurance layer for AI-agent skills: machine-checkable contracts, JIT capsule loading, compliance verification, outcome-weighted routing & universal Tier A-D compatibility (0 deps)",
   "type": "module",
   "license": "MIT",
@@ -31,6 +31,7 @@
     "evals/run-activation-bench.mjs",
     "evals/fixtures/",
     "docs/prove-protocol.md",
+    "docs/workflows.md",
     "README.md",
     "README.ar.md",
     "SECURITY.md",
@@ -50,6 +51,7 @@
     "test": "node --test",
     "sync": "node ./bin/search-first.mjs sync",
     "eval": "node ./bin/search-first.mjs eval",
+    "eval:offline": "node ./bin/search-first.mjs eval --offline",
     "doctor": "node ./bin/search-first.mjs doctor",
     "contract:lint": "node ./bin/search-first.mjs contract lint",
     "roi": "node ./bin/search-first.mjs roi",

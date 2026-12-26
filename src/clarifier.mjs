@@ -876,9 +876,9 @@ function nextActionForT2State(session) {
     case T2_STATES.AWAITING_ANSWERS:
       return `Wait for the human user's answers to the ${session.questionsAsked || 2} scoping questions before writing files.`;
     case T2_STATES.ANSWERED:
-      return `Prune unused scouted picks and load 1-3 skills for "${session.currentPhase || "phase-1"}" via get_skill_instructions({ skill_ids, pruned_ids, phase, section: "capsule" }) (or 'search-first read <id> --section capsule', or 'search-first t2 load-none --phase ${session.currentPhase || "phase-1"}').`;
+      return `Prune unused scouted picks and load 1-3 skills for "${session.currentPhase || "phase-1"}" via get_skill_instructions({ skill_ids, pruned_ids, phase, section: "auto" }) (or 'search-first read <id> --section auto', or 'search-first t2 load-none --phase ${session.currentPhase || "phase-1"}').`;
     case T2_STATES.PHASE_LOAD_PENDING:
-      return `Load phase skill(s) for "${session.currentPhase || "next-phase"}" via get_skill_instructions({ skill_ids, phase: "${session.currentPhase || "next-phase"}", section: "capsule" }) (or 'search-first t2 load-none --phase ${session.currentPhase || "next-phase"}').`;
+      return `Load phase skill(s) for "${session.currentPhase || "next-phase"}" via get_skill_instructions({ skill_ids, phase: "${session.currentPhase || "next-phase"}", section: "auto" }) (or 'search-first t2 load-none --phase ${session.currentPhase || "next-phase"}').`;
     default:
       return "Complete Tier 2 workflow before writing files.";
   }

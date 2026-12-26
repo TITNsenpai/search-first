@@ -92,6 +92,7 @@ export function recordOutcomeEvent(
   outcomesPath,
   {
     skillId,
+    cwd = null,
     contractVersion = null,
     contractHash = null,
     skillHash = null,
@@ -124,6 +125,7 @@ export function recordOutcomeEvent(
   }
 
   const record = {
+    ...(cwd ? { project: sha256Text(path.resolve(cwd)).slice(0, 24) } : {}),
     ts: ts || new Date().toISOString(),
     skillId: redactSecretsAndPII(String(skillId)).slice(0, 80),
     ...(contractVersion ? { contractVersion: String(contractVersion).slice(0, 24) } : {}),
@@ -139,9 +141,10 @@ export function recordOutcomeEvent(
   return record;
 }
 
-export function readOutcomeEvents(outcomesPath, { skillId = null, limit = 1000 } = {}) {
+export function readOutcomeEvents(outcomesPath, { skillId = null, limit = 1000, cwd = null, includeLegacy = true } = {}) {
   if (!outcomesPath || !fs.existsSync(outcomesPath)) return [];
   try {
+    const project = cwd && sha256Text(path.resolve(cwd)).slice(0, 24);
     const lines = fs.readFileSync(outcomesPath, "utf8").split(/\r?\n/);
     const out = [];
     for (const line of lines) {
@@ -149,6 +152,7 @@ export function readOutcomeEvents(outcomesPath, { skillId = null, limit = 1000 }
       if (!trimmed) continue;
       try {
         const parsed = JSON.parse(trimmed);
+        if (project && parsed.project !== project && (parsed.project || !includeLegacy)) continue;
         if (skillId && parsed.skillId !== skillId) continue;
         out.push(parsed);
       } catch {
@@ -290,9 +294,9 @@ export function computeOutcomeAdjustment(
  */
 export function aggregateSkillOutcomes(
   outcomesPath,
-  { skillId = null, rankingWeights = null, nowMs = Date.now() } = {}
+  { skillId = null, cwd = null, rankingWeights = null, nowMs = Date.now() } = {}
 ) {
-  const events = readOutcomeEvents(outcomesPath, { skillId });
+  const events = readOutcomeEvents(outcomesPath, { skillId, cwd });
   const ids = [...new Set(events.map((e) => e.skillId))].sort();
   const skills = ids.map((id) =>
     computeOutcomeAdjustment(events, id, { rankingWeights, nowMs })

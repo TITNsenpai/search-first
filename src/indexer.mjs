@@ -639,6 +639,7 @@ export function scanCapabilities({
   homeDir = os.homedir(),
   cwd = process.cwd(),
   extraDirs = [],
+  isolated = false,
   includeWorkspace = false
 } = {}) {
   const seen = new Map();
@@ -646,7 +647,7 @@ export function scanCapabilities({
   const vaultOriginals = loadVaultOriginalFrontmatters(homeDir, extraDirs);
   const roots = [
     ...extraDirs.map((dir) => ({ kind: "skill", scope: "custom", dir })),
-    ...defaultScanRoots(homeDir, cwd, { includeWorkspace })
+    ...(isolated ? [] : defaultScanRoots(homeDir, cwd, { includeWorkspace }))
   ];
 
   // 1. Standalone Skills
@@ -856,6 +857,7 @@ export function scanCapabilities({
     };
     if (kind !== "skill") rec.kind = kind;
     if (d.vendor) rec.vendor = d.vendor;
+    if (d.workspaceOrigin) rec.workspaceOrigin = true;
     if (d.skillKind) rec.skillKind = d.skillKind;
     if (Array.isArray(d.profiles) && d.profiles.length > 0) rec.profiles = d.profiles;
     if (d.skillHash) rec.skillHash = d.skillHash;

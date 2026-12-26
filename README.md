@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v15.2.0)
+# search-first (v16.0.0)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 179/179 tests passing, 84.0% holdout v2 first run, 6-7ms warm router avg" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 197/197 tests passing, 84.0% holdout v2 first run, 165 tok Tier C rule" width="100%"></picture>
 </p>
 
 ## Architecture Principle
@@ -37,7 +37,15 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## The Four Flaws v15.x Targets
+## What's New in v16.0.0
+
+- **Lean search & offline regression (`search --lean`, `eval --offline`):** Default shortlist of `3` with heuristic `confidence` tie prompts (`ask` within `7%`), official doc links for gaps, expanded Arabic/Franco dialects, and a fixed 17-case offline suite (`17/17`, `0` FP, `4,068 → 841` est. search tokens).
+- **Loss-averse auto context (`section: "auto"`, `src/budget.mjs`):** Preserves rules, warnings, fenced blocks, and full contracts; defers only supplementary sections; supports optional `--budget` (all-or-nothing, no fake `skill_read`) and `--known-key` / `known_key` reuse keys. Legacy `capsule`, `core`, `verification`, and paginated `full` reads remain available.
+- **CLI workflow graph (`src/workflow.mjs`):** `workflow plan | check | next | verify | fail | choose | status` checks dependencies/conflicts, loads one active step at a time, enforces evidence gates, and excludes failed picks from retries.
+- **Workspace digests & optional Linux sandbox (`src/integrity.mjs`, `src/sandbox.mjs`):** Detects edits/untracked/deleted files after checks (`stale` → `unverified`), keeps Windows `.cmd`/`.bat` runner and Tier A host-hook auto-scoping, and adds fail-closed Linux `bwrap`/`prlimit` sandboxing.
+- **Project analytics & Arabic dashboard (`src/project.mjs`, `src/dashboard.mjs`):** Scoped `project` preferences, `usage record`, `quality`, `costs`, and static CSP-hardened RTL HTML `dashboard`. See [docs/workflows.md](./docs/workflows.md).
+
+## The Four Flaws v15.x–v16 Targets
 
 1. **Early guessing** → replaced by **event-driven JIT injection** (`src/jit.mjs`): re-routes on tool failure, domain/file-type shift, phase transition, or precondition failure (rate-limited: 10 min dedup, 30s cooldown, max 4 / 15 min).
 2. **Lexical-only ranking** → replaced by **Skill Contracts + Outcome-Weighted Routing** (`src/contracts.mjs`, `src/outcomes.mjs`): contract fit beats description score, anti-triggers hard-exclude candidates, and cold-start-fair decay statistics sink skills that repeatedly fail in similar contexts.
@@ -116,16 +124,16 @@ Brand-new skills have `totalWeight = 0` → `outcomeDelta = 0` (cold-start fairn
 | --- | --- | --- | --- |
 | **Tier A** | Antigravity, Claude Code | Turn-start hook, `PostToolUse` JIT/containment (+ Claude `PreToolUse` `Bash` SHA-256 gate), 8-tool MCP server, `realpathSync` containment | T0/T1/T2, scoping Qs, attestation, self-audit |
 | **Tier B** | Cursor, Windsurf, Gemini CLI | 8-tool MCP server, `realpathSync` containment, `audit --strict`, `pin`/`rollback` | No host turn/tool hooks; JIT re-search & `verify_completion` are instructed |
-| **Tier C** | **Muse** (`~/.muse`), Codex, Cline, Roo Code, OpenCode, `generic-tier-c` | CLI commands **only when invoked** (`search`, `read --section capsule`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | Compact `<= 200`-token standing rule (`197` tok w/ markers), native search, visible loadout, self-audit. **No automatic host gate.** |
-| **Tier D** | CLI-only / CI | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `pin --verify` | None |
+| **Tier C** | **Muse** (`~/.muse`), Codex, Cline, Roo Code, OpenCode, `generic-tier-c` | CLI commands **only when invoked** (`search`, `read --section auto|capsule`, `workflow`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | Compact `<= 200`-token standing rule (`165` tok w/ markers), native search, visible loadout, self-audit. **No automatic host gate.** |
+| **Tier D** | CLI-only / CI | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `eval --offline`, `pin --verify` | None |
 
-### Tier C Standing-Rule Snippet (`197` tokens with markers / `178` body-only)
+### Tier C Standing-Rule Snippet (`165` tokens with markers / `146` body-only)
 
 ```markdown
 <!-- search-first:standing-rule -->
-- **Search-First:** **T0** chat: reply directly. **T1** task: search first, load 1-2. **T2** broad build: scout, ask 2-4 Qs, prune, load 1-3.
-- **Search & JIT:** Search via `search_capabilities`, native skill search, or `search-first search` (obey anti-triggers); load via `get_skill_instructions` or `search-first read <id> --section capsule`. On failure or domain shift, search before continuing; announce any new skill in one line.
-- **Verify & Audit:** User rules > contract > skill. Run `verify_completion` or `search-first verify-contract` and self-audit first. State `Skills used: <names>` only when a skill was loaded (or `Skill lookup skipped: <reason>` if skipped).
+- Search-First T0 chat needs no lookup. T1 search_capabilities (lean) or search-first search --lean. T2 scout roles, clarify material gaps, prune.
+- Obey anti-triggers. Load only this step via get_skill_instructions (auto) or search-first read. Expand for missing detail. Reuse visible instructions. Search on failure or domain shift.
+- User rules > contract > skill. Verify completion via verify_completion or search-first verify-contract. Report Skills used: <names> only when a skill was loaded (or Skill lookup skipped: <reason> for skipped tasks).
 <!-- search-first:standing-rule -->
 ```
 
@@ -191,17 +199,18 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 
 | Metric | Result | How measured |
 | --- | --- | --- |
-| Automated test suite | **`179/179` passing (`0` fail)** | `npm test` |
+| Automated test suite | **`197/197` passing (`0` fail)** | `npm test` |
+| `evals` offline regression (`eval --offline`) | **`17/17` (`0` FP, `0` changedPicks)**, search `4,068 → 841` est. tok | Fixed 4-fixture corpus (`src/offline.mjs`) |
 | `evals/holdout_v3.json` — **first run (blind, untouched)** | **`41/50` (`82.0%`)**, Top-1 `20/32` (`62.5%`), `0` FP, warm `10.12ms` | Raw 1st run before fixes (`v15.1.0`) |
-| `evals/holdout_v3.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning)**, Top-1 `25/32` (`78.1%`), `0` FP, warm `6.64ms` | In-memory (`1,172` docs / `746.5 KB`) |
+| `evals/holdout_v3.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning)**, Top-1 `25/32` (`78.1%`), `0` FP, warm `13.24ms` | Temp index (`1,174` docs / `748.6 KB`) |
 | `evals/holdout_v2.json` — **first run (blind, untouched in `v13.3.0`)** | **`42/50` (`84.0%`)**, Top-1 `30/36` (`83.3%`), `2` FP | `CHANGELOG.md` (`v13.3.0` initial run) |
-| `evals/holdout_v2.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning)**, Top-1 `32/36` (`88.9%`), `0` FP, warm `4.33ms` | In-memory (`1,172` docs / `746.5 KB`) |
-| `evals/holdout.json` — **post-tuning** (first run in `v13.2.0`: `65.4%`) | `52/52` (`100.0%` post-tuning), Top-1 `39/47` (`83.0%`), `0` FP, warm avg `3.46ms` | In-memory (`1,172` docs / `746.5 KB`) |
-| `evals/benchmark.json` — **tuned dev set** (`legacy` BM25) | `32/32` (`100.0%` post-tuning), Top-1 `23/24` (`95.8%`), `0` FP, warm avg `4.90ms` | In-memory (`1,172` docs / `746.5 KB`) |
+| `evals/holdout_v2.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning)**, Top-1 `32/36` (`88.9%`), `0` FP, warm `12.48ms` | Temp index (`1,174` docs / `748.6 KB`) |
+| `evals/holdout.json` — **post-tuning** (first run in `v13.2.0`: `65.4%`) | `52/52` (`100.0%` post-tuning), Top-1 `40/47` (`85.1%`), `0` FP, warm avg `12.41ms` | Temp index (`1,174` docs / `748.6 KB`) |
+| `evals/benchmark.json` — **tuned dev set** (`legacy` BM25) | `32/32` (`100.0%` post-tuning), Top-1 `24/24` (`100.0%`), `0` FP, warm avg `14.59ms` | Temp index (`1,174` docs / `748.6 KB`) |
 | Capsule savings (repo + 4 contract fixtures) | `2,868 → 1,028` tokens (**`1,840` saved, `64.2%`**) | `measureCapsuleSavings` |
 | Capsule savings (913 installed `SKILL.md` files) | `1,939,451 → 192,106` tokens (**`1,747,345` saved, `90.1%`**) | `measureCapsuleSavings` |
-| Tier C standing-rule snippet size | `197` tokens w/ markers (`178` body-only, `747` chars) | `estimateTokens(TIER_C_STANDING_RULE_SNIPPET)` |
-| Index footprint | `746.5 KB` (`1,172` deduplicated docs: `1,111` skills, `32` plugins, `29` MCPs) | `scanCapabilities()` |
+| Tier C standing-rule snippet size | `165` tokens w/ markers (`146` body-only, `624` chars) | `estimateTokens(TIER_C_STANDING_RULE_SNIPPET)` |
+| Index footprint | `748.6 KB` (`1,174` deduplicated docs: `1,112` skills, `33` plugins, `29` MCPs) | `scanCapabilities()` |
 | Runtime dependencies | `0` | `package.json` |
 
 ## Commands
@@ -223,8 +232,12 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 | `pin <skill\|path> \| --list \| --verify \| --unpin` | SHA-256 raw-byte pinning & silent-mutation detection |
 | `rollback <skill> [--yes]` | Preview or execute byte-for-byte rollback to pinned snapshot |
 | `handoff [--prompt ...] [--skills ...] [--out <f>]` | Export cross-agent JSON handoff packet |
-| `search "<keywords>" [--role ...] [--mode scout]` | CLI capability scout (English, Arabic & Franco-Arab) |
-| `read <id\|path>... [--section capsule\|core\|verification\|full]` | Load compact capsules or paged `SKILL.md` sections |
+| `search "<keywords>" [--lean] [--role ...] [--mode scout]` | CLI capability scout (English, Arabic & Franco-Arab; default limit `3`) |
+| `eval --offline [--json]` | Compare lean and detailed search on a fixed local 4-fixture corpus |
+| `workflow plan / check / next / verify / fail / choose / status` | Plan, check compatibility, advance one active step & verify |
+| `project`, `usage record`, `quality`, `costs`, `dashboard` | Scoped preferences, usage/cost ledger & RTL Arabic HTML dashboard |
+| `sandbox --input file -- program args` | Fail-closed Linux `bwrap`/`prlimit` sandbox for reviewed inputs |
+| `read <id\|path>... [--section auto\|capsule\|core\|verification\|full] [--budget N] [--known-key K]` | Loss-averse auto context, capsules, or paged `SKILL.md` sections |
 | `audit [--fix] [--strict]` | Frontmatter repair + bundle symlink check + 6-category content security scan |
 | `doctor [--agent <id>]` | Reports tier enforcement, contract coverage, outcome ledger, hooks & budget |
 | `vault [status\|optimize\|rebalance\|restore] [--yes]` | L1/L2 Skill Vault (preview by default) |
@@ -235,8 +248,8 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 
 - On instruction-only agents (**Tier C**, including **Muse**), there is no deterministic host gate; compliance relies on the compact standing-rule protocol, conditional `Skills used: <names>` line (only when a skill was actually loaded), contract checks, and self-audit so skips are visible instead of silent.
 - `search-first` never thinks, reasons, or learns by itself — the engine checks/records, the agent decides, and the human approves anything destructive.
-- All benchmark scores depend on the installed skill library; `100.0%` scores on `benchmark.json`, `holdout.json`, `holdout_v2.json`, and `holdout_v3.json` are **post-tuning** regression results (original blind `holdout_v3.json` first run was **`82.0%`**, original blind `holdout_v2.json` first run was **`84.0%`**, original `holdout.json` first run was `65.4%`).
-- `search-first` v15.2.0 runs locally with `179/179` automated tests on Windows 11 (`Node v25.2.1`); live interactive Muse/Claude CLI A/B sessions were not executed here (`claude` CLI not installed on host).
+- Benchmarks other than the fixed offline suite (`eval --offline`) depend on the installed skill library; `100.0%` scores on `benchmark.json`, `holdout.json`, `holdout_v2.json`, and `holdout_v3.json` are **post-tuning** regression results (original blind `holdout_v3.json` first run was **`82.0%`**, original blind `holdout_v2.json` first run was **`84.0%`**, original `holdout.json` first run was `65.4%`).
+- `search-first` v16.0.0 runs locally with `197/197` automated tests on Windows 11 (`Node v25.2.1`); Linux `bwrap`/`prlimit` sandboxing was verified via its fail-closed refusal path on Windows, and live interactive Muse/Claude CLI A/B sessions were not executed here (`claude` CLI not installed on host).
 
 ## Contributing, Security & License
 

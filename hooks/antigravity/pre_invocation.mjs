@@ -45,9 +45,9 @@ const SYNC_THROTTLE_MS = 60_000;
 const MAX_CACHE_ENTRIES = 48;
 const NUMERIC_CHOICE_RE = /^\s*\d+(?:[\s,،]+\d+)*\s*$/;
 const MODEL_FIRST_NUDGE =
-  "[SF] Vaulted skills live outside prompt! T0 chat: answer. T1: search_capabilities->load 1-2. T2 broad: scout(+marketplace)->call ask_question/inline Qs->prune->load.";
+  "[SF] Vaulted skills live outside prompt! T0 chat: answer. T1: search_capabilities(lean)->load best fit. T2 broad: scout->call ask_question if needed->prune->load.";
 const MODEL_FIRST_REPEAT_NUDGE =
-  "[SF] Task? T1: search_capabilities->load 1-2. T2 broad: scout(queries)->ask Qs->prune->batch load.";
+  "[SF] Task? T1: search_capabilities(lean). T2: scout->clarify->prune. Load this step only.";
 const STEP5_PRUNE_NUDGE =
   "[SF | STEP 5 PRUNE] User answered! Review scouted tools: DROP unused ones to save tokens, re-search only new needs, then batch-load ONLY final 1-3 skills via get_skill_instructions(skill_ids).";
 
