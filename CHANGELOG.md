@@ -1,5 +1,28 @@
 # Changelog
 
+## [15.1.0] - 2026-12-26 — Execution Proof, Universal Evidence Receipts & 100-Test Hardening
+Moves `search-first` from "picks skills" to **"proves the work was done"** while keeping zero runtime dependencies, Node >= 18 compatibility, and full backward compatibility for existing `15.0.0` state/packet schemas.
+
+- **Tier 2 Gated State Machine (`444d794`, `src/clarifier.mjs`, `hooks/claude/pre_tool_use.mjs`, `bin/search-first.mjs`):**
+  - Added deterministic Claude Code Tier 2 workflow gate (`classify → scout → ask 2-4 Qs → prune → load per phase → build`), blocking `Write`/`Edit` and file-writing `Bash` / write-named external MCP calls until search, answers, and loadout are recorded. Chat and small concrete edits pass freely; `t2 override`/`reset` are blocked inside agent `Bash`.
+- **Phase 1 — Honest Benchmarks & Conditional Receipt Line (`d76a833`, `README.md`, `README.ar.md`, `repo-cards.json`):**
+  - Reported `evals/holdout_v2.json` raw first run honestly as **`84.0%`** (`42/50`) and labeled `100.0%` scores strictly as post-tuning regression results that depend on installed skills.
+  - Changed standing-rule receipt requirement to emit `Skills used: <names>` only when a skill was actually loaded (`TIER_C_STANDING_RULE_SNIPPET`: `197` tokens w/ markers, `178` body-only).
+- **Phase 1.5 — 3-Setup Activation Benchmark (`f3fec32`, `evals/activation-bench.json`, `evals/run-activation-bench.mjs`):**
+  - Added `search-first eval --activation [--dry-run]` comparing `native`, `static-index`, and `search-first` across Scale `S` (30 skills) and Scale `L` (250 skills) over 20 tasks (incl. 6 zero-skill tasks).
+- **Phase 2 & 2b — Universal Evidence Receipts (`387a327`, `55dae53`, `src/security.mjs`, `hooks/*/post_tool_use.mjs`, `bin/search-first.mjs`):**
+  - Built hook/tool-logged Evidence Receipts across Antigravity hooks, Claude Code hooks, and universal CLI runner `search-first run [--session <id>] [--cwd <dir>] -- <cmd>` + `verify-evidence --receipt --git-files`.
+  - Hardened secret redaction (Stripe `sk_live_`/`rk_live_`, `whsec_`, `npm_`, Bearer, truncated PEM keys). Missing data always returns `"unverified"` (exit `2`), never `"pass"`.
+- **Phase 3 — Preview-Only Contract Draft Generator (`07b2a4c`, `src/contracts.mjs`, `bin/search-first.mjs`):**
+  - Added `search-first contract draft <skill|path> [--json]` generating round-trip schema-valid YAML contracts strictly as stdout preview; hard-refuses `--write`, `--apply`, `--fix`, `--in-place`, `--yes`, `-w`, and `--out` (exit `1`), scrubs secrets, and never fabricates `engine` checks.
+- **100-Test Stress Package & Rule Fixes (`0963f4d`, `23a2a21`, `evals/holdout_v3.json`, `tests/stress-100.test.mjs`, `src/indexer.mjs`, `src/vault.mjs`, `src/normalize.mjs`, `skills/search-first/hook/skill-rules.json`):**
+  - Added 50 brand-new blind prompts (`evals/holdout_v3.json`: **`41/50 = 82.0%` raw 1st run** → **`50/50 = 100.0%` post-tuning**, `0` FP) + 50 programmatic unit/edge/security tests (`tests/stress-100.test.mjs`).
+  - Fixed direct root `plugins/<plugin>/skills/SKILL.md` discovery bug caught by `S50` in `src/indexer.mjs` and `src/vault.mjs` (`1,171 → 1,172` indexed capabilities on host).
+  - Updated `confirm-before-publish` (`gh release create`, `twine upload`, `cargo publish`), `systematic-debugging`, `test-driven-development`, `verification-before-completion`, `writing-skills`, aligned `threejs` → `threejs-suite`, and added `figma-design-to-code` intent rule.
+- **Phase 4 — Single-Skill With/Without A/B Prove Harness (`fed7a08`, `src/prove.mjs`, `evals/prove-webhook.json`, `docs/prove-protocol.md`, `tests/prove.test.mjs`):**
+  - Added host-agnostic `search-first prove [skill|spec.json] [--dry-run|--live] [--repeats N] [--agent claude|codex|gemini] [--record-outcomes] [--json]` (safe `--dry-run` by default; held-out `node --test` files injected strictly post-run; deterministic `PROVEN_GAIN` / `NEUTRAL_BLOAT` / `REGRESSION` / `UNVERIFIED` verdict) + manual 3-skill protocol in `docs/prove-protocol.md`.
+- **Verification:** `npm test` **`166/166` passing (`0` fail)**; `contract lint --dir skills --strict` `1/1 (100%)`; `prove --dry-run` & `eval --activation --dry-run` exit `0` (`liveCalls=0`); `TOOLS.length === 8`; zero runtime npm dependencies.
+
 ## [15.0.0] - 2026-12-24 — Execution-Assurance Layer for Skills
 Reframes `search-first` from "skill search engine" to **"execution-assurance layer for skills"**: strictly a deterministic engine (indexing, ranking, contract checking, budget arithmetic, guardrails, audit logging, outcome statistics) plus an instruction protocol. The engine never thinks, reasons, or learns on its own; the agent classifies, chooses, executes, and verifies; the human approves anything destructive.
 

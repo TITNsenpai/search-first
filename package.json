@@ -1,6 +1,6 @@
 {
   "name": "search-first-agent",
-  "version": "15.0.0",
+  "version": "15.1.0",
   "description": "Execution-assurance layer for AI-agent skills: machine-checkable contracts, JIT capsule loading, compliance verification, outcome-weighted routing & universal Tier A-D compatibility (0 deps)",
   "type": "module",
   "license": "MIT",
@@ -26,9 +26,11 @@
     "evals/holdout.json",
     "evals/holdout_v2.json",
     "evals/holdout_v3.json",
+    "evals/prove-webhook.json",
     "evals/activation-bench.json",
     "evals/run-activation-bench.mjs",
     "evals/fixtures/",
+    "docs/prove-protocol.md",
     "README.md",
     "README.ar.md",
     "SECURITY.md",
@@ -52,7 +54,8 @@
     "contract:lint": "node ./bin/search-first.mjs contract lint",
     "roi": "node ./bin/search-first.mjs roi",
     "eval:holdout": "node ./bin/search-first.mjs eval --file evals/holdout.json",
-    "eval:activation": "node ./bin/search-first.mjs eval --activation --dry-run"
+    "eval:activation": "node ./bin/search-first.mjs eval --activation --dry-run",
+    "prove:dry": "node ./bin/search-first.mjs prove --dry-run"
   },
   "engines": {
     "node": ">=18.0.0"

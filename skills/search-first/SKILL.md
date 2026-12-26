@@ -4,7 +4,7 @@ description: "Use before acting on any non-trivial task to route Skills, Plugins
 license: MIT
 ---
 
-# Search First (v15.0.0 — Execution-Assurance Layer for Skills)
+# Search First (v15.1.0 — Execution-Assurance Layer for Skills)
 
 ## Architecture Principle
 

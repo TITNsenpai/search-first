@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v15.0.0)
+# search-first (v15.1.0)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 104/104 tests passing, 84.0% holdout v2 first run, 5-8ms warm router avg" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 166/166 tests passing, 84.0% holdout v2 first run, 6-7ms warm router avg" width="100%"></picture>
 </p>
 
 ## Architecture Principle
@@ -37,7 +37,7 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## The Four Flaws v15.0.0 Targets
+## The Four Flaws v15.1.0 Targets
 
 1. **Early guessing** → replaced by **event-driven JIT injection** (`src/jit.mjs`): re-routes on tool failure, domain/file-type shift, phase transition, or precondition failure (rate-limited: 10 min dedup, 30s cooldown, max 4 / 15 min).
 2. **Lexical-only ranking** → replaced by **Skill Contracts + Outcome-Weighted Routing** (`src/contracts.mjs`, `src/outcomes.mjs`): contract fit beats description score, anti-triggers hard-exclude candidates, and cold-start-fair decay statistics sink skills that repeatedly fail in similar contexts.
@@ -153,15 +153,17 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 
 | Metric | Result | How measured |
 | --- | --- | --- |
-| Automated test suite | **`104/104` passing (`0` fail)** | `npm test` |
+| Automated test suite | **`166/166` passing (`0` fail)** | `npm test` |
+| `evals/holdout_v3.json` — **first run (blind, untouched)** | **`41/50` (`82.0%`)**, Top-1 `20/32` (`62.5%`), `0` FP, warm `10.12ms` | Raw 1st run before fixes (`v15.1.0`) |
+| `evals/holdout_v3.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning)**, Top-1 `25/32` (`78.1%`), `0` FP, warm `6.64ms` | In-memory (`1,172` docs / `746.5 KB`) |
 | `evals/holdout_v2.json` — **first run (blind, untouched in `v13.3.0`)** | **`42/50` (`84.0%`)**, Top-1 `30/36` (`83.3%`), `2` FP | `CHANGELOG.md` (`v13.3.0` initial run) |
-| `evals/holdout_v2.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning in `v14.2`–`v15.0`)**; **`49/50` (`98.0%`)** on live `745.9 KB` index (`v2-ar-skill-author` excluded by `search-first` anti-trigger) | `node ./bin/search-first.mjs eval --file evals/holdout_v2.json` |
-| `evals/holdout.json` — **post-tuning** (first run in `v13.2.0`: `65.4%`) | `52/52` (`100.0%` post-tuning), Top-1 `39/47` (`83.0%`), `0` FP, warm avg `6.63ms` | `node ./bin/search-first.mjs eval --holdout` |
-| `evals/benchmark.json` — **tuned dev set** (`legacy` BM25) | `32/32` (`100.0%` post-tuning), Top-1 `24/24` (`100.0%`), `0` FP, warm avg `8.08ms` | `node ./bin/search-first.mjs eval` |
+| `evals/holdout_v2.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning)**, Top-1 `32/36` (`88.9%`), `0` FP, warm `4.33ms` | In-memory (`1,172` docs / `746.5 KB`) |
+| `evals/holdout.json` — **post-tuning** (first run in `v13.2.0`: `65.4%`) | `52/52` (`100.0%` post-tuning), Top-1 `39/47` (`83.0%`), `0` FP, warm avg `3.46ms` | In-memory (`1,172` docs / `746.5 KB`) |
+| `evals/benchmark.json` — **tuned dev set** (`legacy` BM25) | `32/32` (`100.0%` post-tuning), Top-1 `23/24` (`95.8%`), `0` FP, warm avg `4.90ms` | In-memory (`1,172` docs / `746.5 KB`) |
 | Capsule savings (repo + 4 contract fixtures) | `2,868 → 1,028` tokens (**`1,840` saved, `64.2%`**) | `measureCapsuleSavings` |
 | Capsule savings (913 installed `SKILL.md` files) | `1,939,451 → 192,106` tokens (**`1,747,345` saved, `90.1%`**) | `measureCapsuleSavings` |
 | Tier C standing-rule snippet size | `197` tokens w/ markers (`178` body-only, `747` chars) | `estimateTokens(TIER_C_STANDING_RULE_SNIPPET)` |
-| Index footprint | `745.9 KB` live inverted index (`711.0 KB` pre-`up` snapshot) | `eval` output |
+| Index footprint | `746.5 KB` (`1,172` deduplicated docs: `1,111` skills, `32` plugins, `29` MCPs) | `scanCapabilities()` |
 | Runtime dependencies | `0` | `package.json` |
 
 ## Commands
@@ -171,8 +173,13 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 | `up [--dry-run]` | Preview/install Tier A–C adapter, read-only audit, sync index, run `doctor` |
 | `undo [--yes]` | Preview or reverse merge, vault & install **byte-for-byte** |
 | `contract lint [--dir <p>] [--strict] [--json]` | Validate skill contracts, verify items & anti-trigger coverage |
+| `contract draft <skill\|path> [--json]` | Preview-only deterministic contract draft generator (never writes without human approval) |
 | `verify-contract <skill> [--cwd <d>] [--attest k=v] [--run-commands]` | Run engine checks & attestations (`pass` / `fail` / `unverifiable`) |
-| `verify-evidence [--require ...] [--skills ...] [--override-reason "..."]` | Evidence-gated completion check with contract & conflict gating |
+| `run [--session <id>] [--cwd <d>] -- <cmd>` | Universal command runner: records redacted exitCode & output for Evidence Receipt on any agent |
+| `verify-evidence [--receipt] [--git-files] [--session <id>] [--skills ...]` | Evidence-gated completion check & tool-logged receipt (missing data = `unverified`) |
+| `t2 <status\|prune\|phase\|load-none\|override\|reset>` | Inspect or manage deterministic Tier 2 gated state machine |
+| `eval --activation [--dry-run]` | 3-setup activation benchmark (`native`, `static-index`, `search-first`; Scale `S`/`L`) |
+| `prove [skill\|spec.json] [--dry-run\|--live] [--repeats N] [--agent ...]` | Single-skill with/without A/B harness (safe dry-run by default; held-out tests injected post-run). See [docs/prove-protocol.md](./docs/prove-protocol.md) for the manual 3-skill protocol. |
 | `jit [--error ...] [--file ...] [--phase ...]` | Evaluate rate-limited event-driven JIT capsule injection |
 | `outcomes [--skill <id>] [--json] \| record ...` | Local outcome ledger statistics & correction recording |
 | `pin <skill\|path> \| --list \| --verify \| --unpin` | SHA-256 raw-byte pinning & silent-mutation detection |
@@ -190,8 +197,8 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 
 - On instruction-only agents (**Tier C**, including **Muse**), there is no deterministic host gate; compliance relies on the compact standing-rule protocol, conditional `Skills used: <names>` line (only when a skill was actually loaded), contract checks, and self-audit so skips are visible instead of silent.
 - `search-first` never thinks, reasons, or learns by itself — the engine checks/records, the agent decides, and the human approves anything destructive.
-- All benchmark scores depend on the installed skill library; `100.0%` scores on `benchmark.json`, `holdout.json`, and `holdout_v2.json` are **post-tuning** regression results (original blind `holdout_v2.json` first run was `84.0%`, original `holdout.json` first run was `65.4%`).
-- `search-first` v15.0.0 runs locally with `104/104` automated tests on Windows 11 (`Node v25.2.1`); live interactive Muse/Claude desktop sessions were not re-run here.
+- All benchmark scores depend on the installed skill library; `100.0%` scores on `benchmark.json`, `holdout.json`, `holdout_v2.json`, and `holdout_v3.json` are **post-tuning** regression results (original blind `holdout_v3.json` first run was **`82.0%`**, original blind `holdout_v2.json` first run was **`84.0%`**, original `holdout.json` first run was `65.4%`).
+- `search-first` v15.1.0 runs locally with `166/166` automated tests on Windows 11 (`Node v25.2.1`); live interactive Muse/Claude CLI A/B sessions were not executed here (`claude` CLI not installed on host).
 
 ## Contributing, Security & License
 

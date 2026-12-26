@@ -1,4 +1,4 @@
-# Security & Privacy Policy (v15.0.0)
+# Security & Privacy Policy (v15.1.0)
 
 ## Architecture Principle
 `search-first` is strictly (1) a **deterministic engine** (indexing, ranking, contract checking, budget math, guardrails, audit logging, outcome statistics) and (2) an **instruction protocol**. The engine never thinks, reasons, learns by itself, or decides. Every security scan and warning is **report-only** — final verdicts belong to the human.

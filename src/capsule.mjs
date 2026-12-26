@@ -12,7 +12,7 @@
 
 import { sanitizeUntrustedSkillText } from "./security.mjs";
 
-export const SEARCH_FIRST_VERSION = "15.0.0";
+export const SEARCH_FIRST_VERSION = "15.1.0";
 export const SEARCH_FIRST_SHORT_VERSION = SEARCH_FIRST_VERSION.split(".").slice(0, 2).join(".");
 
 export function estimateTokens(text) {

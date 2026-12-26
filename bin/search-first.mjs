@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * search-first v15.0.0 CLI
- * Commands: up | undo | contract | verify-contract | verify-evidence | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
+ * search-first v15.1.0 CLI
+ * Commands: up | undo | contract | verify-contract | verify-evidence | run | t2 | prove | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
  */
 
 import fs from "fs";
