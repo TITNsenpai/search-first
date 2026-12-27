@@ -40,7 +40,7 @@
 | **v15.1.0 — إثبات التنفيذ و100 اختبار** | بوابة Tier 2 (`t2`)، إيصالات أدلة عامة لأي إيجنت (`run` + `verify-evidence --receipt --git-files`)، مسودة عقود معاينة فقط (`contract draft`)، بنشمارك التفعيل الثلاثي (`eval --activation --dry-run`)، اختبار A/B لمهارة واحدة (`prove --dry-run\|--live`) + بروتوكول يدوي لـ 3 مهارات ([docs/prove-protocol.md](./docs/prove-protocol.md))، وحزمة 100 اختبار (`holdout_v3.json` + `stress-100.test.mjs`). |
 | **v15.2.0 — تثبيت مستهدف وتحقق بالجلسة والترتيب** | `--agent` المتكرر لـ `up`/`install`/`doctor`، نسخ الملفات المنشورة فقط، فحص `skill_read` و`--require-skill`/`--require-command` بترتيب زمني في الجلسة (مع ربط تلقائي لآخر جلسة هوك في Tier A)، دعم العربية والفرانكو المختلط وعقود أدق، وحفظ حدود `argv` في `run` مع دعم shims `.cmd`/`.bat` على Windows. |
 | **v16.0.0 — البحث المختصر، السياق التلقائي، مخطط العمل ولوحة عربية** | `search --lean` ومؤشر ثقة (`ask` عند فارق `<= 7%`) واختبار `eval --offline` (`17/17` مع تقليص `4,068 → 841` توكن)، وضع القراءة التلقائي `section: "auto"` مع `--budget` و`--known-key`، محرك `workflow plan\|check\|next\|verify\|fail\|choose\|status`، بصمات سلامة المشروع `workspaceDigest` (`stale`)، تفضيلات `project` وتقارير `quality`/`costs` ولوحة HTML عربية (`dashboard`)، وعزل Linux اختياري (`sandbox`). راجع [دليل التشغيل](./docs/workflows.md). |
-| **v16.1.0 — إثبات RED→GREEN، ختم HMAC لسجل التدقيق، فحص صارم للحزم ومشغّل مستقل** | إثبات حتمي لتكرار الخطأ ثم إصلاحه (`red_then_green` في العقود و`--require-red-green` في `verify-evidence` و`workflow verify`) مع إلغاء الإنذار الكاذب في `jit` عند `exitCode === 0`، ختم سجلات `audit-events.jsonl` بتوقيع HMAC-SHA256 محلي (`audit-log --verify`) وفحص `version-drift` في `doctor`، مدقّق `audit --strict` للروابط المكسورة وهروب `../` والملفات اليتيمة/المخفية وانجراف أوامر CLI، ومشغّل مستقل في `~/.local/bin/search-first` مقاوم لمسح كاش `npx` وقابل للتراجع بالبايت عبر `undo --yes` مع دعم `24` بيئة وكيل. |
+| **v16.1.0 — إثبات RED→GREEN، ختم HMAC، تسريع 17x ودعم TypeScript + Python + Rust** | إثبات حتمي لتكرار الخطأ ثم إصلاحه (`red_then_green` و`--require-red-green`) مع إلغاء الإنذار الكاذب في `jit` عند `exitCode === 0`، ختم سجلات `audit-events.jsonl` بتوقيع HMAC-SHA256 محلي (`audit-log --verify`) وفحص `version-drift` في `doctor`، مدقّق `audit --strict` للروابط المكسورة وهروب `../` والملفات اليتيمة وانجراف CLI، مشغّل مستقل في `~/.local/bin/search-first` لـ `24` وكيل، فهرسة تفاضلية أسرع **`17.3x`** (`3,302ms → 191ms`)، تعريفات **TypeScript** رسمية (`types/index.d.ts`)، حزمة **Python SDK** بصفر مكتبات ([python/README.md](./python/README.md))، ومسرّع **Rust** اختياري بصفر Crates أسرع **`6.52x`** لبصمة المشاريع الكبيرة (`search-first accel`). |
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
@@ -52,7 +52,7 @@
 </p>
 
 <p align="center" id="measured-results">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 206/206 اختبار ناجح، 84.0% أول تشغيل holdout v2، قاعدة Tier C بحجم 165 توكن" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 210/210 اختبار ناجح، 84.0% أول تشغيل holdout v2، قاعدة Tier C بحجم 165 توكن" width="100%"></picture>
 </p>
 
 <div dir="rtl">
@@ -136,7 +136,9 @@ search-first verify-evidence --receipt --session task-42 --require-skill my-skil
 
 | القياس | النتيجة | طريقة القياس |
 | :--- | :--- | :--- |
-| الاختبارات الآلية | **`206/206` ناجح (`0` فشل)** | `npm test` |
+| الاختبارات الآلية | **`210/210` ناجح (`0` فشل)** | `npm test` |
+| الفهرسة التفاضلية السريعة (`1,174` عنصر) | **`3,302.4 ms → 190.9 ms` (أسرع `17.3x` بتطابق 100%)** | `skill-scan-cache.json` |
+| مسرّع Rust الاختياري لبصمة الملفات (`1,000` ملف / `65 MB`) | **`518.55 ms → 79.52 ms` (أسرع `6.52x` وتطابق بت-مقابل-بت مع Node)** | `search-first accel bench` |
 | اختبار المقارنة المعزول (`eval --offline`) | **`17/17` (`0` FP، `0` تغيّر بالنتيجة)**، توكن البحث `4,068 → 841` | 4 عقود ثابتة (`src/offline.mjs`) |
 | `evals/holdout_v3.json` — **أول تشغيل (blind، قبل أي ضبط)** | **`41/50` (`82.0%`)**، Top-1 `20/32` (`62.5%`)، `0` FP، متوسط `10.12ms` | أول تشغيل خام (`v15.1.0`) |
 | `evals/holdout_v3.json` — **بعد الضبط (post-tuning regression)** | **`50/50` (`100.0%` بعد الضبط)**، Top-1 `25/32` (`78.1%`)، `0` FP، متوسط `13.24ms` | فهرس مؤقت (`1,174` doc / `748.6 KB`) |

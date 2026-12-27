@@ -29,3 +29,24 @@ jobs:
         run: node ./bin/search-first.mjs --help
       - name: Verify npm package contents
         run: npm pack --dry-run
+
+  polyglot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: TypeScript declaration strict check (tsc --noEmit)
+        run: npx --yes -p typescript@5.8.2 tsc --noEmit -p tsconfig.json
+      - name: Zero-dependency Python SDK test suite
+        run: python -W error -m unittest discover -s python/tests -v
+      - name: Zero-crate Rust native accelerator tests, release build & parity check
+        run: |
+          cargo test --manifest-path rust/search-first-accel/Cargo.toml
+          node ./bin/search-first.mjs accel build
+          node ./bin/search-first.mjs accel bench
+          node --test tests/polyglot-accel.test.mjs

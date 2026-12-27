@@ -1,0 +1,16 @@
+[package]
+name = "search-first-accel"
+version = "16.1.0"
+edition = "2021"
+license = "MIT"
+description = "Optional zero-crate native Rust accelerator for search-first (parallel multi-core workspace SHA-256 digests and batch file hashing with 100% Node.js fallback parity)."
+
+[dependencies]
+# Strictly empty: 100% Rust stdlib only (zero crates.io dependencies, offline-reproducible builds).
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

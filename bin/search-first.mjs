@@ -42,6 +42,7 @@ import { buildInsightsReport } from "../src/telemetry.mjs";
 import { pinSkillVersion, verifyPinnedSkills, rollbackPinnedSkill, listPinnedSkills, unpinSkill } from "../src/pinning.mjs";
 import { buildHandoffPacket, writeHandoffPacket } from "../src/handoff.mjs";
 import { runProveBenchmark, parseProveCliArgs, formatProveReport } from "../src/prove.mjs";
+import { getAcceleratorStatus, buildRustAccelerator, benchmarkAccelerators } from "../src/accel.mjs";
 import {
   redactSecretsAndPII,
   writeAtomicSecure,
@@ -301,6 +302,7 @@ Commands:
   search-first test "<prompt>" [--explain] Dry-run 4-lane matcher + Phase 1/2 scoping & score breakdown
   search-first eval [--holdout] [--explain] [--activation [--dry-run]]  Run benchmark or 3-setup activation bench
   search-first doctor [--agent <id>]     Check installation, live hook probes & index health
+  search-first accel [status|build|bench] [--json]   Inspect, build or benchmark optional zero-crate Rust native accelerator
   search-first miss "<prompt>" --expected <skill>   Log miss AND auto-learn rule immediately
   search-first reject <skill>            Penalize a noisy skill in habit memory
   search-first memory                    Show learned rules & habit-boosted/penalized skills`);
@@ -308,9 +310,28 @@ Commands:
 }
 
 function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = false, onlyAgents = null } = {}) {
-  const index = scanCapabilities({ homeDir, includeWorkspace: false });
+  const targetHookDirs = [];
+  if (explicitDataDir || (!onlyAgents && cmd === "sync")) {
+    targetHookDirs.push(HOOK_DIR);
+  }
+  const seenSkillDirs = new Set();
+  const targetAgentList = [];
+  for (const agent of detectAgents(homeDir, { fallbackUnknownToTierC, onlyAgents })) {
+    const installedSkillDir = path.join(agent.skillsDir, "search-first");
+    if (!seenSkillDirs.has(installedSkillDir) && fs.existsSync(installedSkillDir)) {
+      seenSkillDirs.add(installedSkillDir);
+      const hDir = path.join(installedSkillDir, "hook");
+      targetHookDirs.push(hDir);
+      targetAgentList.push({ id: agent.id, hookDir: hDir });
+    }
+  }
+  const writeCachePaths = [...new Set(targetHookDirs)].map((d) => path.join(d, "skill-scan-cache.json"));
+  const readCachePath = writeCachePaths.find((p) => fs.existsSync(p)) || null;
+  const index = scanCapabilities({ homeDir, includeWorkspace: false, cachePath: readCachePath, writeCachePaths });
   const fastPaths = buildFastPathMap(index, { homeDir });
-  const payload = JSON.stringify(index);
+  const { cacheStats: _omitCacheStats, ...persistedIndex } = index;
+  void _omitCacheStats;
+  const payload = JSON.stringify(persistedIndex);
   const fastPayload = JSON.stringify(fastPaths);
   if (explicitDataDir || (!onlyAgents && cmd === "sync")) {
     writeAtomicSecure(path.join(HOOK_DIR, "skill-index.json"), payload);
@@ -321,18 +342,12 @@ function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = f
   console.log(
     `Synced ${index.docCount} deduplicated capabilities (${JSON.stringify(index.countsByKind)}) into ${kb} KB + ${fastKb} KB fast-path map (avgDocLen=${index.avgDocLen})`
   );
-  const written = new Set();
-  for (const agent of detectAgents(homeDir, { fallbackUnknownToTierC, onlyAgents })) {
-    const installedSkillDir = path.join(agent.skillsDir, "search-first");
-    if (!written.has(installedSkillDir) && fs.existsSync(installedSkillDir)) {
-      written.add(installedSkillDir);
-      const targetHookDir = path.join(installedSkillDir, "hook");
-      writeAtomicSecure(path.join(targetHookDir, "skill-index.json"), payload);
-      writeAtomicSecure(path.join(targetHookDir, "skill-paths.json"), fastPayload);
-      console.log(`  -> [${agent.id}] updated skill-index.json (${kb} KB) + skill-paths.json (${fastKb} KB)`);
-    }
+  for (const t of targetAgentList) {
+    writeAtomicSecure(path.join(t.hookDir, "skill-index.json"), payload);
+    writeAtomicSecure(path.join(t.hookDir, "skill-paths.json"), fastPayload);
+    console.log(`  -> [${t.id}] updated skill-index.json (${kb} KB) + skill-paths.json (${fastKb} KB)`);
   }
-  return { index, kb, fastKb };
+  return { index: persistedIndex, kb, fastKb };
 }
 
 function parseAgentTargets() {
@@ -1590,6 +1605,26 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   }
   console.log(opts.json ? JSON.stringify(report, null, 2) : formatProveReport(report));
   process.exit(!opts.dryRun && report.summary?.verdict === "UNVERIFIED" ? 2 : 0);
+} else if (cmd === "accel") {
+  const sub = args.find((a) => !a.startsWith("--")) || "status";
+  const jsonFlag = args.includes("--json");
+  if (sub === "status") {
+    const st = getAcceleratorStatus({ repoRoot: REPO_ROOT, homeDir: ACTIVE_HOME });
+    if (jsonFlag) console.log(JSON.stringify(st, null, 2));
+    else console.log(`Native Rust accelerator | active=${st.active} | available=${st.available} | cargo=${st.cargoAvailable} | threads=${st.threads ?? "-"} | binary=${st.binaryPath || "none"} | fallback=${st.fallback}`);
+  } else if (sub === "build") {
+    const res = buildRustAccelerator({ repoRoot: REPO_ROOT });
+    if (jsonFlag) console.log(JSON.stringify(res, null, 2));
+    else if (res.ok) console.log(`Built search-first-accel in ${res.durationMs}ms -> ${res.binaryPath}`);
+    else console.error(`Rust accelerator build failed: ${res.error}`);
+    process.exit(res.ok ? 0 : 1);
+  } else if (sub === "bench") {
+    const rep = await benchmarkAccelerators({ cwd: process.cwd(), dataDir: HOOK_DIR, repoRoot: REPO_ROOT, homeDir: ACTIVE_HOME });
+    console.log(JSON.stringify(rep, null, 2));
+  } else {
+    console.error(`Unknown accel subcommand: ${sub} (expected: status | build | bench)`);
+    process.exit(1);
+  }
 } else if (cmd === "init") {
   const dryRun = args.includes("--dry-run");
   const out = initProject({ repoRoot: REPO_ROOT, targetDir: process.cwd(), dryRun });

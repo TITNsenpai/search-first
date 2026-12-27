@@ -27,7 +27,9 @@ try {
       // non-fatal per-agent vault heal
     }
   }
-  const index = scanCapabilities({ homeDir, includeWorkspace: false });
+  const cachePath = path.join(path.dirname(targetIndex), "skill-scan-cache.json");
+  const { cacheStats: _omitCacheStats, ...index } = scanCapabilities({ homeDir, includeWorkspace: false, cachePath });
+  void _omitCacheStats;
   const fastPaths = buildFastPathMap(index);
   const indexJson = JSON.stringify(index);
   const fastJson = JSON.stringify(fastPaths);

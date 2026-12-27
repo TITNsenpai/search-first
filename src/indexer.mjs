@@ -25,9 +25,14 @@ import {
   sanitizeSkillId,
   sanitizeUntrustedSkillText,
   sanitizeMcpConfigSummary,
-  resolveSafeSkillPath
+  resolveSafeSkillPath,
+  sha256Text,
+  writeAtomicSecure
 } from "./security.mjs";
 import { parseSkillContract } from "./contracts.mjs";
+import { SEARCH_FIRST_VERSION } from "./capsule.mjs";
+
+const SCAN_CACHE_SCHEMA = `sf-scan-cache-v1:${SEARCH_FIRST_VERSION}`;
 
 export const GENERIC_ID_TOKENS = new Set(["plugin", "mcp", "skill", "skills", "server"]);
 
@@ -499,8 +504,37 @@ export function computeSkillQualityScore(rawContent, fm, skillDir) {
   return Math.max(1, Math.min(10, score));
 }
 
-function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "", vaultOriginals = null, pluginMetaText = "") {
+function loadScanCacheEntries(cachePath) {
+  if (!cachePath || !fs.existsSync(cachePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf8"));
+    if (parsed && parsed.schema === SCAN_CACHE_SCHEMA && parsed.entries && typeof parsed.entries === "object") {
+      return parsed.entries;
+    }
+  } catch {
+    // ignore corrupt or outdated cache
+  }
+  return null;
+}
+
+function addSkillDir(
+  dirPath,
+  scope,
+  seen,
+  seenFingerprints,
+  homeDir,
+  prefix = "",
+  vaultOriginals = null,
+  pluginMetaText = "",
+  cacheCtx = null
+) {
   if (!fs.existsSync(dirPath)) return [];
+  let realDirPath = "";
+  try {
+    realDirPath = fs.realpathSync(dirPath);
+  } catch {
+    return [];
+  }
   let entries;
   try {
     entries = fs.readdirSync(dirPath, { withFileTypes: true });
@@ -509,18 +543,115 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
   }
   const addedNames = [];
   const targets = [];
-  if (scope === "plugin" && fs.existsSync(path.join(dirPath, "SKILL.md"))) {
-    targets.push({ entryName: prefix || path.basename(dirPath), candidateFile: path.join(dirPath, "SKILL.md") });
+  if (scope === "plugin") {
+    const rootSkill = path.join(dirPath, "SKILL.md");
+    const rootLst = fs.lstatSync(rootSkill, { throwIfNoEntry: false });
+    if (rootLst) {
+      targets.push({
+        entryName: prefix || path.basename(dirPath),
+        candidateFile: rootSkill,
+        realCandidate: rootLst.isFile() && !rootLst.isSymbolicLink() ? path.join(realDirPath, "SKILL.md") : null,
+        fileStat: rootLst.isFile() && !rootLst.isSymbolicLink() ? rootLst : null,
+        dirPathOfSkill: realDirPath
+      });
+    }
   }
   for (const entry of entries) {
-    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-    targets.push({ entryName: entry.name, candidateFile: path.join(dirPath, entry.name, "SKILL.md") });
+    const isDir = entry.isDirectory();
+    const isSym = entry.isSymbolicLink();
+    if (!isDir && !isSym) continue;
+    const candidateFile = path.join(dirPath, entry.name, "SKILL.md");
+    if (!isSym) {
+      const lst = fs.lstatSync(candidateFile, { throwIfNoEntry: false });
+      if (!lst) continue;
+      if (lst.isFile() && !lst.isSymbolicLink()) {
+        targets.push({
+          entryName: entry.name,
+          candidateFile,
+          realCandidate: path.join(realDirPath, entry.name, "SKILL.md"),
+          fileStat: lst,
+          dirPathOfSkill: path.join(realDirPath, entry.name)
+        });
+        continue;
+      }
+    }
+    targets.push({
+      entryName: entry.name,
+      candidateFile,
+      realCandidate: null,
+      fileStat: null,
+      dirPathOfSkill: null
+    });
   }
-  for (const { entryName, candidateFile } of targets) {
+
+  for (const item of targets) {
+    const { entryName, candidateFile } = item;
     // Enforce realpath containment so symlinked SKILL.md files cannot read outside dirPath!
-    const safeFile = resolveSafeSkillPath(candidateFile, [dirPath]);
+    const safeFile = item.realCandidate || resolveSafeSkillPath(candidateFile, [realDirPath]);
     if (!safeFile) continue;
     try {
+      const st = item.fileStat || fs.statSync(safeFile);
+      const skillFolder = item.dirPathOfSkill || path.dirname(safeFile);
+      const compactPath =
+        scope === "workspace"
+          ? `.agents/skills/${entryName}/SKILL.md`
+          : encodeCompactPath(candidateFile, homeDir, { isSkill: true });
+
+      let origRaw = "";
+      if (vaultOriginals && vaultOriginals.size > 0) {
+        origRaw =
+          vaultOriginals.get(normalizeLookupKey(encodeHomePath(candidateFile, homeDir))) ||
+          vaultOriginals.get(normalizeLookupKey(candidateFile)) ||
+          vaultOriginals.get(normalizeLookupKey(safeFile)) ||
+          "";
+      }
+
+      let entryKey = "";
+      let cacheSig = "";
+      if (cacheCtx) {
+        entryKey = `skill|${scope}|${prefix}|${compactPath}`;
+        cacheSig = `${safeFile}:${st.size}:${Math.trunc(st.mtimeMs * 1000)}:${pluginMetaText}:${origRaw ? sha256Text(origRaw).slice(0, 16) : ""}`;
+        const hit = cacheCtx.prev?.[entryKey];
+        if (hit && hit.sig === cacheSig && hit.baseName) {
+          if (hit.duplicateSkip) {
+            const dupFp = fingerprintDesc(hit.baseName, hit.rawDescription || "");
+            if ((dupFp && seenFingerprints.has(dupFp)) || seen.has(hit.id || hit.baseName)) {
+              if (!hit.collisionSkip) addedNames.push(hit.baseName);
+              cacheCtx.next[entryKey] = hit;
+              cacheCtx.hits++;
+              continue;
+            }
+          } else if (hit.docRecord) {
+            const fp = fingerprintDesc(hit.baseName, hit.rawDescription || "");
+            if (fp && seenFingerprints.has(fp)) {
+              addedNames.push(hit.baseName);
+              cacheCtx.next[entryKey] = hit;
+              cacheCtx.hits++;
+              continue;
+            }
+            let id = hit.baseName;
+            if (seen.has(id)) {
+              if (scope === "workspace") id = `workspace:${hit.baseName}`;
+              else if (prefix) id = `${prefix}:${hit.baseName}`;
+              if (seen.has(id)) {
+                cacheCtx.next[entryKey] = hit;
+                cacheCtx.hits++;
+                continue;
+              }
+            }
+            if (hit.id === id) {
+              if (fp) seenFingerprints.add(fp);
+              addedNames.push(hit.baseName);
+              seen.set(id, hit.docRecord);
+              cacheCtx.next[entryKey] = hit;
+              cacheCtx.hits++;
+              continue;
+            }
+          }
+        }
+        cacheCtx.misses++;
+      }
+
       const raw = fs.readFileSync(safeFile, "utf8");
       const fm = parseFrontmatter(raw.slice(0, 4096));
       const baseName = sanitizeSkillId(fm.name || entryName, entryName);
@@ -530,19 +661,13 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
       // Recover full original frontmatter description & tags from vault-manifest.json for indexing ONLY
       let recoveredDescription = "";
       let recoveredTags = [];
-      if (vaultOriginals && vaultOriginals.size > 0) {
-        const origRaw =
-          vaultOriginals.get(normalizeLookupKey(encodeHomePath(candidateFile, homeDir))) ||
-          vaultOriginals.get(normalizeLookupKey(candidateFile)) ||
-          vaultOriginals.get(normalizeLookupKey(safeFile));
-        if (origRaw) {
-          const origFm = parseFrontmatter(origRaw);
-          if (origFm.description) {
-            recoveredDescription = sanitizeUntrustedSkillText(origFm.description, { maxChars: 450 });
-          }
-          if (Array.isArray(origFm.tags) && origFm.tags.length > 0) {
-            recoveredTags = origFm.tags;
-          }
+      if (origRaw) {
+        const origFm = parseFrontmatter(origRaw);
+        if (origFm.description) {
+          recoveredDescription = sanitizeUntrustedSkillText(origFm.description, { maxChars: 450 });
+        }
+        if (Array.isArray(origFm.tags) && origFm.tags.length > 0) {
+          recoveredTags = origFm.tags;
         }
       }
       const indexDescription =
@@ -551,6 +676,9 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
       const fp = fingerprintDesc(baseName, description);
       if (fp && seenFingerprints.has(fp)) {
         addedNames.push(baseName);
+        if (cacheCtx && entryKey) {
+          cacheCtx.next[entryKey] = { sig: cacheSig, duplicateSkip: true, baseName, rawDescription: description };
+        }
         continue;
       }
 
@@ -558,12 +686,17 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
       if (seen.has(id)) {
         if (scope === "workspace") id = `workspace:${baseName}`;
         else if (prefix) id = `${prefix}:${baseName}`;
-        if (seen.has(id)) continue;
+        if (seen.has(id)) {
+          if (cacheCtx && entryKey) {
+            cacheCtx.next[entryKey] = { sig: cacheSig, duplicateSkip: true, collisionSkip: true, id, baseName, rawDescription: description };
+          }
+          continue;
+        }
       }
       if (fp) seenFingerprints.add(fp);
       addedNames.push(baseName);
 
-      const quality = computeSkillQualityScore(raw, fm, path.dirname(safeFile));
+      const quality = computeSkillQualityScore(raw, fm, skillFolder);
       const combinedTags = [...new Set([...(fm.tags || []), ...recoveredTags])]
         .map((t) => sanitizeUntrustedSkillText(t, { maxChars: 60 }))
         .filter(Boolean)
@@ -595,7 +728,7 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
       const rawIdParts = id.replace(/^(plugin|mcp):/, "").toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
       const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
 
-      seen.set(id, {
+      const docRecord = {
         id,
         kind: "skill",
         vendor: prefix || "",
@@ -609,11 +742,21 @@ function addSkillDir(dirPath, scope, seen, seenFingerprints, homeDir, prefix = "
         contractVersion: contractParsed.hasContract && contractParsed.valid ? contractParsed.contract.version : undefined,
         idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
         description: compactSummary(description, 92),
-        path: scope === "workspace" ? `.agents/skills/${entryName}/SKILL.md` : encodeCompactPath(candidateFile, homeDir, { isSkill: true }),
+        path: compactPath,
         tokens: tokenize(textForIndex, { forIndex: true }),
         concepts: computeConceptProfile(textForIndex),
         simhash: computeLatinSimHash(`${id} ${indexDescription.slice(0, 120)}`)
-      });
+      };
+      seen.set(id, docRecord);
+      if (cacheCtx && entryKey) {
+        cacheCtx.next[entryKey] = {
+          sig: cacheSig,
+          id,
+          baseName,
+          rawDescription: description,
+          docRecord
+        };
+      }
     } catch {
       // skip unreadable
     }
@@ -646,11 +789,22 @@ export function scanCapabilities({
   cwd = process.cwd(),
   extraDirs = [],
   isolated = false,
-  includeWorkspace = false
+  includeWorkspace = false,
+  cachePath = null,
+  writeCachePaths = null
 } = {}) {
   const seen = new Map();
   const seenFingerprints = new Set();
   const vaultOriginals = loadVaultOriginalFrontmatters(homeDir, extraDirs);
+  const cacheCtx =
+    cachePath || (Array.isArray(writeCachePaths) && writeCachePaths.length > 0)
+      ? {
+          prev: loadScanCacheEntries(cachePath),
+          next: Object.create(null),
+          hits: 0,
+          misses: 0
+        }
+      : null;
   const roots = [
     ...extraDirs.map((dir) => ({ kind: "skill", scope: "custom", dir })),
     ...(isolated ? [] : defaultScanRoots(homeDir, cwd, { includeWorkspace }))
@@ -658,7 +812,7 @@ export function scanCapabilities({
 
   // 1. Standalone Skills
   for (const root of roots) {
-    addSkillDir(root.dir, root.scope, seen, seenFingerprints, homeDir, "", vaultOriginals);
+    addSkillDir(root.dir, root.scope, seen, seenFingerprints, homeDir, "", vaultOriginals, "", cacheCtx);
   }
 
   // 2. Installed Plugins (`~/.gemini/config/plugins/<plugin>/`)
@@ -696,7 +850,8 @@ export function scanCapabilities({
           homeDir,
           entry.name,
           vaultOriginals,
-          pluginMetaText
+          pluginMetaText,
+          cacheCtx
         );
 
         if (manifest) {
@@ -751,6 +906,31 @@ export function scanCapabilities({
           .readdirSync(serverDir)
           .filter((f) => f.endsWith(".json"))
           .slice(0, 30);
+        if (toolFiles.length === 0) continue;
+
+        let mcpCacheKey = "";
+        let mcpSig = "";
+        if (cacheCtx) {
+          mcpCacheKey = `mcp|${mcpId}`;
+          const statParts = [];
+          for (const tf of toolFiles) {
+            try {
+              const st = fs.statSync(path.join(serverDir, tf));
+              statParts.push(`${tf}:${st.size}:${Math.trunc(st.mtimeMs * 1000)}`);
+            } catch {
+              statParts.push(`${tf}:err`);
+            }
+          }
+          mcpSig = statParts.join("|");
+          const mcpHit = cacheCtx.prev?.[mcpCacheKey];
+          if (mcpHit && mcpHit.sig === mcpSig && mcpHit.docRecord) {
+            seen.set(mcpId, mcpHit.docRecord);
+            cacheCtx.next[mcpCacheKey] = mcpHit;
+            cacheCtx.hits++;
+            continue;
+          }
+          cacheCtx.misses++;
+        }
 
         const toolNames = [];
         const toolSnippets = [];
@@ -772,7 +952,7 @@ export function scanCapabilities({
         const rawIdParts = serverName.toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
         const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
 
-        seen.set(mcpId, {
+        const mcpDocRecord = {
           id: mcpId,
           kind: "mcp",
           vendor: "",
@@ -782,7 +962,11 @@ export function scanCapabilities({
           tokens: tokenize(textForIndex, { forIndex: true }),
           concepts: computeConceptProfile(textForIndex),
           simhash: computeLatinSimHash(`${serverName} ${toolNames.slice(0, 6).join(" ")}`)
-        });
+        };
+        seen.set(mcpId, mcpDocRecord);
+        if (cacheCtx && mcpCacheKey) {
+          cacheCtx.next[mcpCacheKey] = { sig: mcpSig, id: mcpId, docRecord: mcpDocRecord };
+        }
       }
     } catch {
       // ignore
@@ -881,12 +1065,40 @@ export function scanCapabilities({
     return rec;
   });
 
+  if (cacheCtx) {
+    const prevCount = cacheCtx.prev ? Object.keys(cacheCtx.prev).length : -1;
+    const nextCount = Object.keys(cacheCtx.next).length;
+    const cacheDirty = cacheCtx.misses > 0 || prevCount !== nextCount;
+    const targetsToWrite = new Set(
+      [...(Array.isArray(writeCachePaths) ? writeCachePaths : []), ...(cachePath && !writeCachePaths ? [cachePath] : [])].filter(Boolean)
+    );
+    if (targetsToWrite.size > 0) {
+      let cacheJson = null;
+      for (const cp of targetsToWrite) {
+        if (!cacheDirty && fs.existsSync(cp)) continue;
+        try {
+          if (!cacheJson) {
+            cacheJson = JSON.stringify({
+              schema: SCAN_CACHE_SCHEMA,
+              updatedAt: new Date().toISOString(),
+              entries: cacheCtx.next
+            });
+          }
+          writeAtomicSecure(cp, cacheJson);
+        } catch {
+          // non-fatal cache write failure
+        }
+      }
+    }
+  }
+
   return {
     version: "13.3.0",
     generatedAt: new Date().toISOString(),
     docCount: docs.length,
     countsByKind,
     avgDocLen: Number((totalLen / N).toFixed(2)),
+    ...(cacheCtx ? { cacheStats: { hits: cacheCtx.hits, misses: cacheCtx.misses } } : {}),
     postings,
     docs
   };

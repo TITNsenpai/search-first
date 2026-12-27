@@ -1,6 +1,8 @@
 node_modules/
+/hook/
 skills/search-first/hook/skill-index.json
 skills/search-first/hook/skill-paths.json
+skills/search-first/hook/skill-scan-cache.json
 skills/search-first/hook/learned-rules.json
 skills/search-first/hook/usage-memory.json
 skills/search-first/hook/last-turn.json
@@ -37,3 +39,9 @@ docs/SALES-KIT.md
 *.key
 
 skills/search-first/hook/projects/
+rust/search-first-accel/target/
+python/**/__pycache__/
+python/*.egg-info/
+python/build/
+python/dist/
+.pytest_cache/

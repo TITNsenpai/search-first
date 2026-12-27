@@ -289,6 +289,7 @@ const CLI_COMMAND_FLAGS = {
   ],
   audit: ["--fix", "--strict"],
   "audit-log": ["--verify", "--limit", "--event"],
+  accel: ["--json"],
   approve: ["--list", "--tool", "--command", "--ttl"],
   trust: ["--revoke", "--status"],
   jit: ["--error", "--file", "--phase", "--command", "--cwd", "--scope", "--json"],

@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 206/206 tests passing, 84.0% holdout v2 first run, 165 tok Tier C rule" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 210/210 tests passing, 84.0% holdout v2 first run, 165 tok Tier C rule" width="100%"></picture>
 </p>
 
 ## Architecture Principle
@@ -43,6 +43,7 @@ The engine records, measures, matches, checks, and warns. The agent classifies, 
 - **HMAC-SHA256 audit sealing & `version-drift` doctor check (`audit-log --verify`, `doctor`):** Seals every `audit-events.jsonl` entry with a per-directory `0o600` `audit.key` (`_sig`), refusing hand-edited (`fail`) or unsigned (`unverified`) audit records, and flags outdated installed agent bundles in `search-first doctor`.
 - **Deep `audit --strict` bundle & CLI-drift validator (`src/auditor.mjs`):** Detects broken relative links, `../` bundle escapes, orphan or 2-hop hidden `references/*.md` files, harness-locked frontmatter keys (`allowed-tools`, `context`, `hooks`, `model`), and stale `search-first` CLI commands/flags across Markdown docs.
 - **`npx`-resilient standalone CLI launcher & 24-harness detection (`src/installer.mjs`):** Installs `~/.local/bin/search-first` (`.cmd` on Windows) backed by a self-contained engine bundle surviving `_npx` cache eviction (100% reversible via `search-first undo --yes`), plus Tier C auto-detection for `trae`, `continue`, `junie`, `openhands`, `aider-desk`, `openclaw`, `copilot`, `kiro`, `pi`, `goose`, `qwen`, `zed`, `devin`, and `augment`.
+- **Incremental `17.3x` index cache & polyglot SDKs (`types/index.d.ts`, `python/`, `rust/search-first-accel`):** Cuts warm `sync` across `1,174` capabilities from `3,302 ms` to **`191 ms`**, ships official strict **TypeScript** declarations (`src/index.mjs` + `types/index.d.ts`, `0` runtime deps), a zero-dependency **Python 3.9+ SDK** ([python/README.md](./python/README.md) with persistent `<2ms` MCP stdio client for LangGraph/CrewAI/AutoGen/OpenHands), and an optional zero-crate **12-thread Rust native accelerator** ([rust/search-first-accel/README.md](./rust/search-first-accel/README.md), **`6.52x` faster** `workspaceDigest` on 1,000-file / 65 MB worktrees with bit-for-bit Node fallback parity via `search-first accel`).
 - **Lean search & offline regression (`search --lean`, `eval --offline`):** Default shortlist of `3` with heuristic `confidence` tie prompts (`ask` within `7%`), official doc links for gaps, expanded Arabic/Franco dialects, and a fixed 17-case offline suite (`17/17`, `0` FP, `4,068 → 841` est. search tokens).
 - **Loss-averse auto context (`section: "auto"`, `src/budget.mjs`):** Preserves rules, warnings, fenced blocks, and full contracts; defers only supplementary sections; supports optional `--budget` (all-or-nothing, no fake `skill_read`) and `--known-key` / `known_key` reuse keys. Legacy `capsule`, `core`, `verification`, and paginated `full` reads remain available.
 - **CLI workflow graph (`src/workflow.mjs`):** `workflow plan | check | next | verify | fail | choose | status` checks dependencies/conflicts, loads one active step at a time, enforces evidence gates, and excludes failed picks from retries.
@@ -203,7 +204,9 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 
 | Metric | Result | How measured |
 | --- | --- | --- |
-| Automated test suite | **`206/206` passing (`0` fail)** | `npm test` |
+| Automated test suite | **`210/210` passing (`0` fail)** | `npm test` |
+| Incremental index sync (`1,174` capabilities) | **`3,302.4 ms → 190.9 ms` (`17.3x` faster, `0` misses)** | `skill-scan-cache.json` (`exactDocsAndPostingsParity=true`) |
+| Optional zero-crate Rust native `workspaceDigest` (`1,000` files / `65 MB`) | **`518.55 ms → 79.52 ms` (`6.52x` faster, bit-for-bit SHA-256 parity)** | `search-first accel bench` (12 threads, pure Node fallback) |
 | `evals` offline regression (`eval --offline`) | **`17/17` (`0` FP, `0` changedPicks)**, search `4,068 → 841` est. tok | Fixed 4-fixture corpus (`src/offline.mjs`) |
 | `evals/holdout_v3.json` — **first run (blind, untouched)** | **`41/50` (`82.0%`)**, Top-1 `20/32` (`62.5%`), `0` FP, warm `10.12ms` | Raw 1st run before fixes (`v15.1.0`) |
 | `evals/holdout_v3.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning)**, Top-1 `25/32` (`78.1%`), `0` FP, warm `13.24ms` | Temp index (`1,174` docs / `748.6 KB`) |
@@ -244,6 +247,7 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 | `read <id\|path>... [--section auto\|capsule\|core\|verification\|full] [--budget N] [--known-key K]` | Loss-averse auto context, capsules, or paged `SKILL.md` sections |
 | `audit [--fix] [--strict]` | Frontmatter repair + bundle symlink/reference/escape/portability/CLI-drift checks + 6-category security scan |
 | `doctor [--agent <id>]` | Reports tier enforcement, `version-drift`, contract coverage, outcome ledger, hooks & budget |
+| `accel [status\|build\|bench] [--json]` | Inspect, build, or benchmark optional zero-crate Rust native accelerator (`search-first-accel`) |
 | `vault [status\|optimize\|rebalance\|restore] [--yes]` | L1/L2 Skill Vault (preview by default) |
 | `merge [--yes] \| restore` / `dedup` | Lossless Super-Skill consolidation (preview by default) |
 | `approve` / `audit-log [--verify]` / `trust` / `roi` / `insights` / `mcp` / `init` | Approvals, HMAC-sealed redacted audit log, workspace trust, ROI, telemetry, MCP stdio, repo init |
@@ -253,7 +257,7 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 - On instruction-only agents (**Tier C**, including **Muse**), there is no deterministic host gate; compliance relies on the compact standing-rule protocol, conditional `Skills used: <names>` line (only when a skill was actually loaded), contract checks, and self-audit so skips are visible instead of silent.
 - `search-first` never thinks, reasons, or learns by itself — the engine checks/records, the agent decides, and the human approves anything destructive.
 - Benchmarks other than the fixed offline suite (`eval --offline`) depend on the installed skill library; `100.0%` scores on `benchmark.json`, `holdout.json`, `holdout_v2.json`, and `holdout_v3.json` are **post-tuning** regression results (original blind `holdout_v3.json` first run was **`82.0%`**, original blind `holdout_v2.json` first run was **`84.0%`**, original `holdout.json` first run was `65.4%`).
-- `search-first` v16.1.0 runs locally with `206/206` automated tests on Windows 11 (`Node v25.2.1`); Linux `bwrap`/`prlimit` sandboxing was verified via its fail-closed refusal path on Windows, and live interactive Muse/Claude CLI A/B sessions were not executed here (`claude` CLI not installed on host).
+- `search-first` v16.1.0 runs locally with `210/210` automated tests on Windows 11 (`Node v25.2.1`, `Python 3.14.6`, `rustc 1.100.0`); Linux `bwrap`/`prlimit` sandboxing was verified via its fail-closed refusal path on Windows, and live interactive Muse/Claude CLI A/B sessions were not executed here (`claude` CLI not installed on host).
 
 ## Contributing, Security & License
 

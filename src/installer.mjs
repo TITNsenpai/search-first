@@ -67,6 +67,8 @@ const STANDING_RULE_BLOCK = TIER_C_STANDING_RULE_SNIPPET.replace(
 );
 
 const ENGINE_FILES = [
+  "index.mjs",
+  "accel.mjs",
   "security.mjs",
   "budget.mjs",
   "integrity.mjs",

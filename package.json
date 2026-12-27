@@ -3,6 +3,15 @@
   "version": "16.1.0",
   "description": "Execution-assurance layer for AI-agent skills: machine-checkable contracts, JIT capsule loading, compliance verification, outcome-weighted routing & universal Tier A-D compatibility (0 deps)",
   "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.mjs"
+    },
+    "./package.json": "./package.json"
+  },
   "license": "MIT",
   "author": "TITNsenpai",
   "homepage": "https://github.com/TITNsenpai/search-first#readme",
@@ -19,6 +28,8 @@
   "files": [
     "bin/",
     "src/",
+    "types/",
+    "tsconfig.json",
     "hooks/",
     "skills/search-first/SKILL.md",
     "skills/search-first/hook/skill-rules.json",
