@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * search-first v16.0.0 CLI
+ * search-first v16.1.0 CLI
  * Commands: up | undo | contract | verify-contract | verify-evidence | run | sandbox | workflow | project | usage | quality | costs | dashboard | t2 | prove | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
  */
 
@@ -51,6 +51,7 @@ import {
   issueExactCallApproval,
   listExactCallApprovals,
   readAuditEvents,
+  verifyAuditLogIntegrity,
   readVerificationEvents,
   observedSkillIds,
   recordCompletionEvidence,
@@ -268,11 +269,11 @@ Quickest Start (One Command):
                                          Export cross-agent handoff packet (signals, picks, pruned, budget, pending verify)
   search-first approve --tool <name> --command "<exact cmd>" [--ttl N] | --list
                                          Single-use SHA-256 exact-call approval for PreToolUse gate
-  search-first audit-log [--limit N] [--event <type>]
-                                         Inspect redacted append-only audit-events.jsonl trail
+  search-first audit-log [--verify] [--limit N] [--event <type>]
+                                         Inspect or HMAC-verify redacted append-only audit-events.jsonl trail
   search-first run [--session <id>] [--cwd <dir>] -- <command...>
                                          Universal command runner: records redacted exitCode & output for Evidence Receipt on any agent
-  search-first verify-evidence [--require <ref>...] [--require-skill <id>...] [--require-command "<cmd>"...] [--record <type>:<ref>:<ok>] [--receipt] [--git-files] [--session <id>] [--markdown]
+  search-first verify-evidence [--require <ref>...] [--require-skill <id>...] [--require-command "<cmd>"...] [--require-red-green "<cmd>"...] [--record <type>:<ref>:<ok>] [--receipt] [--git-files] [--session <id>] [--markdown]
                                          Evidence-gated completion check against recorded observations
   search-first prove [skill|spec.json] [--dry-run|--live] [--repeats N] [--agent claude|codex|gemini] [--record-outcomes] [--json]
                                          Single-skill with/without A/B harness (safe dry-run by default; held-out tests injected post-run)
@@ -292,7 +293,7 @@ Commands:
   search-first tokens                    Run empirical token-savings profiler across all benchmark scenarios
   search-first status                    Instant dashboard: agents, index KB, capabilities & token footprint
   search-first sync                      Build macro-compressed Inverted Index (Skills + Plugins + MCPs)
-  search-first audit [--fix]             Diagnose (& auto-repair!) broken SKILL.md YAML frontmatters
+  search-first audit [--fix] [--strict]  Diagnose (& auto-repair!) broken SKILL.md YAML + strict bundle/reference/CLI-drift validator
   search-first mcp                       Run zero-dependency stdio MCP Server
   search-first init [--dry-run]          Initialize search-first inside the current Git repo for teams
   search-first install [--agent <id>] [--dry-run]   Install selected adapters without indexing
@@ -1074,6 +1075,11 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     console.log(JSON.stringify(entry, null, 2));
   }
 } else if (cmd === "audit-log") {
+  if (args.includes("--verify")) {
+    const rep = verifyAuditLogIntegrity(AUDIT_PATH);
+    console.log(JSON.stringify(rep, null, 2));
+    process.exit(rep.ok ? 0 : 1);
+  }
   const limIdx = args.indexOf("--limit");
   const evIdx = args.indexOf("--event");
   const limit = limIdx >= 0 ? Number(args[limIdx + 1]) || 30 : 30;
@@ -1252,6 +1258,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   const reqs = [];
   const requiredSkills = [];
   const expectedChecks = [];
+  const requiredRedGreen = [];
   const explicitSkills = [];
   const attestations = {};
   const pendingRecords = [];
@@ -1268,14 +1275,16 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     if (args[i] === "--require" && args[i + 1]) {
       reqs.push(args[i + 1]);
       i++;
-    } else if (args[i] === "--require-skill" || args[i] === "--require-command") {
+    } else if (args[i] === "--require-skill" || args[i] === "--require-command" || args[i] === "--require-red-green") {
       const flag = args[i];
       const value = args[++i]?.trim();
       if (!value || value.startsWith("--")) {
         console.error(flag + " needs a value.");
         process.exit(1);
       }
-      (flag === "--require-skill" ? requiredSkills : expectedChecks).push(value);
+      if (flag === "--require-skill") requiredSkills.push(value);
+      else if (flag === "--require-command") expectedChecks.push(value);
+      else requiredRedGreen.push(value);
     } else if (args[i] === "--skills" && args[i + 1]) {
       for (const s of args[i + 1].split(",").map((x) => x.trim()).filter(Boolean)) explicitSkills.push(s);
       i++;
@@ -1343,6 +1352,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     requirements: reqs,
     requiredSkills,
     expectedChecks,
+    requiredRedGreen,
     sessionId,
     sinceMs,
     cwd: targetCwd,
@@ -1358,7 +1368,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   } else {
     console.log(JSON.stringify(report, null, 2));
   }
-  if (receiptFlag || requiredSkills.length || expectedChecks.length) {
+  if (receiptFlag || requiredSkills.length || expectedChecks.length || requiredRedGreen.length) {
     const st = report.receipt?.status || "unverified";
     process.exit(st === "pass" ? 0 : st === "unverified" ? 2 : 1);
   }

@@ -45,7 +45,7 @@ export function runExtension(cmd, args, env) {
     output(recordUsage(dir, cwd, { ...v, inputRate: v["input-rate"], outputRate: v["output-rate"] }));
   } else if (cmd === "workflow") {
     const { values: v, positionals: [action, ...rest] } = options(args,
-      ["session", "budget", "query"], ["role", "skill", "tool", "permission", "attest", "require-command"], ["replace", "reload"]);
+      ["session", "budget", "query"], ["role", "skill", "tool", "permission", "attest", "require-command", "require-red-green"], ["replace", "reload"]);
     const attestations = Object.fromEntries((v.attest || []).map(pair => {
       const eq = pair.indexOf("=");
       if (eq < 1) throw Error("Use --attest id=evidence");
@@ -55,7 +55,7 @@ export function runExtension(cmd, args, env) {
     if (budget != null && (!Number.isInteger(budget) || budget < 1 || budget > 100000)) throw Error("Invalid budget.");
     const result = workflow(action, { ...v, budget, goal: rest.join(" "), id: rest[0], roles: v.role,
       skills: action === "check" ? rest.concat(v.skill || []) : v.skill, tools: v.tool, permissions: v.permission,
-      commands: v["require-command"], attestations }, env);
+      commands: v["require-command"], redGreen: v["require-red-green"], attestations }, env);
     output(result);
     if (result.compatible === false || result.blocked || (action === "verify" && !result.verified)) return 2;
   } else {

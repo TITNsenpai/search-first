@@ -24,6 +24,7 @@ import {
   readVerificationEvents,
   observedSkillIds,
   recordCompletionEvidence,
+  evaluateRedGreenProof,
   redactSecretsAndPII,
   containsRawSecret
 } from "./security.mjs";
@@ -60,7 +61,8 @@ export const ENGINE_VERIFY_TYPES = new Set([
   "file_not_matches",
   "json_valid",
   "command_exit_0",
-  "command_output_matches"
+  "command_output_matches",
+  "red_then_green"
 ]);
 
 export const ATTESTED_VERIFY_TYPES = new Set(["checklist"]);
@@ -561,9 +563,15 @@ export function validateContract(rawContract, { skillId = "unknown" } = {}) {
               return;
             }
           }
-          if (type === "command_exit_0" && !String(item.command || "").trim()) {
-            errors.push(`Skill "${skillId}": uncheckable-verify-item "${id}" — "command_exit_0" requires "command".`);
+          if ((type === "command_exit_0" || type === "red_then_green") && !String(item.command || "").trim()) {
+            errors.push(`Skill "${skillId}": uncheckable-verify-item "${id}" — "${type}" requires "command".`);
             return;
+          }
+          if (type === "red_then_green" && item.pattern !== undefined && String(item.pattern).trim()) {
+            if (!isSafeRegexPattern(String(item.pattern))) {
+              errors.push(`Skill "${skillId}": unsafe or invalid regex in verify "${id}" pattern: "${item.pattern}".`);
+              return;
+            }
           }
           if (type === "command_output_matches") {
             if (!String(item.command || "").trim() || !String(item.pattern || "").trim()) {
@@ -1512,6 +1520,16 @@ export function verifySkillContract(
             evidence: `Invalid JSON in ${item.path}: ${err.message}`
           });
         }
+      } else if (item.type === "red_then_green") {
+        const rg = evaluateRedGreenProof(recentEvents, item.command, { outputPattern: item.pattern || null });
+        checks.push({
+          id: item.id,
+          kind: "engine",
+          type: "red_then_green",
+          required: item.required !== false,
+          status: rg.status === "unverified" ? "unverifiable" : rg.status,
+          evidence: rg.reason
+        });
       } else if (item.type === "command_exit_0" || item.type === "command_output_matches") {
         // Never allow agent attestation to fake an engine command check!
         const normTarget = String(item.command || "").trim().replace(/\s+/g, " ");

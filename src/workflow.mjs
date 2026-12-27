@@ -247,9 +247,9 @@ export function workflow(action, opts, env) {
     return picks.length ? { failed: step.id, alternatives: picks[0].candidates, next: "Choose a replacement, skip or re-plan." }
       : { failed: step.id, blocked: ["Required dependency failed. Re-plan."] };
   }
-  if (!step.checks && !opts.commands?.length) throw Error("Use --require-command for a step without substantive contract checks.");
+  if (!step.checks && !opts.commands?.length && !opts.redGreen?.length) throw Error("Use --require-command for a step without substantive contract checks.");
   const result = rpcCall(rpc, "verify_completion", { session_id: state.active.session, include_receipt: true,
-    required_skills: [step.id], required_commands: opts.commands || [], attestations: opts.attestations || {} });
+    required_skills: [step.id], required_commands: opts.commands || [], required_red_green: opts.redGreen || [], attestations: opts.attestations || {} });
   const missing = step.outputs.filter(f => !within(cwd, f));
   if (!result.complete || missing.length) {
     return { complete: false, missing, status: result.receipt?.status, notTested: result.receipt?.notTested,

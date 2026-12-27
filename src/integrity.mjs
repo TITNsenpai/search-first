@@ -22,7 +22,7 @@ export function workspaceDigest(cwd, dataDir) {
   function skip(file) {
     if (!state) return false;
     if (!samePath(state, root) && isSubPath(state, root)) return samePath(file, state) || isSubPath(file, state);
-    return samePath(path.dirname(file), state) && /^(?:(?:audit-events|outcomes)\.jsonl(?:\.prev)?|(?:usage-memory|telemetry|skill-index|t2-state)\.json|projects)$/.test(path.basename(file));
+    return samePath(path.dirname(file), state) && /^(?:(?:audit-events|outcomes)\.jsonl(?:\.prev)?|audit\.key|(?:usage-memory|telemetry|skill-index|t2-state)\.json|projects)$/.test(path.basename(file));
   }
   function add(file) {
     if (skip(file)) return;

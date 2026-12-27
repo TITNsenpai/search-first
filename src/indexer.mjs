@@ -451,6 +451,12 @@ export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { 
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".codeium", "windsurf", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".muse", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".trae", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".continue", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".junie", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".openhands", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".aider-desk", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".openclaw", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".noca-agent", "skills") }
   ];
   if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {

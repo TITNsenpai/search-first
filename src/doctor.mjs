@@ -11,6 +11,30 @@ import { auditGlobalRules } from "./auditor.mjs";
 import { analyzeCustomizationBudget } from "./vault.mjs";
 import { lintSkillContracts } from "./contracts.mjs";
 import { aggregateSkillOutcomes, loadFeedbackEvalCases } from "./outcomes.mjs";
+import { SEARCH_FIRST_VERSION } from "./capsule.mjs";
+
+function readInstalledAdapterVersion(skillsDir) {
+  if (!skillsDir) return null;
+  const capsulePath = path.join(skillsDir, "search-first", "engine", "capsule.mjs");
+  if (fs.existsSync(capsulePath)) {
+    try {
+      const m = fs.readFileSync(capsulePath, "utf8").match(/SEARCH_FIRST_VERSION\s*=\s*["']([^"']+)["']/);
+      if (m) return m[1].trim();
+    } catch {
+      // ignore unreadable capsule
+    }
+  }
+  const skillPath = path.join(skillsDir, "search-first", "SKILL.md");
+  if (fs.existsSync(skillPath)) {
+    try {
+      const m = fs.readFileSync(skillPath, "utf8").match(/^#\s+Search First\s+\(v([0-9]+\.[0-9]+\.[0-9]+)/m);
+      if (m) return m[1].trim();
+    } catch {
+      // ignore unreadable SKILL.md
+    }
+  }
+  return null;
+}
 
 function probeHook(hookPath, stdinPayload, homeDir, validateFn) {
   try {
@@ -173,6 +197,29 @@ export function runDoctor({ homeDir = os.homedir(), dataDir, onlyAgents = null }
     name: "tier-enforcement",
     ok: true,
     detail: tierDetail
+  });
+
+  // Adapter version-drift detection (CLI engine vs installed agent bundles)
+  const driftedAdapters = [];
+  const matchedAdapters = [];
+  for (const a of agents) {
+    const installedVer = readInstalledAdapterVersion(a.skillsDir);
+    if (!installedVer) continue;
+    if (installedVer !== SEARCH_FIRST_VERSION) {
+      driftedAdapters.push(`${a.id}(v${installedVer} != v${SEARCH_FIRST_VERSION})`);
+    } else {
+      matchedAdapters.push(`${a.id}(v${installedVer})`);
+    }
+  }
+  checks.push({
+    name: "version-drift",
+    ok: driftedAdapters.length === 0,
+    detail:
+      driftedAdapters.length > 0
+        ? `DRIFT: ${driftedAdapters.join(", ")} — run 'search-first up' to sync`
+        : matchedAdapters.length > 0
+          ? `in sync at v${SEARCH_FIRST_VERSION} (${matchedAdapters.join(", ")})`
+          : `CLI v${SEARCH_FIRST_VERSION} (no versioned adapter bundles detected)`
   });
 
   // Phase 5: Library contract coverage

@@ -1,4 +1,4 @@
-# Search First 16 · دليل التشغيل
+# Search First 16.1 · دليل التشغيل
 
 <div dir="rtl">
 
@@ -16,7 +16,7 @@ search-first up --agent codex
 
 <div dir="rtl">
 
-استبدل `codex` بمعرّف الوكيل المناسب (`antigravity`, `claude-code`, `cursor`, `windsurf`, `gemini-cli`, `muse`, `codex`, `cline`, `roo-code`, `opencode`, `generic-tier-c`). استخدم `up --dry-run` دائمًا للمعاينة قبل التثبيت. لتشغيل الأوامر من أي مشروع ثبّت الحزمة عالميًا (`npm install -g search-first-agent`) أو من نسخة المصدر عبر `npm install -g .`.
+استبدل `codex` بمعرّف الوكيل المناسب (`antigravity`, `claude-code`, `cursor`, `windsurf`, `gemini-cli`, `muse`, `codex`, `cline`, `roo-code`, `opencode`, `trae`, `continue`, `junie`, `openhands`, `aider-desk`, `openclaw`, `copilot`, `kiro`, `pi`, `goose`, `qwen`, `zed`, `devin`, `augment`, `generic-tier-c`). استخدم `up --dry-run` دائمًا للمعاينة قبل التثبيت. يثبّت الأمر `up` أيضًا مشغّلًا محليًا مستقلًا في `~/.local/bin/search-first` (و`search-first.cmd` على Windows) لا يتأثر بمسح كاش `npx` ويمكن التراجع عنه بالكامل عبر `search-first undo --yes`.
 
 ## إزاي توفّر من غير ما تضيّع التفاصيل
 

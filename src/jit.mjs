@@ -215,7 +215,8 @@ export function detectInflectionPoint(event = {}, sessionState = {}, { index = n
   const outputText = String(event.output || event.stderr || event.error || "");
   const hasExitFail = typeof event.exitCode === "number" && event.exitCode !== 0;
   const isErrFlag = Boolean(event.isError || event.error);
-  const hasErrPattern = !isContentTool && ERROR_OUTPUT_RE.test(outputText);
+  const hasExplicitZeroExit = typeof event.exitCode === "number" && event.exitCode === 0 && !isErrFlag;
+  const hasErrPattern = !isContentTool && !hasExplicitZeroExit && ERROR_OUTPUT_RE.test(outputText);
   if (hasExitFail || isErrFlag || hasErrPattern) {
     const errSnippet = redactSecretsAndPII(outputText.slice(0, 260) || `exitCode=${event.exitCode ?? "err"}`);
     const errTokenMatch = errSnippet.match(ERROR_OUTPUT_RE);

@@ -524,6 +524,141 @@ function sanitizeAuditValue(val, depth = 0) {
   return String(val).slice(0, 120);
 }
 
+function canonicalAuditJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(canonicalAuditJson).join(",") + "]";
+  const keys = Object.keys(value).filter((k) => k !== "_sig").sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalAuditJson(value[k])).join(",") + "}";
+}
+
+function getAuditKeyFilePath(auditPath) {
+  return path.join(path.dirname(path.resolve(auditPath)), "audit.key");
+}
+
+function isValidAuditHmacKey(key) {
+  return typeof key === "string" && /^[0-9a-f]{64}$/.test(key);
+}
+
+function backfillLegacyAuditSignatures(auditPath, freshKey) {
+  try {
+    if (!auditPath || !fs.existsSync(auditPath) || !isValidAuditHmacKey(freshKey)) return;
+    const raw = fs.readFileSync(auditPath, "utf8");
+    if (!raw.trim()) return;
+    const lines = raw.split(/\r?\n/);
+    const parsedRecords = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        return; // Do not rewrite malformed logs
+      }
+      if (!parsed || typeof parsed !== "object" || Object.prototype.hasOwnProperty.call(parsed, "_sig")) {
+        // If any record already has `_sig`, `audit.key` was previously present and deleted — NEVER re-sign!
+        return;
+      }
+      parsedRecords.push(parsed);
+    }
+    if (parsedRecords.length === 0) return;
+    const sealedLines = parsedRecords.map((rec) => {
+      const copy = { ...rec };
+      copy._sig = computeAuditRecordHmac(copy, freshKey);
+      return JSON.stringify(copy);
+    });
+    writeAtomicSecure(auditPath, sealedLines.join("\n") + "\n");
+  } catch {
+    // non-fatal migration skip
+  }
+}
+
+export function getOrCreateAuditKey(auditPath, { create = false } = {}) {
+  if (!auditPath) return null;
+  const keyFile = getAuditKeyFilePath(auditPath);
+  if (fs.existsSync(keyFile)) {
+    try {
+      const existing = fs.readFileSync(keyFile, "utf8").trim();
+      return isValidAuditHmacKey(existing) ? existing : "corrupt";
+    } catch {
+      return "corrupt";
+    }
+  }
+  if (!create) return null;
+  const dir = path.dirname(keyFile);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const freshKey = crypto.randomBytes(32).toString("hex");
+  try {
+    fs.writeFileSync(keyFile, freshKey + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
+    backfillLegacyAuditSignatures(auditPath, freshKey);
+    return freshKey;
+  } catch (err) {
+    if (err && err.code === "EEXIST") {
+      try {
+        const winner = fs.readFileSync(keyFile, "utf8").trim();
+        return isValidAuditHmacKey(winner) ? winner : "corrupt";
+      } catch {
+        return "corrupt";
+      }
+    }
+    return null;
+  }
+}
+
+export function computeAuditRecordHmac(record, key) {
+  return crypto.createHmac("sha256", key).update(canonicalAuditJson(record)).digest("hex");
+}
+
+function checkAuditRecordSeal(record, key) {
+  if (key === "corrupt") return "tampered";
+  const hasSigProp = Boolean(record && typeof record === "object" && Object.prototype.hasOwnProperty.call(record, "_sig"));
+  if (!key) {
+    return hasSigProp ? "tampered" : "no-key";
+  }
+  if (!hasSigProp || typeof record._sig !== "string" || !/^[0-9a-f]{64}$/.test(record._sig)) return "unsealed";
+  const expected = computeAuditRecordHmac(record, key);
+  return crypto.timingSafeEqual(Buffer.from(record._sig, "hex"), Buffer.from(expected, "hex"))
+    ? "valid"
+    : "tampered";
+}
+
+export function verifyAuditLogIntegrity(auditPath) {
+  if (!auditPath || !fs.existsSync(auditPath)) {
+    return { ok: true, status: "empty", sealed: false, validCount: 0, unsealedCount: 0, tamperedCount: 0, malformedCount: 0 };
+  }
+  const key = getOrCreateAuditKey(auditPath, { create: false });
+  const hasValidKey = isValidAuditHmacKey(key);
+  let validCount = 0;
+  let unsealedCount = 0;
+  let tamperedCount = 0;
+  let malformedCount = 0;
+  const lines = fs.readFileSync(auditPath, "utf8").split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      malformedCount++;
+      continue;
+    }
+    const verdict = checkAuditRecordSeal(parsed, key);
+    if (verdict === "valid" || verdict === "no-key") validCount++;
+    else if (verdict === "unsealed") unsealedCount++;
+    else tamperedCount++;
+  }
+  const ok = key !== "corrupt" && tamperedCount === 0 && malformedCount === 0 && (hasValidKey ? unsealedCount === 0 : true);
+  const status = !ok
+    ? key === "corrupt" || tamperedCount > 0 || malformedCount > 0
+      ? "tampered"
+      : "unsealed"
+    : hasValidKey
+      ? "sealed"
+      : "legacy-unsigned";
+  return { ok, status, sealed: hasValidKey, validCount, unsealedCount, tamperedCount, malformedCount };
+}
+
 export function appendAuditEvent(auditPath, event = {}) {
   if (!auditPath) return null;
   const dir = path.dirname(auditPath);
@@ -542,6 +677,10 @@ export function appendAuditEvent(auditPath, event = {}) {
     ts: new Date().toISOString(),
     ...safeEvent
   };
+  const key = getOrCreateAuditKey(auditPath, { create: true });
+  if (isValidAuditHmacKey(key)) {
+    record._sig = computeAuditRecordHmac(record, key);
+  }
   fs.appendFileSync(auditPath, JSON.stringify(record) + "\n", { encoding: "utf8", mode: 0o600 });
   return record;
 }
@@ -549,6 +688,7 @@ export function appendAuditEvent(auditPath, event = {}) {
 export function readAuditEvents(auditPath, { limit = 50, sessionId = null, eventType = null } = {}) {
   if (!auditPath || !fs.existsSync(auditPath)) return [];
   try {
+    const key = getOrCreateAuditKey(auditPath, { create: false });
     const lines = fs.readFileSync(auditPath, "utf8").split(/\r?\n/);
     const matched = [];
     for (const line of lines) {
@@ -558,6 +698,9 @@ export function readAuditEvents(auditPath, { limit = 50, sessionId = null, event
         const parsed = JSON.parse(trimmed);
         if (sessionId && parsed.sessionId !== sessionId) continue;
         if (eventType && parsed.event !== eventType) continue;
+        const verdict = checkAuditRecordSeal(parsed, key);
+        if (verdict === "tampered") Object.defineProperty(parsed, "_tampered", { value: true, enumerable: false });
+        else if (verdict === "unsealed") Object.defineProperty(parsed, "_unsealed", { value: true, enumerable: false });
         matched.push(parsed);
       } catch {
         // skip malformed JSONL line
@@ -628,7 +771,7 @@ const SKILL_READ_SOURCES = new Set(["skill-loader", "claude-code-hook", "antigra
 function firstSkillReads(events) {
   const reads = new Map();
   events.forEach((ev, index) => {
-    if (ev.event === "evidence" && ev.type === "skill_read" && ev.ok === true &&
+    if (!ev?._tampered && !ev?._unsealed && ev.event === "evidence" && ev.type === "skill_read" && ev.ok === true &&
         ev.ref && SKILL_READ_SOURCES.has(ev.source) && !reads.has(ev.ref)) reads.set(ev.ref, index);
   });
   return reads;
@@ -779,7 +922,7 @@ export function recordToolObservation(
       isError: errFlag,
       ok,
       isTestCommand: isTestRunnerCommand(rawCmd),
-      ...(ok && cwd && (source === "cli-runner" || isTestRunnerCommand(rawCmd))
+      ...(ok !== null && cwd && (source === "cli-runner" || isTestRunnerCommand(rawCmd))
         ? { snapshot: workspaceDigest(cwd, path.dirname(auditPath)) || "unknown" } : {}),
       outputSnippet: safeOut,
       secretsRedacted,
@@ -809,6 +952,79 @@ export function recordToolObservation(
 }
 
 /**
+ * Deterministically verifies RED -> mutation -> GREEN reproduction proof from tool logs:
+ *   1. Failing command observation (RED, excluding 126/127 command-not-found)
+ *   2. Workspace digest change or file-mutation observation after RED
+ *   3. Subsequent non-stale passing run (GREEN) of the exact command
+ */
+export function evaluateRedGreenProof(events, command, { afterIndex = -1, outputPattern = null } = {}) {
+  const normTarget = normalizeCommandText(command);
+  if (!normTarget) return { status: "unverified", reason: "Empty command for RED->GREEN check" };
+  if (outputPattern && !isSafeRegexPattern(String(outputPattern))) {
+    return { status: "fail", reason: `Unsafe regex pattern in RED->GREEN check for ${redactSecretsAndPII(normTarget)}` };
+  }
+  const rawEvents = Array.isArray(events) ? events : [];
+  const cmdRuns = [];
+  const fileMutations = [];
+  rawEvents.forEach((ev, idx) => {
+    if (!ev || ev._tampered || ev._unsealed) return;
+    if (idx <= afterIndex) return;
+    if (ev?.event === "tool_file_change" && !ev.isError) {
+      fileMutations.push(idx);
+    } else if (ev?.event === "tool_command" && normalizeCommandText(ev.command || "") === normTarget) {
+      const cleanExit = typeof ev.exitCode === "number" && Number.isFinite(ev.exitCode) ? ev.exitCode : null;
+      const errFlag = Boolean(ev.isError);
+      const ok = cleanExit === 0 && !errFlag ? true : (cleanExit !== null && cleanExit !== 0) || errFlag ? false : null;
+      cmdRuns.push({ ev, idx, ok, exitCode: cleanExit });
+    }
+  });
+  if (cmdRuns.length === 0) {
+    return { status: "unverified", reason: `No observed run for ${redactSecretsAndPII(normTarget)}` };
+  }
+  const latest = cmdRuns[cmdRuns.length - 1];
+  if (latest.ok === false) {
+    return { status: "fail", reason: `Latest run failed (exit=${latest.exitCode ?? "err"}) for ${redactSecretsAndPII(normTarget)}` };
+  }
+  if (latest.ok !== true) {
+    return { status: "unverified", reason: `Missing exit code for ${redactSecretsAndPII(normTarget)}` };
+  }
+  if (latest.ev.stale) {
+    return { status: "unverified", reason: `Workspace changed after passing (GREEN) run; rerun ${redactSecretsAndPII(normTarget)}` };
+  }
+  if (outputPattern && !new RegExp(outputPattern, "im").test(String(latest.ev.outputSnippet || ""))) {
+    return { status: "fail", reason: `Passing (GREEN) output did not match /${outputPattern}/ for ${redactSecretsAndPII(normTarget)}` };
+  }
+  const reds = cmdRuns.filter((r) => r.idx < latest.idx && r.ok === false && r.exitCode !== 126 && r.exitCode !== 127);
+  if (reds.length === 0) {
+    return {
+      status: "unverified",
+      reason: `No prior failing reproduction (RED) observed before passing run for ${redactSecretsAndPII(normTarget)}`
+    };
+  }
+  const provenRed = reds.find((r) => {
+    const hasHookEditBetween = fileMutations.some((mIdx) => mIdx > r.idx && mIdx < latest.idx);
+    const hasSnapshotDelta =
+      Boolean(r.ev.snapshot && latest.ev.snapshot) &&
+      r.ev.snapshot !== "unknown" &&
+      latest.ev.snapshot !== "unknown" &&
+      r.ev.snapshot !== latest.ev.snapshot;
+    return hasHookEditBetween || hasSnapshotDelta;
+  });
+  if (!provenRed) {
+    return {
+      status: "unverified",
+      reason: `No workspace or file mutation observed between failing (RED) and passing (GREEN) runs for ${redactSecretsAndPII(normTarget)}`
+    };
+  }
+  return {
+    status: "pass",
+    redExitCode: provenRed.exitCode,
+    greenExitCode: 0,
+    reason: `Verified RED (exit=${provenRed.exitCode ?? "err"}) -> mutation -> GREEN (exit=0) for ${redactSecretsAndPII(normTarget)}`
+  };
+}
+
+/**
  * Builds a host-agnostic Evidence Receipt strictly from recorded hook/CLI tool logs (`audit-events.jsonl`),
  * never from agent prose claims. Missing data always resolves to `"unverified"`, never `"pass"`.
  */
@@ -824,6 +1040,7 @@ export function buildEvidenceReceipt(
     unresolvedConflicts = [],
     overrideReason = "",
     expectedChecks = [],
+    requiredRedGreen = [],
     detectGitFiles = false,
     preloadedEvents = null,
     unresolvedActions = null,
@@ -831,9 +1048,12 @@ export function buildEvidenceReceipt(
   } = {}
 ) {
   const auditExists = Boolean(auditPath && fs.existsSync(auditPath));
-  const events = Array.isArray(preloadedEvents)
+  const rawEvents = Array.isArray(preloadedEvents)
     ? preloadedEvents
     : readVerificationEvents(auditPath, { sessionId, sinceMs, cwd });
+  const tamperedEvents = rawEvents.filter((ev) => ev?._tampered);
+  const unsealedEvents = rawEvents.filter((ev) => ev?._unsealed);
+  const events = rawEvents.filter((ev) => !ev?._tampered && !ev?._unsealed);
   const reads = firstSkillReads(events);
   const skillsRead = [...reads.keys()];
   const missingSkills = [...new Set(requiredSkills)].filter((id) => !reads.has(id)).map(redactSecretsAndPII);
@@ -950,7 +1170,13 @@ export function buildEvidenceReceipt(
     }
   }
   const notTested = [];
-  const staleChecks = [...latestCmdByNorm.values()].filter(c => c.stale && (c.isTestCommand || expectedChecks.map(normalizeCommandText).includes(normalizeCommandText(c.command))));
+  if (tamperedEvents.length > 0) {
+    notTested.push(`Tampered audit log entry detected (${tamperedEvents.length} HMAC mismatch)`);
+  }
+  if (unsealedEvents.length > 0) {
+    notTested.push(`Unsealed audit log entry ignored (${unsealedEvents.length} unsigned event)`);
+  }
+  const staleChecks = [...latestCmdByNorm.values()].filter(c => c.ok === true && c.stale && (c.isTestCommand || expectedChecks.map(normalizeCommandText).includes(normalizeCommandText(c.command))));
   for (const c of staleChecks) notTested.push("Workspace changed or snapshot unavailable. Rerun " + c.command);
   const missingCommands = [];
   for (const command of new Set(expectedChecks.map(normalizeCommandText).filter(Boolean))) {
@@ -959,6 +1185,17 @@ export function buildEvidenceReceipt(
       const safe = redactSecretsAndPII(command);
       missingCommands.push(safe);
       notTested.push(`No successful run${loadedAt >= 0 ? " after loading required skills" : ""} for ${safe}`);
+    }
+  }
+  const redGreenProofs = [];
+  const missingRedGreen = [];
+  for (const command of new Set(requiredRedGreen.map(normalizeCommandText).filter(Boolean))) {
+    const rg = evaluateRedGreenProof(events, command, { afterIndex: loadedAt });
+    const safe = redactSecretsAndPII(command);
+    redGreenProofs.push({ command: safe, ...rg });
+    if (rg.status !== "pass") {
+      missingRedGreen.push(safe);
+      notTested.push(rg.reason);
     }
   }
   for (const id of missingSkills) notTested.push("No observed skill read for " + id);
@@ -991,6 +1228,7 @@ export function buildEvidenceReceipt(
 
   let status = "pass";
   if (
+    tamperedEvents.length > 0 ||
     failedCommands.length > 0 ||
     failedFileChanges.length > 0 ||
     failedContractsUnoverridden.length > 0 ||
@@ -1000,6 +1238,7 @@ export function buildEvidenceReceipt(
     status = "fail";
   } else if (
     !auditExists ||
+    unsealedEvents.length > 0 ||
     (cleanCommands.length === 0 && filesChanged.length === 0 && contractSummaries.length === 0) ||
     (filesChanged.length > 0 && testsRun.length === 0) ||
     filesChangedAfterLastTest.length > 0 ||
@@ -1007,6 +1246,7 @@ export function buildEvidenceReceipt(
     unverifiableContracts.length > 0 ||
     missingSkills.length > 0 ||
     missingCommands.length > 0 ||
+    missingRedGreen.length > 0 ||
     staleChecks.length > 0 ||
     missingReqs.length > 0 ||
     (filesChanged.length === 0 && !hasPassingCommand && !hasPassingContract)
@@ -1031,6 +1271,7 @@ export function buildEvidenceReceipt(
     skillsRead,
     missingSkills,
     missingCommands,
+    ...(redGreenProofs.length > 0 ? { redGreenProofs, missingRedGreen } : {}),
     failedCommands,
     testsRun,
     filesChanged,
@@ -1104,10 +1345,13 @@ export function verifyCompletionEvidence(
     includeReceipt = false,
     requireReceipt = includeReceipt,
     detectGitFiles = false,
-    expectedChecks = []
+    expectedChecks = [],
+    requiredRedGreen = []
   } = {}
 ) {
-  const events = readVerificationEvents(auditPath, { sessionId, sinceMs, cwd });
+  const rawEvents = readVerificationEvents(auditPath, { sessionId, sinceMs, cwd });
+  const tamperedEvents = rawEvents.filter((ev) => ev?._tampered);
+  const events = rawEvents.filter((ev) => !ev?._tampered && !ev?._unsealed);
 
   const okEvidence = events.filter((ev) => ev.event === "evidence" && ev.ok === true);
   const resolvedRefs = new Set();
@@ -1129,6 +1373,12 @@ export function verifyCompletionEvidence(
   }
 
   const unresolvedActions = [];
+  for (const tev of tamperedEvents) {
+    unresolvedActions.push({
+      event: "audit_tampered",
+      ts: tev.ts || null
+    });
+  }
   for (const ev of events) {
     if (ev.event === "pre_tool_blocked" && (!ev.callHash || !resolvedRefs.has(ev.callHash))) {
       unresolvedActions.push({
@@ -1220,7 +1470,15 @@ export function verifyCompletionEvidence(
     !conflictsBlocking &&
     unverifiableContracts.length === 0;
 
-  const useReceipt = requireReceipt || hasToolObservations || detectGitFiles || requiredSkills.length > 0 || expectedChecks.length > 0;
+  const useReceipt =
+    requireReceipt ||
+    hasToolObservations ||
+    tamperedEvents.length > 0 ||
+    rawEvents.some((ev) => ev?._unsealed) ||
+    detectGitFiles ||
+    requiredSkills.length > 0 ||
+    expectedChecks.length > 0 ||
+    requiredRedGreen.length > 0;
   const receipt =
     includeReceipt || useReceipt
       ? buildEvidenceReceipt(auditPath, {
@@ -1233,8 +1491,9 @@ export function verifyCompletionEvidence(
           unresolvedConflicts: activeUnresolvedConflicts,
           overrideReason,
           expectedChecks,
+          requiredRedGreen,
           detectGitFiles,
-          preloadedEvents: events,
+          preloadedEvents: rawEvents,
           unresolvedActions,
           missingRequirements: missing
         })

@@ -146,6 +146,13 @@ async function run() {
           : [toolResult.stdout, toolResult.stderr, toolResult.output, data.error]
               .filter((v) => typeof v === "string" && v.length > 0)
               .join("\n");
+      const parsedBannerExit = (() => {
+        if (typeof toolResult !== "string") return null;
+        const m = toolResult.match(
+          /^(?:The tool's output was truncated[^\r\n]*\r?\n\r?\nHere is a preview with the middle of the output truncated:\r?\n)?Command exited with code (-?\d+)\.(?:\r?\n|$)/
+        );
+        return m ? Number(m[1]) : null;
+      })();
       const exitCode =
         typeof toolResult?.exitCode === "number"
           ? toolResult.exitCode
@@ -153,7 +160,7 @@ async function run() {
             ? toolResult.exit_code
             : typeof data.exitCode === "number"
               ? data.exitCode
-              : null;
+              : parsedBannerExit;
       const isError = Boolean(data.error || toolResult?.isError || toolResult?.is_error);
 
       const secMod = await importIfExists("security.mjs");

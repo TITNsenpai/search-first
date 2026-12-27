@@ -15,7 +15,7 @@
 
 <div dir="rtl">
 
-# search-first (v16.0.0)
+# search-first (v16.1.0)
 
 **طبقة ضمان تنفيذ المهارات (`execution-assurance layer for skills`)**: مهارات بعقود قابلة للتحقق الآلي، تُحقن في لحظة الحاجة ككبسولات مضغوطة (`capsule`)، وتُفحص عند الإنهاء، وتُرتَّب حسب النتائج المسجّلة — **بدون أي مكتبات خارجية (`0 dependencies`)**.
 
@@ -27,7 +27,7 @@
 
 الوكيل يصنّف ويسأل ويختار وينفّذ ويتحقّق. الإنسان يوافق على أي خطوة مدمّرة.
 
-## ما الذي أضافته v15.0.0 – v16.0.0
+## ما الذي أضافته v15.0.0 – v16.1.0
 
 | المرحلة | الميزة |
 | :--- | :--- |
@@ -40,6 +40,7 @@
 | **v15.1.0 — إثبات التنفيذ و100 اختبار** | بوابة Tier 2 (`t2`)، إيصالات أدلة عامة لأي إيجنت (`run` + `verify-evidence --receipt --git-files`)، مسودة عقود معاينة فقط (`contract draft`)، بنشمارك التفعيل الثلاثي (`eval --activation --dry-run`)، اختبار A/B لمهارة واحدة (`prove --dry-run\|--live`) + بروتوكول يدوي لـ 3 مهارات ([docs/prove-protocol.md](./docs/prove-protocol.md))، وحزمة 100 اختبار (`holdout_v3.json` + `stress-100.test.mjs`). |
 | **v15.2.0 — تثبيت مستهدف وتحقق بالجلسة والترتيب** | `--agent` المتكرر لـ `up`/`install`/`doctor`، نسخ الملفات المنشورة فقط، فحص `skill_read` و`--require-skill`/`--require-command` بترتيب زمني في الجلسة (مع ربط تلقائي لآخر جلسة هوك في Tier A)، دعم العربية والفرانكو المختلط وعقود أدق، وحفظ حدود `argv` في `run` مع دعم shims `.cmd`/`.bat` على Windows. |
 | **v16.0.0 — البحث المختصر، السياق التلقائي، مخطط العمل ولوحة عربية** | `search --lean` ومؤشر ثقة (`ask` عند فارق `<= 7%`) واختبار `eval --offline` (`17/17` مع تقليص `4,068 → 841` توكن)، وضع القراءة التلقائي `section: "auto"` مع `--budget` و`--known-key`، محرك `workflow plan\|check\|next\|verify\|fail\|choose\|status`، بصمات سلامة المشروع `workspaceDigest` (`stale`)، تفضيلات `project` وتقارير `quality`/`costs` ولوحة HTML عربية (`dashboard`)، وعزل Linux اختياري (`sandbox`). راجع [دليل التشغيل](./docs/workflows.md). |
+| **v16.1.0 — إثبات RED→GREEN، ختم HMAC لسجل التدقيق، فحص صارم للحزم ومشغّل مستقل** | إثبات حتمي لتكرار الخطأ ثم إصلاحه (`red_then_green` في العقود و`--require-red-green` في `verify-evidence` و`workflow verify`) مع إلغاء الإنذار الكاذب في `jit` عند `exitCode === 0`، ختم سجلات `audit-events.jsonl` بتوقيع HMAC-SHA256 محلي (`audit-log --verify`) وفحص `version-drift` في `doctor`، مدقّق `audit --strict` للروابط المكسورة وهروب `../` والملفات اليتيمة/المخفية وانجراف أوامر CLI، ومشغّل مستقل في `~/.local/bin/search-first` مقاوم لمسح كاش `npx` وقابل للتراجع بالبايت عبر `undo --yes` مع دعم `24` بيئة وكيل. |
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
@@ -51,7 +52,7 @@
 </p>
 
 <p align="center" id="measured-results">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 197/197 اختبار ناجح، 84.0% أول تشغيل holdout v2، قاعدة Tier C بحجم 165 توكن" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="نتائج القياس الفعلية: 0 deps، 206/206 اختبار ناجح، 84.0% أول تشغيل holdout v2، قاعدة Tier C بحجم 165 توكن" width="100%"></picture>
 </p>
 
 <div dir="rtl">
@@ -62,7 +63,7 @@
 | :--- | :--- | :--- | :--- |
 | **Tier A** | Antigravity، Claude Code | هوك بداية الدور و`PostToolUse` (+ بوابة `PreToolUse` بـ SHA-256 في Claude Code)، سيرفر MCP بـ 8 أدوات | تصنيف T0/T1/T2، الأسئلة، التأكيد، المراجعة الذاتية |
 | **Tier B** | Cursor، Windsurf، Gemini CLI | سيرفر MCP بـ 8 أدوات، احتواء المسارات، `audit --strict` | لا توجد هوكس للمضيف — إعادة البحث و`verify_completion` إرشادية |
-| **Tier C** | **Muse**، Codex، Cline، Roo Code، OpenCode، `generic-tier-c` | أوامر CLI الحتمية فقط عند استدعائها (`search --lean`, `read --section auto|capsule`, `workflow`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | قاعدة دائمة مضغوطة (`165` توكن) + بحث أصلي + إعلان واضح. **لا توجد بوابة آلية من المضيف.** |
+| **Tier C** | **Muse**، Codex، Cline، Roo Code، OpenCode، Trae، Continue، Junie، OpenHands، Aider Desk، OpenClaw، Copilot، Kiro، Pi، Goose، Qwen، Zed، Devin، Augment، `generic-tier-c` | أوامر CLI الحتمية فقط عند استدعائها (`search --lean`, `read --section auto|capsule`, `workflow`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | قاعدة دائمة مضغوطة (`165` توكن) + بحث أصلي + إعلان واضح. **لا توجد بوابة آلية من المضيف.** |
 | **Tier D** | CLI / CI فقط | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `eval --offline` | لا يوجد |
 
 ## التثبيت السريع
@@ -135,7 +136,7 @@ search-first verify-evidence --receipt --session task-42 --require-skill my-skil
 
 | القياس | النتيجة | طريقة القياس |
 | :--- | :--- | :--- |
-| الاختبارات الآلية | **`197/197` ناجح (`0` فشل)** | `npm test` |
+| الاختبارات الآلية | **`206/206` ناجح (`0` فشل)** | `npm test` |
 | اختبار المقارنة المعزول (`eval --offline`) | **`17/17` (`0` FP، `0` تغيّر بالنتيجة)**، توكن البحث `4,068 → 841` | 4 عقود ثابتة (`src/offline.mjs`) |
 | `evals/holdout_v3.json` — **أول تشغيل (blind، قبل أي ضبط)** | **`41/50` (`82.0%`)**، Top-1 `20/32` (`62.5%`)، `0` FP، متوسط `10.12ms` | أول تشغيل خام (`v15.1.0`) |
 | `evals/holdout_v3.json` — **بعد الضبط (post-tuning regression)** | **`50/50` (`100.0%` بعد الضبط)**، Top-1 `25/32` (`78.1%`)، `0` FP، متوسط `13.24ms` | فهرس مؤقت (`1,174` doc / `748.6 KB`) |

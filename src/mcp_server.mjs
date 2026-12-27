@@ -293,6 +293,11 @@ const TOOLS = [
           items: { type: "string" },
           description: "Require successful logged commands after any required skill reads. Match the full command."
         },
+        required_red_green: {
+          type: "array",
+          items: { type: "string" },
+          description: "Require RED (failing reproduction) -> code mutation -> GREEN (passing run) for each command"
+        },
         cwd: { type: "string", description: "Optional workspace root for engine contract checks" },
         attestations: {
           type: "object",
@@ -879,7 +884,13 @@ export function resolveDataPaths({ homeDir = os.homedir(), dataDir = null } = {}
     path.join(homeDir, ".muse", "skills", "search-first", "hook"),
     path.join(homeDir, ".agents", "skills", "search-first", "hook"),
     path.join(homeDir, ".codeium", "windsurf", "skills", "search-first", "hook"),
-    path.join(homeDir, ".gemini", "skills", "search-first", "hook")
+    path.join(homeDir, ".gemini", "skills", "search-first", "hook"),
+    path.join(homeDir, ".trae", "skills", "search-first", "hook"),
+    path.join(homeDir, ".continue", "skills", "search-first", "hook"),
+    path.join(homeDir, ".junie", "skills", "search-first", "hook"),
+    path.join(homeDir, ".openhands", "skills", "search-first", "hook"),
+    path.join(homeDir, ".aider-desk", "skills", "search-first", "hook"),
+    path.join(homeDir, ".openclaw", "skills", "search-first", "hook")
   ];
   const existing = candidates.filter((dir) => fs.existsSync(dir));
   return existing.find((dir) => fs.existsSync(path.join(dir, "..", "SKILL.md"))) || existing[0] || candidates[0];
@@ -1592,6 +1603,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const verification = verifyCompletionEvidence(auditPath, {
         requiredSkills,
         expectedChecks: Array.isArray(args.required_commands) ? args.required_commands : [],
+        requiredRedGreen: Array.isArray(args.required_red_green) ? args.required_red_green : [],
         requirements: Array.isArray(args.requirements) ? args.requirements : [],
         sessionId,
         cwd: targetCwd,

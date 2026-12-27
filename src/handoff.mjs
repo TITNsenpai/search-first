@@ -46,7 +46,15 @@ function resolveHookDir(homeDir, dataDir) {
     path.join(homeDir, ".claude", "skills", "search-first", "hook"),
     path.join(homeDir, ".cursor", "skills", "search-first", "hook"),
     path.join(homeDir, ".muse", "skills", "search-first", "hook"),
-    path.join(homeDir, ".agents", "skills", "search-first", "hook")
+    path.join(homeDir, ".agents", "skills", "search-first", "hook"),
+    path.join(homeDir, ".codeium", "windsurf", "skills", "search-first", "hook"),
+    path.join(homeDir, ".gemini", "skills", "search-first", "hook"),
+    path.join(homeDir, ".trae", "skills", "search-first", "hook"),
+    path.join(homeDir, ".continue", "skills", "search-first", "hook"),
+    path.join(homeDir, ".junie", "skills", "search-first", "hook"),
+    path.join(homeDir, ".openhands", "skills", "search-first", "hook"),
+    path.join(homeDir, ".aider-desk", "skills", "search-first", "hook"),
+    path.join(homeDir, ".openclaw", "skills", "search-first", "hook")
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;

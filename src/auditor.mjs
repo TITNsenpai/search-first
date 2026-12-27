@@ -231,6 +231,212 @@ function writeFileAtomicText(filePath, content) {
 
 const STRICT_NOCA_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+const NON_PORTABLE_FRONTMATTER_KEYS = new Set([
+  "allowed-tools",
+  "context",
+  "hooks",
+  "model",
+  "disable-model-invocation",
+  "user-invocable",
+  "agent"
+]);
+
+const GLOBAL_CLI_FLAGS = new Set(["--data-dir", "--help", "-h"]);
+
+const CLI_COMMAND_FLAGS = {
+  "--help": [],
+  "-h": [],
+  "--version": [],
+  "-v": [],
+  help: [],
+  up: ["--agent", "--dry-run", "--preview", "--yes", "--fallback-tier-c"],
+  install: ["--agent", "--dry-run", "--preview", "--yes", "--fallback-tier-c"],
+  uninstall: ["--dry-run", "--exact"],
+  undo: ["--yes", "--dry-run"],
+  doctor: ["--agent"],
+  status: [],
+  tokens: [],
+  sync: [],
+  init: ["--dry-run"],
+  mcp: [],
+  test: ["--explain", "--json"],
+  eval: [
+    "--offline", "--json", "--activation", "--dry-run", "--scale", "--setups",
+    "--task", "--repeats", "--max-turns", "--model", "--claude-bin", "--out",
+    "--explain", "--holdout", "--no-feedback", "--file"
+  ],
+  search: ["--session", "--kind", "--limit", "--mode", "--skill-kind", "--profile", "--role", "--lean"],
+  read: ["--session", "--max-chars", "--section", "--offset", "--query", "--budget", "--known-key", "--json"],
+  get: ["--session", "--max-chars", "--section", "--offset", "--query", "--budget", "--known-key", "--json"],
+  workflow: [
+    "--session", "--budget", "--query", "--role", "--skill", "--tool",
+    "--permission", "--attest", "--require-command", "--require-red-green",
+    "--replace", "--reload"
+  ],
+  project: [],
+  usage: ["--session", "--model", "--skill", "--input", "--output", "--cost", "--input-rate", "--output-rate"],
+  quality: [],
+  costs: [],
+  dashboard: ["--out", "--replace"],
+  sandbox: ["--input"],
+  contract: ["--dir", "--strict", "--json"],
+  "verify-contract": ["--session", "--cwd", "--attest", "--run-commands", "--sandbox", "--input", "--json"],
+  run: ["--session", "--cwd"],
+  "verify-evidence": [
+    "--require", "--require-skill", "--require-command", "--require-red-green",
+    "--skills", "--cwd", "--session", "--since-ms", "--attest", "--override-reason",
+    "--record", "--run-commands", "--resolved-conflict", "--receipt", "--markdown", "--git-files"
+  ],
+  audit: ["--fix", "--strict"],
+  "audit-log": ["--verify", "--limit", "--event"],
+  approve: ["--list", "--tool", "--command", "--ttl"],
+  trust: ["--revoke", "--status"],
+  jit: ["--error", "--file", "--phase", "--command", "--cwd", "--scope", "--json"],
+  t2: ["--session", "--scope", "--cwd", "--phase", "--dropped", "--loaded", "--allow-empty", "--reason"],
+  outcomes: ["--skill", "--result", "--outcome", "--compliance", "--correct-skill", "--prompt", "--json"],
+  pin: ["--list", "--verify", "--unpin", "--json"],
+  rollback: ["--yes", "--dry-run", "--json"],
+  handoff: ["--prompt", "--skills", "--pruned", "--out", "--cwd", "--json"],
+  prove: [
+    "--dry-run", "--live", "--json", "--repeats", "--agent", "--agent-bin",
+    "--model", "--max-turns", "--task", "--price-input", "--price-output",
+    "--price-cache-read", "--record-outcomes", "--out"
+  ],
+  vault: ["--dry-run", "--yes", "--keep", "--agent"],
+  merge: ["--dry-run", "--yes", "--cluster", "--min-size"],
+  dedup: ["--min-size"],
+  roi: ["--agent", "--price", "--turns", "--json"],
+  insights: [],
+  miss: ["--expected", "--wrong"],
+  use: [],
+  reject: [],
+  memory: []
+};
+
+function validateSingleCliInvocation(rawSnippet, lineNum, filePath, findings) {
+  const trimmed = String(rawSnippet || "").trim();
+  if (!trimmed) return;
+  const prefixMatch = trimmed.match(
+    /^(?:[$>]\s+|PS\s+[^>]+>\s+)?(?:npx\s+(?:-y\s+)?search-first-agent|node\s+\S*search-first\.mjs|search-first)\s+(.+)$/
+  );
+  if (!prefixMatch) return;
+  const rest = prefixMatch[1].trim();
+  if (!rest) return;
+
+  const firstToken = rest.split(/\s+/)[0].replace(/^[`"'[(]+|[`"'\]),.;:]+$/g, "");
+  if (
+    !firstToken ||
+    firstToken.startsWith("<") ||
+    firstToken.startsWith("{") ||
+    /^v?\d+(?:\.\d+)*$/i.test(firstToken) ||
+    firstToken.includes("|")
+  ) {
+    return;
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(CLI_COMMAND_FLAGS, firstToken)) {
+    findings.push({
+      code: `unknown-cli-command:${firstToken}`,
+      command: firstToken,
+      line: lineNum,
+      ...(filePath ? { file: filePath } : {})
+    });
+    return;
+  }
+
+  const allowedFlags = new Set([...GLOBAL_CLI_FLAGS, ...CLI_COMMAND_FLAGS[firstToken]]);
+  // Strip quoted string literals first so flags inside "--require-command \"node --test\"" are not parsed as outer flags
+  const unquoted = rest
+    .slice(firstToken.length)
+    .replace(/"(?:\\.|[^"\\])*"/g, ' "" ')
+    .replace(/'(?:\\.|[^'\\])*'/g, " '' ")
+    .replace(/(?:^|\s)#.*$/, "");
+
+  // Stop at compound shell operators (`&&`, `||`, `;`) and unbracketed pipes (` | `), preserving `[--yes|--dry-run]`
+  const singleCmdPart = unquoted
+    .split(/\s*(?:&&|\|\||;)/)[0]
+    .replace(/\[[^\]]*\]/g, (m) => m.replace(/\|/g, " "))
+    .split(/\s+\|\s+/)[0];
+
+  // Stop scanning flags at standalone `--` argument separator (e.g. `search-first run -- node --test`)
+  const beforeDashDash = singleCmdPart.split(/\s+--(?:\s+|$)/)[0];
+  const expandedTokens = beforeDashDash
+    .replace(/[\[\]()]/g, " ")
+    .split(/[\s|]+/)
+    .filter(Boolean);
+
+  for (const rawTok of expandedTokens) {
+    const cleanTok = rawTok.replace(/[,.;:]+$/g, "");
+    if (!cleanTok.startsWith("--") || cleanTok === "--") continue;
+    const flagName = cleanTok.split("=")[0];
+    if (flagName.includes("<") || flagName.includes("{") || flagName.endsWith("...")) continue;
+    if (!allowedFlags.has(flagName)) {
+      findings.push({
+        code: `unknown-cli-flag:${firstToken}:${flagName}`,
+        command: firstToken,
+        flag: flagName,
+        line: lineNum,
+        ...(filePath ? { file: filePath } : {})
+      });
+    }
+  }
+}
+
+/**
+ * Deterministically audits `search-first <cmd> [--flags]` invocations inside Markdown
+ * shell blocks and inline code spans to catch stale commands or non-existent CLI flags.
+ */
+export function auditCliInvocationsInMarkdown(markdownText, { filePath = null } = {}) {
+  const findings = [];
+  const lines = String(markdownText || "").split(/\r?\n/);
+  let inFence = false;
+  let fenceMarker = "";
+  let isShellFence = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNum = i + 1;
+    const fenceOpen = line.match(/^\s*(`{3,}|~{3,})([^\r\n]*)$/);
+    if (!inFence && fenceOpen) {
+      inFence = true;
+      fenceMarker = fenceOpen[1][0].repeat(fenceOpen[1].length);
+      const lang = fenceOpen[2].trim().split(/\s+/)[0].toLowerCase();
+      isShellFence = ["", "sh", "bash", "shell", "zsh", "console", "powershell", "ps1", "cmd"].includes(lang);
+      continue;
+    }
+    if (inFence) {
+      if (new RegExp(`^\\s*${fenceMarker}\\s*$`).test(line)) {
+        inFence = false;
+        fenceMarker = "";
+        isShellFence = false;
+        continue;
+      }
+      if (isShellFence) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        validateSingleCliInvocation(trimmed, lineNum, filePath, findings);
+      }
+      continue;
+    }
+
+    // Outside fenced blocks: inspect inline backtick code spans
+    const spanRe = /`([^`\r\n]+)`/g;
+    let m;
+    while ((m = spanRe.exec(line)) !== null) {
+      validateSingleCliInvocation(m[1], lineNum, filePath, findings);
+    }
+  }
+  return findings;
+}
+
+function stripCodeAndCommentsFromMarkdown(raw) {
+  return String(raw || "")
+    .replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/~~~[\s\S]*?~~~/g, "");
+}
+
 export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}) {
   const defects = [];
   const strictWarnings = [];
@@ -238,6 +444,11 @@ export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}
   if (!skillDir || !fs.existsSync(skillDir)) {
     return { ok: false, defects: ["missing-skill-dir"], strictWarnings, securityFindings };
   }
+
+  const resolvedSkillDir = path.resolve(skillDir);
+  const normDirKey = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+  const rootPrefix = normDirKey(resolvedSkillDir) + path.sep;
+  const mdFiles = [];
 
   const walk = (dir, depth) => {
     if (depth > maxDepth) return;
@@ -249,7 +460,7 @@ export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}
     }
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
-      const rel = path.relative(skillDir, full).replace(/\\/g, "/");
+      const rel = path.relative(resolvedSkillDir, full).replace(/\\/g, "/");
       let st;
       try {
         st = fs.lstatSync(full);
@@ -261,15 +472,120 @@ export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}
         continue;
       }
       if (st.isDirectory()) {
+        if (["engine", "hook", "evals", "bin", "node_modules", ".git"].includes(entry.name)) continue;
         walk(full, depth + 1);
       } else if (!st.isFile()) {
         defects.push(`special-file-in-bundle:${rel}`);
+      } else if (entry.name.toLowerCase().endsWith(".md")) {
+        mdFiles.push({ full, rel });
       }
     }
   };
-  walk(skillDir, 0);
+  walk(resolvedSkillDir, 0);
 
-  const skillMd = path.join(skillDir, "SKILL.md");
+  const bundleChecks = [];
+  const linksBySourceRel = new Map();
+  const recordBundleLink = (srcRel, dstRel) => {
+    if (!linksBySourceRel.has(srcRel)) linksBySourceRel.set(srcRel, new Set());
+    linksBySourceRel.get(srcRel).add(dstRel);
+  };
+
+  for (const md of mdFiles) {
+    let mdText = "";
+    try {
+      mdText = fs.readFileSync(md.full, "utf8");
+    } catch {
+      continue;
+    }
+    const cleanMd = stripCodeAndCommentsFromMarkdown(mdText);
+    const linkRe = /(?<!!)\[[^\]]*\]\(([^)]+)\)/g;
+    let lm;
+    while ((lm = linkRe.exec(cleanMd)) !== null) {
+      let rawTarget = lm[1].trim();
+      if (!rawTarget) continue;
+      if (rawTarget.startsWith("<") && rawTarget.includes(">")) {
+        rawTarget = rawTarget.slice(1, rawTarget.indexOf(">")).trim();
+      } else {
+        rawTarget = rawTarget.split(/\s+["']/)[0].trim();
+      }
+      const noAnchor = rawTarget.split(/[?#]/)[0].trim();
+      if (
+        !noAnchor ||
+        rawTarget.startsWith("#") ||
+        /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(noAnchor) ||
+        noAnchor.includes("{") ||
+        noAnchor.includes("<")
+      ) {
+        continue;
+      }
+      let decodedAnchor = noAnchor;
+      try {
+        decodedAnchor = decodeURIComponent(noAnchor);
+      } catch {
+        decodedAnchor = noAnchor;
+      }
+      const resolvedTarget = path.resolve(path.dirname(md.full), decodedAnchor);
+      const normTarget = normDirKey(resolvedTarget);
+      if (normTarget !== normDirKey(resolvedSkillDir) && !normTarget.startsWith(rootPrefix)) {
+        bundleChecks.push(`bundle-escape:${noAnchor.replace(/\\/g, "/")}`);
+        continue;
+      }
+      const targetRel = path.relative(resolvedSkillDir, resolvedTarget).replace(/\\/g, "/");
+      if (!fs.existsSync(resolvedTarget)) {
+        bundleChecks.push(`broken-reference:${targetRel}`);
+      } else {
+        recordBundleLink(md.rel, targetRel);
+      }
+    }
+
+    // Support backticked path references such as `references/guide.md` or relative `./foo.md`
+    const codeSpanRe = /`((?:references|scripts|assets|\.\.?)\/[A-Za-z0-9_./-]+|[A-Za-z0-9_.-]+\.md)`/g;
+    let cm;
+    while ((cm = codeSpanRe.exec(cleanMd)) !== null) {
+      const candidateRel = cm[1];
+      for (const baseDir of [path.dirname(md.full), resolvedSkillDir]) {
+        const resolvedCandidate = path.resolve(baseDir, candidateRel);
+        if (normDirKey(resolvedCandidate).startsWith(rootPrefix) && fs.existsSync(resolvedCandidate)) {
+          const normRel = path.relative(resolvedSkillDir, resolvedCandidate).replace(/\\/g, "/");
+          if (normRel !== md.rel) recordBundleLink(md.rel, normRel);
+          break;
+        }
+      }
+    }
+  }
+
+  const directFromSkillMd = linksBySourceRel.get("SKILL.md") || new Set();
+  // Merged Super-Skills (`search-first merge`) link `SKILL.md -> references/<sub-skill>/SKILL.md`,
+  // where each sub-skill owns its 1-hop companion files under `references/<sub-skill>/`.
+  const directFromMergedSubSkills = new Set();
+  for (const linkedRel of directFromSkillMd) {
+    const subMatch = linkedRel.match(/^(references\/[^/]+)\/SKILL\.md$/i);
+    if (!subMatch) continue;
+    const subPrefix = subMatch[1] + "/";
+    const subLinks = linksBySourceRel.get(linkedRel);
+    if (subLinks) {
+      for (const sl of subLinks) {
+        if (sl.startsWith(subPrefix)) directFromMergedSubSkills.add(sl);
+      }
+    }
+  }
+  const linkedFromAnyOther = new Set();
+  for (const [srcRel, targets] of linksBySourceRel.entries()) {
+    if (srcRel === "SKILL.md") continue;
+    for (const t of targets) linkedFromAnyOther.add(t);
+  }
+
+  for (const md of mdFiles) {
+    if (!md.rel.startsWith("references/")) continue;
+    const isOneHop = directFromSkillMd.has(md.rel) || directFromMergedSubSkills.has(md.rel);
+    if (!isOneHop && !linkedFromAnyOther.has(md.rel)) {
+      bundleChecks.push(`orphan-reference:${md.rel}`);
+    } else if (!isOneHop && linkedFromAnyOther.has(md.rel)) {
+      bundleChecks.push(`two-hop-reference:${md.rel}`);
+    }
+  }
+
+  const skillMd = path.join(resolvedSkillDir, "SKILL.md");
   if (fs.existsSync(skillMd)) {
     try {
       const raw = fs.readFileSync(skillMd, "utf8");
@@ -278,7 +594,7 @@ export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}
         const block = fmMatch[1];
         const nameMatch = block.match(/^name:\s*["']?([^"'\r\n]+)["']?/m);
         const nameVal = nameMatch ? nameMatch[1].trim() : "";
-        const slug = path.basename(skillDir);
+        const slug = path.basename(resolvedSkillDir);
         const kindMatch = block.match(/^kind:\s*["']?([^"'\r\n]+)["']?/im);
         const descLine = block.match(/^description:\s*(.*)$/m);
         let descVal = descLine ? descLine[1].trim().replace(/^["']|["']$/g, "") : "";
@@ -293,27 +609,38 @@ export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}
           descVal = parts.join(" ");
         }
 
-        const checks = [];
-        if (nameVal && nameVal !== slug) checks.push("strict-name-mismatch");
+        if (nameVal && nameVal !== slug) bundleChecks.push("strict-name-mismatch");
         if (nameVal && (nameVal.length > 64 || !STRICT_NOCA_NAME_RE.test(nameVal))) {
-          checks.push("strict-name-format");
+          bundleChecks.push("strict-name-format");
         }
-        if (descVal.length > 1024) checks.push("strict-description-too-long");
+        if (descVal.length > 1024) bundleChecks.push("strict-description-too-long");
         if (kindMatch) {
           const kv = kindMatch[1].trim().toLowerCase();
-          if (kv !== "planning" && kv !== "execution") checks.push("strict-invalid-kind");
+          if (kv !== "planning" && kv !== "execution") bundleChecks.push("strict-invalid-kind");
         }
-        if (strict) defects.push(...checks);
-        else strictWarnings.push(...checks);
+        for (const fmLine of block.split(/\r?\n/)) {
+          const keyMatch = fmLine.match(/^([A-Za-z0-9_-]+)\s*:/);
+          if (keyMatch) {
+            const lowerKey = keyMatch[1].toLowerCase();
+            if (NON_PORTABLE_FRONTMATTER_KEYS.has(lowerKey)) {
+              bundleChecks.push(`non-portable-frontmatter:${lowerKey}`);
+            }
+          }
+        }
+      }
+      for (const cliFinding of auditCliInvocationsInMarkdown(raw, { filePath: skillMd })) {
+        bundleChecks.push(cliFinding.code);
       }
       securityFindings = scanSkillContentSecurity(raw, { filePath: skillMd });
       const secTags = securityFindings.map((f) => `content-security:${f.category}:L${f.line}:${f.severity}`);
-      if (strict) defects.push(...secTags);
-      else strictWarnings.push(...secTags);
+      bundleChecks.push(...secTags);
     } catch {
       // handled by auditSkillFile
     }
   }
+
+  if (strict) defects.push(...bundleChecks);
+  else strictWarnings.push(...bundleChecks);
 
   return { ok: defects.length === 0, defects, strictWarnings, securityFindings };
 }

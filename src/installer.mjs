@@ -37,7 +37,12 @@ export const AGENT_CAPABILITY_TIERS = {
   },
   C: {
     label: "Tier C (Instruction-Only + CLI)",
-    agents: ["muse", "codex", "cline", "roo-code", "opencode", "generic-tier-c"],
+    agents: [
+      "muse", "codex", "cline", "roo-code", "opencode",
+      "trae", "continue", "junie", "openhands", "aider-desk", "openclaw",
+      "copilot", "kiro", "pi", "goose", "qwen", "zed", "devin", "augment",
+      "generic-tier-c"
+    ],
     enforced: "deterministic CLI commands only when invoked (search, read --section capsule, jit, verify-contract, outcomes)",
     instructed: "compact standing rule (<=200 tokens), native skill search, visible loadout, JIT re-search, self-audit (no host hook gate)"
   },
@@ -67,6 +72,12 @@ const ENGINE_FILES = [
   "integrity.mjs",
   "sandbox.mjs",
   "project.mjs",
+  "commands.mjs",
+  "offline.mjs",
+  "dashboard.mjs",
+  "workflow.mjs",
+  "prove.mjs",
+  "installer.mjs",
   "contracts.mjs",
   "jit.mjs",
   "outcomes.mjs",
@@ -93,6 +104,72 @@ const ENGINE_FILES = [
   "mcp_server.mjs",
   "mcp_entry.mjs"
 ];
+
+const MANAGED_LAUNCHER_MARKER = "search-first-managed-launcher";
+
+/**
+ * Safely creates a directory symlink (falling back to a Windows NTFS directory junction when
+ * symlink privileges are unavailable) without ever overwriting an existing real directory or
+ * silently redirecting a foreign symlink.
+ */
+export function linkOrJunctionSkillDir(srcDir, dstDir, { force = false } = {}) {
+  if (!srcDir || !dstDir || !fs.existsSync(srcDir)) {
+    return { ok: false, reason: "missing-source" };
+  }
+  const absSrc = path.resolve(srcDir);
+  try {
+    if (!fs.statSync(absSrc).isDirectory()) {
+      return { ok: false, reason: "source-not-directory" };
+    }
+  } catch (err) {
+    return { ok: false, reason: err.code || "stat-error" };
+  }
+  const absDst = path.resolve(dstDir);
+  try {
+    const st = fs.lstatSync(absDst);
+    if (!st.isSymbolicLink()) {
+      return { ok: false, reason: "real-directory-exists" };
+    }
+    let realTarget = "";
+    try {
+      realTarget = fs.realpathSync(absDst);
+    } catch {
+      realTarget = "";
+    }
+    const realSrc = fs.realpathSync(absSrc);
+    const same =
+      process.platform === "win32"
+        ? realTarget.toLowerCase() === realSrc.toLowerCase()
+        : realTarget === realSrc;
+    if (same) {
+      return { ok: true, kind: "existing-link" };
+    }
+    if (!force) {
+      return { ok: false, reason: "foreign-link-exists" };
+    }
+    fs.unlinkSync(absDst);
+  } catch (err) {
+    if (err.code !== "ENOENT") {
+      return { ok: false, reason: err.code || "stat-error" };
+    }
+  }
+
+  fs.mkdirSync(path.dirname(absDst), { recursive: true });
+  try {
+    fs.symlinkSync(absSrc, absDst, "dir");
+    return { ok: true, kind: "symlink" };
+  } catch (err) {
+    if (process.platform === "win32" && (err.code === "EPERM" || err.code === "EACCES")) {
+      try {
+        fs.symlinkSync(absSrc, absDst, "junction");
+        return { ok: true, kind: "junction" };
+      } catch (jErr) {
+        return { ok: false, reason: jErr.code || jErr.message };
+      }
+    }
+    return { ok: false, reason: err.code || err.message };
+  }
+}
 
 export function resolveNodeExecutable() {
   const exec = process.execPath;
@@ -189,6 +266,104 @@ export function detectAgents(homeDir = os.homedir(), { fallbackUnknownToTierC = 
       marker: path.join(homeDir, ".config", "opencode"),
       skillsDir: path.join(homeDir, ".agents", "skills"),
       rulesFile: path.join(homeDir, ".config", "opencode", "AGENTS.md")
+    },
+    {
+      id: "trae",
+      tier: "C",
+      marker: path.join(homeDir, ".trae"),
+      skillsDir: path.join(homeDir, ".trae", "skills"),
+      rulesFile: path.join(homeDir, ".trae", "rules", "search-first.md")
+    },
+    {
+      id: "continue",
+      tier: "C",
+      marker: path.join(homeDir, ".continue"),
+      skillsDir: path.join(homeDir, ".continue", "skills"),
+      rulesFile: path.join(homeDir, ".continue", "rules", "search-first.md")
+    },
+    {
+      id: "junie",
+      tier: "C",
+      marker: path.join(homeDir, ".junie"),
+      skillsDir: path.join(homeDir, ".junie", "skills"),
+      rulesFile: path.join(homeDir, ".junie", "AGENTS.md")
+    },
+    {
+      id: "openhands",
+      tier: "C",
+      marker: path.join(homeDir, ".openhands"),
+      skillsDir: path.join(homeDir, ".openhands", "skills"),
+      rulesFile: path.join(homeDir, ".openhands", "AGENTS.md")
+    },
+    {
+      id: "aider-desk",
+      tier: "C",
+      marker: path.join(homeDir, ".aider-desk"),
+      skillsDir: path.join(homeDir, ".aider-desk", "skills"),
+      rulesFile: path.join(homeDir, ".aider-desk", "AGENTS.md")
+    },
+    {
+      id: "openclaw",
+      tier: "C",
+      marker: path.join(homeDir, ".openclaw"),
+      skillsDir: path.join(homeDir, ".openclaw", "skills"),
+      rulesFile: path.join(homeDir, ".openclaw", "AGENTS.md")
+    },
+    {
+      id: "copilot",
+      tier: "C",
+      marker: path.join(homeDir, ".copilot"),
+      skillsDir: path.join(homeDir, ".agents", "skills"),
+      rulesFile: path.join(homeDir, ".copilot", "AGENTS.md")
+    },
+    {
+      id: "kiro",
+      tier: "C",
+      marker: path.join(homeDir, ".kiro"),
+      skillsDir: path.join(homeDir, ".agents", "skills"),
+      rulesFile: path.join(homeDir, ".kiro", "AGENTS.md")
+    },
+    {
+      id: "pi",
+      tier: "C",
+      marker: path.join(homeDir, ".pi"),
+      skillsDir: path.join(homeDir, ".agents", "skills"),
+      rulesFile: path.join(homeDir, ".pi", "AGENTS.md")
+    },
+    {
+      id: "goose",
+      tier: "C",
+      marker: path.join(homeDir, ".config", "goose"),
+      skillsDir: path.join(homeDir, ".agents", "skills"),
+      rulesFile: path.join(homeDir, ".config", "goose", "AGENTS.md")
+    },
+    {
+      id: "qwen",
+      tier: "C",
+      marker: path.join(homeDir, ".qwen"),
+      skillsDir: path.join(homeDir, ".agents", "skills"),
+      rulesFile: path.join(homeDir, ".qwen", "AGENTS.md")
+    },
+    {
+      id: "zed",
+      tier: "C",
+      marker: path.join(homeDir, ".config", "zed"),
+      skillsDir: path.join(homeDir, ".agents", "skills"),
+      rulesFile: path.join(homeDir, ".config", "zed", "AGENTS.md")
+    },
+    {
+      id: "devin",
+      tier: "C",
+      marker: path.join(homeDir, ".devin"),
+      skillsDir: path.join(homeDir, ".agents", "skills"),
+      rulesFile: path.join(homeDir, ".devin", "AGENTS.md")
+    },
+    {
+      id: "augment",
+      tier: "C",
+      marker: path.join(homeDir, ".augment"),
+      skillsDir: path.join(homeDir, ".agents", "skills"),
+      rulesFile: path.join(homeDir, ".augment", "AGENTS.md")
     }
   ];
   const fallback = {
@@ -268,13 +443,28 @@ export function readConfigJsonSafe(filePath) {
   }
 }
 
+function isSameResolvedPath(a, b) {
+  const ra = path.resolve(a);
+  const rb = path.resolve(b);
+  return process.platform === "win32" ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function resolveSkillSourceDir(repoRoot) {
+  const nested = path.join(repoRoot, "skills", "search-first");
+  if (fs.existsSync(path.join(nested, "SKILL.md"))) return nested;
+  return repoRoot;
+}
+
 function copySkillBundle(src, dst) {
+  if (isSameResolvedPath(src, dst)) return;
   // Only the published skill files belong in another agent or team project.
   // A development checkout can also contain local audit logs, pins and approvals.
   for (const file of ["SKILL.md", "hook/skill-rules.json"]) {
+    const srcFile = path.join(src, file);
+    if (!fs.existsSync(srcFile)) continue;
     const target = path.join(dst, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(src, file), target);
+    fs.copyFileSync(srcFile, target);
   }
 }
 
@@ -405,13 +595,69 @@ function removeMcpServerEntry(mcpJsonPath) {
 
 function bundleEngine(repoRoot, skillDst) {
   const engineDst = path.join(skillDst, "engine");
+  if (isSameResolvedPath(repoRoot, skillDst)) {
+    return engineDst;
+  }
   fs.mkdirSync(engineDst, { recursive: true });
+  const engineSrcDir = fs.existsSync(path.join(repoRoot, "src", "capsule.mjs"))
+    ? path.join(repoRoot, "src")
+    : path.join(repoRoot, "engine");
   for (const file of ENGINE_FILES) {
-    const srcFile = path.join(repoRoot, "src", file);
+    const srcFile = path.join(engineSrcDir, file);
     if (fs.existsSync(srcFile)) {
       const dstFile = path.join(engineDst, file);
-      fs.copyFileSync(srcFile, dstFile);
-      if (file === "mcp_entry.mjs") chmodExecutableSafe(dstFile);
+      if (!isSameResolvedPath(srcFile, dstFile)) {
+        fs.copyFileSync(srcFile, dstFile);
+        if (file === "mcp_entry.mjs") chmodExecutableSafe(dstFile);
+      }
+    }
+  }
+  // Bundle standalone CLI entry, hooks & eval fixtures so `~/.local/bin/search-first`
+  // survives ephemeral `npx` cache cleanups without external package paths.
+  const cliSrc = path.join(repoRoot, "bin", "search-first.mjs");
+  if (fs.existsSync(cliSrc)) {
+    const binDst = path.join(skillDst, "bin");
+    fs.mkdirSync(binDst, { recursive: true });
+    const cliDst = path.join(binDst, "search-first.mjs");
+    if (!isSameResolvedPath(cliSrc, cliDst)) {
+      const rewrittenCli = fs.readFileSync(cliSrc, "utf8").replace(/\.\.\/src\//g, "../engine/");
+      fs.writeFileSync(cliDst, rewrittenCli, "utf8");
+      chmodExecutableSafe(cliDst);
+    }
+  }
+  const pkgSrc = path.join(repoRoot, "package.json");
+  const pkgDst = path.join(skillDst, "package.json");
+  if (fs.existsSync(pkgSrc) && !isSameResolvedPath(pkgSrc, pkgDst)) {
+    fs.copyFileSync(pkgSrc, pkgDst);
+  }
+  const hooksSrc = path.join(repoRoot, "hooks");
+  const hooksDst = path.join(skillDst, "hooks");
+  if (fs.existsSync(hooksSrc) && !isSameResolvedPath(hooksSrc, hooksDst)) {
+    fs.cpSync(hooksSrc, hooksDst, { recursive: true });
+  }
+  const evalsSrc = path.join(repoRoot, "evals");
+  const evalsDst = path.join(skillDst, "evals");
+  if (fs.existsSync(evalsSrc) && !isSameResolvedPath(evalsSrc, evalsDst)) {
+    fs.mkdirSync(evalsDst, { recursive: true });
+    const benchRunnerSrc = path.join(evalsSrc, "run-activation-bench.mjs");
+    if (fs.existsSync(benchRunnerSrc)) {
+      const rewrittenRunner = fs.readFileSync(benchRunnerSrc, "utf8").replace(/\.\.\/src\//g, "../engine/");
+      fs.writeFileSync(path.join(evalsDst, "run-activation-bench.mjs"), rewrittenRunner, "utf8");
+    }
+    for (const jsonName of [
+      "benchmark.json",
+      "holdout.json",
+      "holdout_v2.json",
+      "holdout_v3.json",
+      "activation-bench.json",
+      "prove-webhook.json"
+    ]) {
+      const jSrc = path.join(evalsSrc, jsonName);
+      if (fs.existsSync(jSrc)) fs.copyFileSync(jSrc, path.join(evalsDst, jsonName));
+    }
+    const fixturesSrc = path.join(evalsSrc, "fixtures", "contracts");
+    if (fs.existsSync(fixturesSrc)) {
+      fs.cpSync(fixturesSrc, path.join(evalsDst, "fixtures", "contracts"), { recursive: true });
     }
   }
   return engineDst;
@@ -427,16 +673,17 @@ export function installAll({
 } = {}) {
   const agents = detectAgents(homeDir, { fallbackUnknownToTierC, onlyAgents });
   const actions = [];
-  const skillSrc = path.join(repoRoot, "skills", "search-first");
+  const skillSrc = resolveSkillSourceDir(repoRoot);
   const nodeBin = useAbsoluteNode ? resolveNodeExecutable() : "node";
   const quotedNode = nodeBin.includes(" ") ? `"${nodeBin}"` : nodeBin;
 
   const existingManifest = !dryRun ? loadInstallManifest(homeDir) : null;
   const manifest = {
-    version: "15.0.0",
+    version: "16.1.0",
     updatedAt: new Date().toISOString(),
     files: { ...(existingManifest?.files || {}) },
     createdDirs: [...new Set(existingManifest?.createdDirs || [])],
+    cliLaunchers: [...new Set(existingManifest?.cliLaunchers || [])],
     installedAgents: Array.isArray(existingManifest?.installedAgents) ? [...existingManifest.installedAgents] : []
   };
   const createdDirsSet = new Set(manifest.createdDirs);
@@ -662,15 +909,66 @@ export function installAll({
     }
   }
 
-  if (!dryRun && agents.length > 0) {
-    for (const abs of touchedFiles) {
-      if (fs.existsSync(abs) && manifest.files[abs]) {
-        manifest.files[abs].sha256AfterInstall = sha256Buffer(fs.readFileSync(abs));
-      }
+  if (agents.length > 0) {
+    const localBinDir = path.join(homeDir, ".local", "bin");
+    const posixLauncher = path.join(localBinDir, "search-first");
+    const winLauncher = path.join(localBinDir, "search-first.cmd");
+    const primaryCliSrcExists = fs.existsSync(path.join(repoRoot, "bin", "search-first.mjs"));
+    if (dryRun && primaryCliSrcExists) {
+      actions.push(`[cli] launcher -> ${process.platform === "win32" ? winLauncher : posixLauncher}`);
     }
-    manifest.createdDirs = [...createdDirsSet];
-    manifest.updatedAt = new Date().toISOString();
-    saveInstallManifest(homeDir, manifest);
+    if (!dryRun) {
+      const primaryCliEntry = path.join(agents[0].skillsDir, "search-first", "bin", "search-first.mjs");
+      if (fs.existsSync(primaryCliEntry)) {
+        recordPreInstallDir(localBinDir);
+        fs.mkdirSync(localBinDir, { recursive: true });
+        const cliEntryPosix = primaryCliEntry.replace(/\\/g, "/");
+        const cliEntryWin = primaryCliEntry.replace(/\//g, "\\");
+        const nodeWin = useAbsoluteNode && process.execPath ? process.execPath : "node";
+
+        const canWriteLauncher = (p) =>
+          !fs.existsSync(p) || fs.readFileSync(p, "utf8").includes(MANAGED_LAUNCHER_MARKER);
+
+        if (canWriteLauncher(posixLauncher)) {
+          fs.writeFileSync(
+            posixLauncher,
+            `#!/bin/sh\n# ${MANAGED_LAUNCHER_MARKER}\nexec "${nodeBin}" "${cliEntryPosix}" "$@"\n`,
+            "utf8"
+          );
+          chmodExecutableSafe(posixLauncher);
+          if (!manifest.cliLaunchers.includes(posixLauncher)) manifest.cliLaunchers.push(posixLauncher);
+        }
+        if (canWriteLauncher(winLauncher)) {
+          // Chaining without `call` into a `%TEMP%` trampoline on `undo`/`uninstall` pops `search-first.cmd`
+          // off `cmd.exe`'s batch stack before `node.exe` deletes `~/.local/bin`, yielding exit 0 & empty stderr!
+          const winBat = [
+            "@echo off",
+            `REM ${MANAGED_LAUNCHER_MARKER}`,
+            'if /I "%~1"=="undo" goto :sf_tramp',
+            'if /I "%~1"=="uninstall" goto :sf_tramp',
+            `"${nodeWin}" "${cliEntryWin}" %*`,
+            "exit /b %ERRORLEVEL%",
+            ":sf_tramp",
+            'set "_SF_TRAMP=%TEMP%\\sf-launcher-%RANDOM%%RANDOM%.cmd"',
+            '> "%_SF_TRAMP%" echo @echo off',
+            `>> "%_SF_TRAMP%" echo "${nodeWin}" "${cliEntryWin}" %%*`,
+            '"%_SF_TRAMP%" %*'
+          ].join("\r\n") + "\r\n";
+          fs.writeFileSync(winLauncher, winBat, "utf8");
+          if (!manifest.cliLaunchers.includes(winLauncher)) manifest.cliLaunchers.push(winLauncher);
+        }
+        actions.push(`[cli] launcher -> ${process.platform === "win32" ? winLauncher : posixLauncher}`);
+      }
+
+      for (const abs of touchedFiles) {
+        if (fs.existsSync(abs) && manifest.files[abs]) {
+          manifest.files[abs].sha256AfterInstall = sha256Buffer(fs.readFileSync(abs));
+        }
+      }
+      manifest.createdDirs = [...createdDirsSet];
+      manifest.updatedAt = new Date().toISOString();
+      saveInstallManifest(homeDir, manifest);
+    }
   }
 
   return {
@@ -686,7 +984,7 @@ export function installAll({
  * `.cursor/rules/search-first.mdc`, and `.github/copilot-instructions.md`.
  */
 export function initProject({ repoRoot, targetDir = process.cwd(), dryRun = false } = {}) {
-  const skillSrc = path.join(repoRoot, "skills", "search-first");
+  const skillSrc = resolveSkillSourceDir(repoRoot);
   const skillDst = path.join(targetDir, ".agents", "skills", "search-first");
   const agentsMd = path.join(targetDir, "AGENTS.md");
   const cursorRule = path.join(targetDir, ".cursor", "rules", "search-first.mdc");
@@ -843,6 +1141,19 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false, exactRest
             }
           });
         }
+      }
+    }
+  }
+
+  if (manifest && Array.isArray(manifest.cliLaunchers)) {
+    for (const launcherPath of manifest.cliLaunchers) {
+      try {
+        if (fs.existsSync(launcherPath) && fs.readFileSync(launcherPath, "utf8").includes(MANAGED_LAUNCHER_MARKER)) {
+          actions.push(`[cli] remove launcher -> ${launcherPath}`);
+          if (!dryRun) fs.rmSync(launcherPath, { force: true });
+        }
+      } catch {
+        // ignore unreadable launcher
       }
     }
   }

@@ -76,6 +76,12 @@ export function getAllowedSkillRoots(homeDir = os.homedir(), cwd = process.cwd()
     path.join(homeDir, ".codeium", "windsurf", "skills"),
     path.join(homeDir, ".gemini", "skills"),
     path.join(homeDir, ".muse", "skills"),
+    path.join(homeDir, ".trae", "skills"),
+    path.join(homeDir, ".continue", "skills"),
+    path.join(homeDir, ".junie", "skills"),
+    path.join(homeDir, ".openhands", "skills"),
+    path.join(homeDir, ".aider-desk", "skills"),
+    path.join(homeDir, ".openclaw", "skills"),
     path.join(homeDir, ".noca-agent", "skills"),
     ...extraRoots
   ];
@@ -146,6 +152,12 @@ export function resolveSkillFile(
           { file: path.join(homeDir, ".codeium", "windsurf", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
           { file: path.join(homeDir, ".gemini", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
           { file: path.join(homeDir, ".muse", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".trae", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".continue", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".junie", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".openhands", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".aider-desk", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
+          { file: path.join(homeDir, ".openclaw", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
           { file: path.join(homeDir, ".noca-agent", "skills", cleanId, "SKILL.md"), roots: allowedRoots }
         );
         if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {

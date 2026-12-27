@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v16.0.0)
+# search-first (v16.1.0)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 197/197 tests passing, 84.0% holdout v2 first run, 165 tok Tier C rule" width="100%"></picture>
+  <picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/metrics-light.svg"><img src="assets/readme/metrics-dark.svg" alt="search-first measured metrics: 0 deps, 206/206 tests passing, 84.0% holdout v2 first run, 165 tok Tier C rule" width="100%"></picture>
 </p>
 
 ## Architecture Principle
@@ -37,8 +37,12 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## What's New in v16.0.0
+## What's New in v16.1.0 (and v16.0.0)
 
+- **Deterministic `RED → GREEN` reproduction proof (`red_then_green`, `--require-red-green`):** Proves a bugfix test failed first (`RED`), workspace code mutated (`workspaceDigest`), and the same check now passes against the current workspace (`GREEN`) — rejecting vacuous tests, flaky retries without code edits, and stale post-edit results (`unverified`, exit `2`). Also suppresses false `tool_failure` JIT capsules when commands exit `0` while printing error keywords in stdout.
+- **HMAC-SHA256 audit sealing & `version-drift` doctor check (`audit-log --verify`, `doctor`):** Seals every `audit-events.jsonl` entry with a per-directory `0o600` `audit.key` (`_sig`), refusing hand-edited (`fail`) or unsigned (`unverified`) audit records, and flags outdated installed agent bundles in `search-first doctor`.
+- **Deep `audit --strict` bundle & CLI-drift validator (`src/auditor.mjs`):** Detects broken relative links, `../` bundle escapes, orphan or 2-hop hidden `references/*.md` files, harness-locked frontmatter keys (`allowed-tools`, `context`, `hooks`, `model`), and stale `search-first` CLI commands/flags across Markdown docs.
+- **`npx`-resilient standalone CLI launcher & 24-harness detection (`src/installer.mjs`):** Installs `~/.local/bin/search-first` (`.cmd` on Windows) backed by a self-contained engine bundle surviving `_npx` cache eviction (100% reversible via `search-first undo --yes`), plus Tier C auto-detection for `trae`, `continue`, `junie`, `openhands`, `aider-desk`, `openclaw`, `copilot`, `kiro`, `pi`, `goose`, `qwen`, `zed`, `devin`, and `augment`.
 - **Lean search & offline regression (`search --lean`, `eval --offline`):** Default shortlist of `3` with heuristic `confidence` tie prompts (`ask` within `7%`), official doc links for gaps, expanded Arabic/Franco dialects, and a fixed 17-case offline suite (`17/17`, `0` FP, `4,068 → 841` est. search tokens).
 - **Loss-averse auto context (`section: "auto"`, `src/budget.mjs`):** Preserves rules, warnings, fenced blocks, and full contracts; defers only supplementary sections; supports optional `--budget` (all-or-nothing, no fake `skill_read`) and `--known-key` / `known_key` reuse keys. Legacy `capsule`, `core`, `verification`, and paginated `full` reads remain available.
 - **CLI workflow graph (`src/workflow.mjs`):** `workflow plan | check | next | verify | fail | choose | status` checks dependencies/conflicts, loads one active step at a time, enforces evidence gates, and excludes failed picks from retries.
@@ -124,7 +128,7 @@ Brand-new skills have `totalWeight = 0` → `outcomeDelta = 0` (cold-start fairn
 | --- | --- | --- | --- |
 | **Tier A** | Antigravity, Claude Code | Turn-start hook, `PostToolUse` JIT/containment (+ Claude `PreToolUse` `Bash` SHA-256 gate), 8-tool MCP server, `realpathSync` containment | T0/T1/T2, scoping Qs, attestation, self-audit |
 | **Tier B** | Cursor, Windsurf, Gemini CLI | 8-tool MCP server, `realpathSync` containment, `audit --strict`, `pin`/`rollback` | No host turn/tool hooks; JIT re-search & `verify_completion` are instructed |
-| **Tier C** | **Muse** (`~/.muse`), Codex, Cline, Roo Code, OpenCode, `generic-tier-c` | CLI commands **only when invoked** (`search`, `read --section auto|capsule`, `workflow`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | Compact `<= 200`-token standing rule (`165` tok w/ markers), native search, visible loadout, self-audit. **No automatic host gate.** |
+| **Tier C** | **Muse** (`~/.muse`), Codex, Cline, Roo Code, OpenCode, Trae, Continue, Junie, OpenHands, Aider Desk, OpenClaw, Copilot, Kiro, Pi, Goose, Qwen, Zed, Devin, Augment, `generic-tier-c` | CLI commands **only when invoked** (`search`, `read --section auto|capsule`, `workflow`, `jit`, `verify-contract`, `outcomes`, `pin`, `handoff`) | Compact `<= 200`-token standing rule (`165` tok w/ markers), native search, visible loadout, self-audit. **No automatic host gate.** |
 | **Tier D** | CLI-only / CI | `contract lint --strict`, `verify-contract`, `verify-evidence`, `audit --strict`, `eval`, `eval --offline`, `pin --verify` | None |
 
 ### Tier C Standing-Rule Snippet (`165` tokens with markers / `146` body-only)
@@ -199,7 +203,7 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 
 | Metric | Result | How measured |
 | --- | --- | --- |
-| Automated test suite | **`197/197` passing (`0` fail)** | `npm test` |
+| Automated test suite | **`206/206` passing (`0` fail)** | `npm test` |
 | `evals` offline regression (`eval --offline`) | **`17/17` (`0` FP, `0` changedPicks)**, search `4,068 → 841` est. tok | Fixed 4-fixture corpus (`src/offline.mjs`) |
 | `evals/holdout_v3.json` — **first run (blind, untouched)** | **`41/50` (`82.0%`)**, Top-1 `20/32` (`62.5%`), `0` FP, warm `10.12ms` | Raw 1st run before fixes (`v15.1.0`) |
 | `evals/holdout_v3.json` — **post-tuning (regression suite, not blind)** | **`50/50` (`100.0%` post-tuning)**, Top-1 `25/32` (`78.1%`), `0` FP, warm `13.24ms` | Temp index (`1,174` docs / `748.6 KB`) |
@@ -223,7 +227,7 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 | `contract draft <skill\|path> [--json]` | Preview-only deterministic contract draft generator (never writes without human approval) |
 | `verify-contract <skill> [--session <id>] [--cwd <d>] [--attest k=v] [--run-commands]` | Run engine checks & attestations (`pass` / `fail` / `unverifiable`) |
 | `run [--session <id>] [--cwd <d>] -- <cmd>` | Universal command runner: records redacted exitCode & output for Evidence Receipt on any agent |
-| `verify-evidence [--receipt] [--git-files] [--session <id>] [--require-skill <id>] [--require-command "<cmd>"]` | Check skill reads, command results and contracts. Use `--skills` to select contracts explicitly. |
+| `verify-evidence [--receipt] [--git-files] [--session <id>] [--require-skill <id>] [--require-command "<cmd>"] [--require-red-green "<cmd>"]` | Check skill reads, command results, `RED → GREEN` reproduction proofs and contracts. |
 | `t2 <status\|prune\|phase\|load-none\|override\|reset>` | Inspect or manage deterministic Tier 2 gated state machine |
 | `eval --activation [--dry-run]` | 3-setup activation benchmark (`native`, `static-index`, `search-first`; Scale `S`/`L`) |
 | `prove [skill\|spec.json] [--dry-run\|--live] [--repeats N] [--agent ...]` | Single-skill with/without A/B harness (safe dry-run by default; held-out tests injected post-run). See [docs/prove-protocol.md](./docs/prove-protocol.md) for the manual 3-skill protocol. |
@@ -238,18 +242,18 @@ Single-machine snapshot (`Windows 11`, `Node v25.2.1`, author's local skill libr
 | `project`, `usage record`, `quality`, `costs`, `dashboard` | Scoped preferences, usage/cost ledger & RTL Arabic HTML dashboard |
 | `sandbox --input file -- program args` | Fail-closed Linux `bwrap`/`prlimit` sandbox for reviewed inputs |
 | `read <id\|path>... [--section auto\|capsule\|core\|verification\|full] [--budget N] [--known-key K]` | Loss-averse auto context, capsules, or paged `SKILL.md` sections |
-| `audit [--fix] [--strict]` | Frontmatter repair + bundle symlink check + 6-category content security scan |
-| `doctor [--agent <id>]` | Reports tier enforcement, contract coverage, outcome ledger, hooks & budget |
+| `audit [--fix] [--strict]` | Frontmatter repair + bundle symlink/reference/escape/portability/CLI-drift checks + 6-category security scan |
+| `doctor [--agent <id>]` | Reports tier enforcement, `version-drift`, contract coverage, outcome ledger, hooks & budget |
 | `vault [status\|optimize\|rebalance\|restore] [--yes]` | L1/L2 Skill Vault (preview by default) |
 | `merge [--yes] \| restore` / `dedup` | Lossless Super-Skill consolidation (preview by default) |
-| `approve` / `audit-log` / `trust` / `roi` / `insights` / `mcp` / `init` | Approvals, redacted audit log, workspace trust, ROI, telemetry, MCP stdio, repo init |
+| `approve` / `audit-log [--verify]` / `trust` / `roi` / `insights` / `mcp` / `init` | Approvals, HMAC-sealed redacted audit log, workspace trust, ROI, telemetry, MCP stdio, repo init |
 
 ## Honest Limits
 
 - On instruction-only agents (**Tier C**, including **Muse**), there is no deterministic host gate; compliance relies on the compact standing-rule protocol, conditional `Skills used: <names>` line (only when a skill was actually loaded), contract checks, and self-audit so skips are visible instead of silent.
 - `search-first` never thinks, reasons, or learns by itself — the engine checks/records, the agent decides, and the human approves anything destructive.
 - Benchmarks other than the fixed offline suite (`eval --offline`) depend on the installed skill library; `100.0%` scores on `benchmark.json`, `holdout.json`, `holdout_v2.json`, and `holdout_v3.json` are **post-tuning** regression results (original blind `holdout_v3.json` first run was **`82.0%`**, original blind `holdout_v2.json` first run was **`84.0%`**, original `holdout.json` first run was `65.4%`).
-- `search-first` v16.0.0 runs locally with `197/197` automated tests on Windows 11 (`Node v25.2.1`); Linux `bwrap`/`prlimit` sandboxing was verified via its fail-closed refusal path on Windows, and live interactive Muse/Claude CLI A/B sessions were not executed here (`claude` CLI not installed on host).
+- `search-first` v16.1.0 runs locally with `206/206` automated tests on Windows 11 (`Node v25.2.1`); Linux `bwrap`/`prlimit` sandboxing was verified via its fail-closed refusal path on Windows, and live interactive Muse/Claude CLI A/B sessions were not executed here (`claude` CLI not installed on host).
 
 ## Contributing, Security & License
 

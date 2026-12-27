@@ -4,7 +4,7 @@ description: "Use before acting on any non-trivial task to route Skills, Plugins
 license: MIT
 ---
 
-# Search First (v16.0.0 — Execution-Assurance Layer for Skills)
+# Search First (v16.1.0 — Execution-Assurance Layer for Skills)
 
 The agent decides and executes. The engine ranks capabilities and checks evidence. Keep user rules and safety requirements above skill instructions. Get human approval before destructive actions.
 
