@@ -28,6 +28,7 @@
 import fs from "fs";
 import path from "path";
 import {
+  canonicalWorkspacePath,
   containsRawSecret,
   redactSecretsAndPII,
   sha256Text,
@@ -125,7 +126,7 @@ export function recordOutcomeEvent(
   }
 
   const record = {
-    ...(cwd ? { project: sha256Text(path.resolve(cwd)).slice(0, 24) } : {}),
+    ...(cwd ? { project: sha256Text(canonicalWorkspacePath(cwd)).slice(0, 24) } : {}),
     ts: ts || new Date().toISOString(),
     skillId: redactSecretsAndPII(String(skillId)).slice(0, 80),
     ...(contractVersion ? { contractVersion: String(contractVersion).slice(0, 24) } : {}),
@@ -144,7 +145,12 @@ export function recordOutcomeEvent(
 export function readOutcomeEvents(outcomesPath, { skillId = null, limit = 1000, cwd = null, includeLegacy = true } = {}) {
   if (!outcomesPath || !fs.existsSync(outcomesPath)) return [];
   try {
-    const project = cwd && sha256Text(path.resolve(cwd)).slice(0, 24);
+    const projectKeys = cwd
+      ? new Set([
+          sha256Text(canonicalWorkspacePath(cwd)).slice(0, 24),
+          sha256Text(path.resolve(cwd)).slice(0, 24)
+        ])
+      : null;
     const lines = fs.readFileSync(outcomesPath, "utf8").split(/\r?\n/);
     const out = [];
     for (const line of lines) {
@@ -152,7 +158,7 @@ export function readOutcomeEvents(outcomesPath, { skillId = null, limit = 1000, 
       if (!trimmed) continue;
       try {
         const parsed = JSON.parse(trimmed);
-        if (project && parsed.project !== project && (parsed.project || !includeLegacy)) continue;
+        if (projectKeys && !projectKeys.has(parsed.project) && (parsed.project || !includeLegacy)) continue;
         if (skillId && parsed.skillId !== skillId) continue;
         out.push(parsed);
       } catch {

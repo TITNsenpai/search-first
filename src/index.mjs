@@ -65,6 +65,7 @@ export {
 } from "./auditor.mjs";
 
 export {
+  canonicalWorkspacePath,
   redactSecretsAndPII,
   scanSkillContentSecurity,
   appendAuditEvent,

@@ -17,6 +17,7 @@ import fs from "fs";
 import path from "path";
 import { normalizeText, tokenize } from "./normalize.mjs";
 import {
+  canonicalWorkspacePath,
   hashScopeKey,
   writeAtomicSecure,
   appendAuditEvent,
@@ -374,7 +375,7 @@ function isCwdBasedScope(scopeKey, fallbackCwd) {
   if (!scopeKey) return true;
   if (!fallbackCwd) return false;
   try {
-    return path.resolve(String(scopeKey)) === path.resolve(String(fallbackCwd));
+    return canonicalWorkspacePath(String(scopeKey)) === canonicalWorkspacePath(String(fallbackCwd));
   } catch {
     return false;
   }
@@ -383,14 +384,21 @@ function isCwdBasedScope(scopeKey, fallbackCwd) {
 function findSessionInStore(store, scopeKey, { fallbackCwd = null, allowRecentFallback = false, nowMs = Date.now() } = {}) {
   const sessions = store?.sessions || {};
   if (scopeKey) {
-    const sk = hashScopeKey(scopeKey);
-    if (sessions[sk]) return { key: sk, session: sessions[sk] };
+    const candidates = path.isAbsolute(String(scopeKey))
+      ? new Set([hashScopeKey(scopeKey), hashScopeKey(canonicalWorkspacePath(scopeKey))])
+      : [hashScopeKey(scopeKey)];
+    for (const sk of candidates) {
+      if (sessions[sk]) return { key: sk, session: sessions[sk] };
+    }
   }
   const allowCwdFallback = isCwdBasedScope(scopeKey, fallbackCwd);
   if (fallbackCwd && allowCwdFallback) {
-    const cwdKey = hashScopeKey(path.resolve(fallbackCwd));
+    const cwdKeys = new Set([
+      hashScopeKey(canonicalWorkspacePath(fallbackCwd)),
+      hashScopeKey(path.resolve(fallbackCwd))
+    ]);
     const matches = Object.entries(sessions)
-      .filter(([, s]) => s && s.cwdKey === cwdKey)
+      .filter(([, s]) => s && cwdKeys.has(s.cwdKey))
       .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
     if (matches.length > 0) return { key: matches[0][0], session: matches[0][1] };
   }
@@ -490,8 +498,8 @@ export function initOrAdvanceT2OnPrompt(
   }
 
   const cls = classifyTurnTier(prompt);
-  const sk = existingKey || hashScopeKey(scopeKey || cwd || "default");
-  const cwdKey = cwd ? hashScopeKey(path.resolve(cwd)) : null;
+  const sk = existingKey || hashScopeKey(scopeKey || (cwd ? canonicalWorkspacePath(cwd) : "") || "default");
+  const cwdKey = cwd ? hashScopeKey(canonicalWorkspacePath(cwd)) : null;
 
   // Case 1: Human full override (`[skip-t2]` / "just build now, skip workflow")
   if (cls.overrideMode === "full-override") {

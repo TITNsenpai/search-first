@@ -302,13 +302,25 @@ export function computeWorkspaceSkillsHash(cwd) {
   };
 }
 
+export function canonicalWorkspacePath(rawCwd) {
+  if (!rawCwd) return "";
+  const resolved = path.resolve(String(rawCwd));
+  try {
+    const real = fs.realpathSync(resolved);
+    return process.platform === "win32" ? real.replace(/^\\\\\?\\/, "") : real;
+  } catch {
+    return resolved;
+  }
+}
+
 export function isWorkspaceTrusted(trustFilePath, cwd) {
   if (!trustFilePath || !cwd) return false;
   try {
     if (!fs.existsSync(trustFilePath)) return false;
     const data = JSON.parse(fs.readFileSync(trustFilePath, "utf8"));
-    const key = hashScopeKey(path.resolve(cwd));
-    const entry = data?.workspaces?.[key];
+    const canonicalKey = hashScopeKey(canonicalWorkspacePath(cwd));
+    const rawKey = hashScopeKey(path.resolve(cwd));
+    const entry = data?.workspaces?.[canonicalKey] || data?.workspaces?.[rawKey];
     if (!entry || !entry.hash) return false;
     const current = computeWorkspaceSkillsHash(cwd);
     return current.hasSkills && current.hash === entry.hash;
@@ -328,7 +340,7 @@ export function trustWorkspace(trustFilePath, cwd) {
   } catch {
     // reset corrupted trust registry
   }
-  const key = hashScopeKey(path.resolve(cwd));
+  const key = hashScopeKey(canonicalWorkspacePath(cwd));
   if (!current.hasSkills) {
     return { trusted: false, skillCount: 0, reason: "No valid .agents/skills/*/SKILL.md files in workspace", securityWarnings: [] };
   }
@@ -355,9 +367,14 @@ export function untrustWorkspace(trustFilePath, cwd) {
   if (!trustFilePath || !fs.existsSync(trustFilePath)) return { removed: false };
   try {
     const data = JSON.parse(fs.readFileSync(trustFilePath, "utf8"));
-    const key = hashScopeKey(path.resolve(cwd));
-    if (data?.workspaces?.[key]) {
-      delete data.workspaces[key];
+    let removed = false;
+    for (const key of new Set([hashScopeKey(canonicalWorkspacePath(cwd)), hashScopeKey(path.resolve(cwd))])) {
+      if (data?.workspaces?.[key]) {
+        delete data.workspaces[key];
+        removed = true;
+      }
+    }
+    if (removed) {
       writeAtomicSecure(trustFilePath, JSON.stringify(data, null, 2) + "\n");
       return { removed: true };
     }
@@ -717,6 +734,12 @@ const HOST_HOOK_SOURCES = new Set(["claude-code-hook", "antigravity-hook"]);
 
 function normalizeResolvedCwdKey(rawCwd) {
   if (!rawCwd) return null;
+  const clean = redactSecretsAndPII(canonicalWorkspacePath(rawCwd).replace(/\\/g, "/")).replace(/\/+$/, "");
+  return process.platform === "win32" ? clean.toLowerCase() : clean;
+}
+
+function normalizeRawResolvedCwdKey(rawCwd) {
+  if (!rawCwd) return null;
   const clean = redactSecretsAndPII(path.resolve(String(rawCwd)).replace(/\\/g, "/")).replace(/\/+$/, "");
   return process.platform === "win32" ? clean.toLowerCase() : clean;
 }
@@ -727,13 +750,23 @@ function normalizeStoredPathKey(rawPath) {
   return process.platform === "win32" ? clean.toLowerCase() : clean;
 }
 
+function matchesWorkspaceKeySet(storedPath, rootKeys, canonicalRootKey) {
+  if (!storedPath) return false;
+  const raw = String(storedPath);
+  const direct = normalizeStoredPathKey(raw);
+  if (direct && rootKeys.has(direct)) return true;
+  if (!canonicalRootKey || !path.isAbsolute(raw) || raw.includes("[REDACTED")) return false;
+  return normalizeResolvedCwdKey(raw) === canonicalRootKey;
+}
+
 // Use one time window and workspace for skill discovery, contracts and receipts.
 export function readVerificationEvents(auditPath, { sessionId = null, sinceMs = 3_600_000, cwd = null } = {}) {
   const cutoff = Date.now() - Math.max(0, Number(sinceMs) || 3_600_000);
-  const rootKey = normalizeResolvedCwdKey(cwd);
+  const canonicalRootKey = normalizeResolvedCwdKey(cwd);
+  const rootKeys = new Set([canonicalRootKey, normalizeRawResolvedCwdKey(cwd)].filter(Boolean));
   const scoped = readAuditEvents(auditPath, { limit: 1000, sessionId }).filter((ev) => {
     if (!(Date.parse(ev.ts) >= cutoff)) return false;
-    return !rootKey || !ev.cwd || normalizeStoredPathKey(ev.cwd) === rootKey;
+    return rootKeys.size === 0 || !ev.cwd || matchesWorkspaceKeySet(ev.cwd, rootKeys, canonicalRootKey);
   });
   let events = scoped;
   if (!sessionId) {
@@ -749,7 +782,7 @@ export function readVerificationEvents(auditPath, { sessionId = null, sinceMs = 
     }
     events = scoped.filter((ev) => {
       if (!ev.sessionId) return true;
-      if (rootKey && normalizeStoredPathKey(ev.sessionId) === rootKey) return true;
+      if (rootKeys.size > 0 && matchesWorkspaceKeySet(ev.sessionId, rootKeys, canonicalRootKey)) return true;
       return Boolean(
         HOST_HOOK_SOURCES.has(ev.source) &&
         latestHookSessionId &&
@@ -792,7 +825,7 @@ export function recordCompletionEvidence(
     event: "evidence",
     evidenceId,
     source,
-    ...(cwd ? { cwd: path.resolve(cwd).replace(/\\/g, "/") } : {}),
+    ...(cwd ? { cwd: canonicalWorkspacePath(cwd).replace(/\\/g, "/") } : {}),
     ...(contractHash ? { contractHash } : {}),
     ...(ok && cwd && source === "contract-engine" && type === "command_exec"
       ? { snapshot: workspaceDigest(cwd, path.dirname(auditPath)) || "unknown" } : {}),
@@ -861,8 +894,13 @@ function toDisplayFilePath(filePath, cwd) {
   const safeRaw = redactSecretsAndPII(raw);
   if (!cwd) return safeRaw.replace(/\\/g, "/");
   try {
-    const absTarget = path.resolve(cwd, raw);
-    const absRoot = path.resolve(cwd);
+    const absRoot = canonicalWorkspacePath(cwd);
+    const rawTarget = path.resolve(cwd, raw);
+    const absTarget = fs.existsSync(rawTarget)
+      ? canonicalWorkspacePath(rawTarget)
+      : fs.existsSync(path.dirname(rawTarget))
+        ? path.join(canonicalWorkspacePath(path.dirname(rawTarget)), path.basename(rawTarget))
+        : rawTarget;
     const normTarget = process.platform === "win32" ? absTarget.toLowerCase() : absTarget;
     const normRoot = (process.platform === "win32" ? absRoot.toLowerCase() : absRoot).replace(/[\\/]+$/, "");
     if (normTarget === normRoot || normTarget.startsWith(normRoot + path.sep)) {
@@ -900,7 +938,7 @@ export function recordToolObservation(
 ) {
   if (!auditPath) return null;
   const tName = String(toolName || "").trim();
-  const safeCwd = cwd ? redactSecretsAndPII(String(cwd).replace(/\\/g, "/")).slice(0, 240) : "";
+  const safeCwd = cwd ? redactSecretsAndPII(canonicalWorkspacePath(cwd).replace(/\\/g, "/")).slice(0, 240) : "";
   const safeSource = String(source || "tool-log").slice(0, 48);
 
   if (COMMAND_EXEC_TOOLS.has(tName) || (command && !FILE_MUTATION_TOOLS.has(tName))) {

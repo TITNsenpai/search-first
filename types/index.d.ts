@@ -398,6 +398,7 @@ export interface CompletionVerificationReport {
   readonly unverifiableContracts?: readonly string[];
 }
 
+export declare function canonicalWorkspacePath(rawCwd: string): string;
 export declare function redactSecretsAndPII(input: string): string;
 export declare function scanSkillContentSecurity(
   rawContent: string,

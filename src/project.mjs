@@ -1,9 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { containsRawSecret, sha256Text, writeAtomicSecure, appendAuditEvent, readAuditEvents } from "./security.mjs";
+import {
+  canonicalWorkspacePath,
+  containsRawSecret,
+  sha256Text,
+  writeAtomicSecure,
+  appendAuditEvent,
+  readAuditEvents
+} from "./security.mjs";
 import { readOutcomeEvents } from "./outcomes.mjs";
 
-export const projectDir = (dir, cwd) => path.join(dir, "projects", sha256Text(path.resolve(cwd)).slice(0, 24));
+export const projectDir = (dir, cwd) => path.join(dir, "projects", sha256Text(canonicalWorkspacePath(cwd)).slice(0, 24));
 const prefsPath = (dir, cwd) => path.join(projectDir(dir, cwd), "preferences.json");
 const usagePath = (dir, cwd) => path.join(projectDir(dir, cwd), "counts.jsonl");
 

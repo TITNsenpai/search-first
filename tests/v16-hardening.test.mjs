@@ -685,3 +685,66 @@ test("HARNESS1: detectAgents supports expanded universal harnesses and linkOrJun
   execFileSync(process.execPath, [CLI_PATH, "undo", "--yes"], { env: traeEnv, encoding: "utf8" });
   assert.deepEqual(fs.readdirSync(traeHome), [], "trae-only install + status + undo --yes must leave home empty");
 });
+
+test("V16-07: Symlink/junction workspace paths (e.g. macOS /var -> /private/var) unify project state, outcomes & CLI run evidence", async (t) => {
+  const { base, cwd: realProject, homeDir, dataDir: stateDir, skillsDir: library } = makeIsolatedEnv(t);
+  const linkProject = path.join(base, "link-project");
+  fs.symlinkSync(realProject, linkProject, process.platform === "win32" ? "junction" : "dir");
+
+  const writeContractSkill = (id, extra) => {
+    const dest = path.join(library, id, "SKILL.md");
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const block = JSON.stringify({
+      version: "1.0",
+      triggers: { keywords: ["package delivery"] },
+      anti_triggers: { keywords: ["baking"] },
+      requires: {},
+      produces: {},
+      verify: [{ id: "read", kind: "engine", type: "skill_read" }],
+      ...extra
+    });
+    fs.writeFileSync(dest, `---\nname: ${id}\ndescription: Package delivery validation\n---\n# ${id}\n\`\`\`json contract\n${block}\n\`\`\`\n`, "utf8");
+  };
+
+  writeContractSkill("preflight", { produces: { files: ["ready.txt"] } });
+  writeContractSkill("release-step", { requires: { skills: ["preflight"], files: ["ready.txt"] } });
+
+  const { workflow } = await import("../src/workflow.mjs");
+  const { projectDir } = await import("../src/project.mjs");
+  const { readOutcomeEvents } = await import("../src/outcomes.mjs");
+
+  assert.equal(
+    projectDir(stateDir, linkProject),
+    projectDir(stateDir, realProject),
+    "projectDir must hash canonical realpath so symlinked and resolved cwd share state"
+  );
+
+  const linkEnv = { cwd: linkProject, homeDir, dir: stateDir, repo: REPO_ROOT };
+  const plan = workflow("plan", { skills: ["release-step"], goal: "ship release" }, linkEnv);
+  assert.deepEqual(plan.order, ["preflight", "release-step"]);
+  const load = workflow("next", {}, linkEnv);
+  assert.equal(load.active.id, "preflight");
+
+  fs.writeFileSync(path.join(linkProject, "ready.txt"), "ready", "utf8");
+
+  // Spawn child CLI inside realProject (modeling macOS getcwd() resolving /var -> /private/var)
+  const runRes = spawnSync(
+    process.execPath,
+    [CLI_PATH, "run", "--session", load.active.session, "--", "node", "--version"],
+    {
+      cwd: realProject,
+      encoding: "utf8",
+      env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir, SEARCH_FIRST_HOME: homeDir, SEARCH_FIRST_DATA_DIR: stateDir }
+    }
+  );
+  assert.equal(runRes.status, 0);
+
+  // Verify from linkProject (modeling parent process holding os.tmpdir() /var/folders/... path)
+  const verified = workflow("verify", { commands: ["node --version"] }, linkEnv);
+  assert.equal(verified.next, "release-step");
+  const realOutcomes = readOutcomeEvents(path.join(stateDir, "outcomes.jsonl"), { cwd: realProject });
+  const linkOutcomes = readOutcomeEvents(path.join(stateDir, "outcomes.jsonl"), { cwd: linkProject });
+  assert.equal(realOutcomes.length, 2, "Expected both compliance=pass and outcome=success events");
+  assert.deepEqual(linkOutcomes, realOutcomes);
+  assert.ok(realOutcomes.some((e) => e.compliance === "pass") && realOutcomes.some((e) => e.outcome === "success"));
+});
