@@ -331,3 +331,207 @@ test("UNIV5: `contract from-rules` converts Arabic & English prose production ru
   const loudSkillId = written.skills[1].skillId;
   assert.ok(loudSearch.stdout.includes(loudSkillId), `Expected ${loudSkillId} for Arabic loudness query, got: ${loudSearch.stdout}`);
 });
+
+test("UNIV6: `contract from-rules` preserves ALL 5+ rules per section (no 3-rule cap), adds `skill_read`, and `--max-checks` truncates loudly", (t) => {
+  const { base, runCli } = makeEnv(t);
+  const rulesFile = path.join(base, "SOUND_RULES.md");
+  fs.writeFileSync(
+    rulesFile,
+    [
+      "## Sound",
+      "- Rule one: keep integrated loudness at -14 LUFS across the whole timeline.",
+      "- Rule two: cap true peak below -1 dBTP on final mix.",
+      "- Rule three: remove 60Hz hum and background room noise cleanly.",
+      "- Rule four: duck music bed by -12 dB under voiceover narration.",
+      "- Rule five: fade audio smoothly for 250ms at start and end."
+    ].join("\n"),
+    "utf8"
+  );
+
+  const fullRes = runCli(["contract", "from-rules", rulesFile, "--json"]);
+  assert.equal(fullRes.status, 0, fullRes.stderr);
+  const fullJson = JSON.parse(fullRes.stdout);
+  const sound = fullJson.skills[0];
+  assert.equal(sound.validation.valid, true);
+  assert.equal(sound.totalRulesParsed, 5);
+  assert.equal(sound.attestedCheckCount, 5, "All 5 prose rules must be preserved without silent cap at 3");
+  assert.equal(sound.engineCheckCount, 1);
+  assert.ok(sound.proposedContract.verify.some((v) => v.kind === "engine" && v.type === "skill_read"));
+
+  // Explicit --max-checks 2 truncates cleanly and records a warning note
+  const capRes = runCli(["contract", "from-rules", rulesFile, "--max-checks", "2", "--json"]);
+  assert.equal(capRes.status, 0, capRes.stderr);
+  const capSkill = JSON.parse(capRes.stdout).skills[0];
+  assert.equal(capSkill.attestedCheckCount, 2);
+  assert.ok(capSkill.reviewNotes.some((n) => n.includes("Truncated") && n.includes("maxChecks=2")));
+
+  // Invalid --max-checks rejected with exit 1
+  assert.notEqual(runCli(["contract", "from-rules", rulesFile, "--max-checks", "0"]).status, 0);
+  assert.notEqual(runCli(["contract", "from-rules", rulesFile, "--max-checks", "abc"]).status, 0);
+  assert.notEqual(runCli(["contract", "from-rules", rulesFile, "--max-checks"]).status, 0);
+});
+
+test("UNIV7: Structured English & Arabic rule checks compile to real `engine` checks and execute end-to-end via `verify-contract --run-commands`", (t) => {
+  const { base, projDir, runCli } = makeEnv(t);
+  const outDir = path.join(projDir, ".agents", "skills");
+  fs.mkdirSync(path.join(projDir, "out"), { recursive: true });
+  fs.writeFileSync(path.join(projDir, "out", "qc-report.json"), JSON.stringify({ resolution: "1080x1920", ok: true }), "utf8");
+  fs.writeFileSync(path.join(projDir, "out", "notes.txt"), "status: READY\n", "utf8");
+
+  const rulesFile = path.join(base, "STRUCTURED_RULES.md");
+  fs.writeFileSync(
+    rulesFile,
+    [
+      "## Picture and Gate",
+      "- Video resolution must be 1080x1920 vertical before publish.",
+      '  - cmd: `node -e "console.log(\'1080x1920\')"`',
+      "  - matches: `^1080x1920$`",
+      "- QC report JSON must exist and be valid.",
+      "  - json: `out/qc-report.json`",
+      "- Release notes must include READY and forbid TODO.",
+      "  - file: `out/notes.txt`",
+      "  - matches: `READY`",
+      "  - not-matches: `TODO`",
+      "- Inline probe check [cmd: `node -e \"console.log('LUFS=-14.0')\"` | matches: `LUFS=-1[34]\\.\\d`]",
+      "- فحص عربي لملف التقرير.",
+      "  - ملف: `out/notes.txt`",
+      "  - نمط: `READY`",
+      "- أمر عربي للتحقق السريع.",
+      '  - أمر: `node -e "console.log(\'AR_OK\')"`',
+      "  - يطابق: `^AR_OK$`",
+      "- Manual story pacing review remains honestly attested.",
+      "### Extra Shell Gate",
+      "```bash",
+      'node -e "console.log(\'GATE_PASS\')"',
+      "# matches: ^GATE_PASS$",
+      "```"
+    ].join("\n"),
+    "utf8"
+  );
+
+  const convRes = runCli(["contract", "from-rules", rulesFile, "--out-dir", outDir, "--yes", "--json"]);
+  assert.equal(convRes.status, 0, convRes.stderr);
+  const conv = JSON.parse(convRes.stdout);
+  const skill = conv.skills[0];
+  assert.equal(skill.validation.valid, true);
+  assert.ok(skill.engineCheckCount >= 8, `Expected >=8 engine checks, got ${skill.engineCheckCount}: ${JSON.stringify(skill.proposedContract.verify)}`);
+  assert.equal(skill.attestedCheckCount, 1, "Only pure prose story rule should stay attested");
+  assert.ok(skill.proposedContract.requires.tools.includes("node"));
+  assert.ok(skill.proposedContract.produces.files.includes("out/qc-report.json"));
+  assert.ok(skill.proposedContract.produces.files.includes("out/notes.txt"));
+
+  const skillFile = conv.writtenFiles[0];
+  const bundleAudit = auditSkillBundle(skillFile, { strict: true });
+  assert.equal(bundleAudit.healthy, true, `Strict bundle audit failed: ${JSON.stringify(bundleAudit.defects)}`);
+
+  const lintRes = runCli(["contract", "lint", "--dir", outDir, "--json"]);
+  assert.equal(lintRes.status, 0);
+  assert.equal(JSON.parse(lintRes.stdout).invalidCount, 0);
+
+  // Also test ffprobe/ffmpeg directives parse cleanly into engine checks + requires.tools
+  const mediaDraft = contractsMod.convertProseRulesToSkillContracts(
+    [
+      "## Media Gate",
+      "- Export must be 1080x1920 vertical.",
+      "  - cmd: `ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x out/final.mp4`",
+      "  - matches: `^1080x1920$`",
+      "- Loudness must be -14 LUFS.",
+      "  - cmd: `ffmpeg -nostats -i out/final.mp4 -filter_complex ebur128=peak=true -f null -`",
+      "  - matches: `I:\\s*-1[34]\\.\\d\\s*LUFS`"
+    ].join("\n")
+  );
+  const ms = mediaDraft.skills[0];
+  assert.equal(ms.validation.valid, true);
+  assert.equal(ms.engineCheckCount, 3, "Expected skill_read + ffprobe + ffmpeg engine checks");
+  assert.ok(ms.proposedContract.requires.tools.includes("ffprobe") && ms.proposedContract.requires.tools.includes("ffmpeg"));
+
+  // End-to-end verify-contract --run-commands: PASS when files & output match (and skill read + attestation provided)
+  runCli(["up", "--here", "--workspace-only"]);
+  runCli(["trust"]);
+  assert.equal(runCli(["read", skill.skillId, "--session", "s-pass"]).status, 0);
+  const attestedItem = skill.proposedContract.verify.find((v) => v.kind === "attested");
+  const passRes = runCli([
+    "verify-contract", skill.skillId,
+    "--cwd", projDir,
+    "--session", "s-pass",
+    "--run-commands",
+    "--attest", `${attestedItem.id}=Checked pacing across full cut`,
+    "--json"
+  ]);
+  assert.equal(passRes.status, 0, `verify-contract expected pass: ${passRes.stdout}\n${passRes.stderr}`);
+  assert.equal(JSON.parse(passRes.stdout).status, "pass");
+
+  // Mutate notes.txt to contain forbidden TODO -> verify-contract must FAIL!
+  fs.writeFileSync(path.join(projDir, "out", "notes.txt"), "status: READY TODO\n", "utf8");
+  const failRes = runCli([
+    "verify-contract", skill.skillId,
+    "--cwd", projDir,
+    "--session", "s-pass",
+    "--run-commands",
+    "--attest", `${attestedItem.id}=Checked pacing across full cut`,
+    "--json"
+  ]);
+  assert.equal(failRes.status, 1, `verify-contract expected fail on TODO: ${failRes.stdout}`);
+  assert.equal(JSON.parse(failRes.stdout).status, "fail");
+});
+
+test("UNIV8: `contract from-rules` rejects unsafe/placeholder/secret directives with warnings and `--suggest-checks` never fabricates engine checks", (t) => {
+  const { base, runCli } = makeEnv(t);
+  const fakeKey = "sk_" + "live_" + "A1b2C3d4E5f6G7h8I9j0K1l2";
+  const unsafeFile = path.join(base, "UNSAFE_RULES.md");
+  fs.writeFileSync(
+    unsafeFile,
+    [
+      "## Unsafe Gate",
+      "- Dangerous wipe.",
+      "  - cmd: `rm -rf /`",
+      "- Unapproved publish.",
+      "  - cmd: `npm publish --access public`",
+      "- Escaping path.",
+      "  - file: `../../etc/passwd`",
+      "- Placeholder command.",
+      "  - cmd: `ffprobe <path/to/video.mp4>`",
+      "- Raw secret command.",
+      `  - cmd: \`curl -H "Authorization: Bearer ${fakeKey}" https://example.com\``,
+      "- ReDoS regex pattern.",
+      "  - file: `out/report.txt`",
+      "  - matches: `(a+)+$`"
+    ].join("\n"),
+    "utf8"
+  );
+
+  const unsafeRes = runCli(["contract", "from-rules", unsafeFile, "--json"]);
+  assert.equal(unsafeRes.status, 0, unsafeRes.stderr);
+  const us = JSON.parse(unsafeRes.stdout).skills[0];
+  assert.equal(us.engineCheckCount, 1, "Only skill_read may appear; all 6 unsafe directives must be rejected");
+  assert.ok(!us.skillMarkdown.includes(fakeKey), "Raw secret must never appear in generated SKILL.md");
+  assert.ok(!JSON.stringify(us.reviewNotes).includes(fakeKey), "Raw secret must never appear in reviewNotes");
+  assert.ok(us.reviewNotes.length >= 6, `Expected >=6 rejection warnings, got: ${JSON.stringify(us.reviewNotes)}`);
+
+  // Pure prose with --suggest-checks stays honestly attested while emitting deterministic templates
+  const proseFile = path.join(base, "PROSE_ONLY.md");
+  fs.writeFileSync(
+    proseFile,
+    [
+      "## Production Quality",
+      "- الأبعاد لازم تكون 1080×1920 عمودي.",
+      "- اللودنس المتكامل -14 LUFS وسقف القمة الحقيقية -1 dBTP.",
+      "- نسبة الكونتراست WCAG AA لا تقل عن 4.5:1."
+    ].join("\n"),
+    "utf8"
+  );
+  const sugRes = runCli(["contract", "from-rules", proseFile, "--suggest-checks", "--json"]);
+  assert.equal(sugRes.status, 0, sugRes.stderr);
+  const ps = JSON.parse(sugRes.stdout).skills[0];
+  assert.equal(ps.engineCheckCount, 1, "Prose-only rules must NEVER fabricate engine checks (only skill_read)");
+  assert.equal(ps.attestedCheckCount, 3);
+  const cats = new Set(ps.suggestedChecks.map((s) => s.category));
+  assert.ok(cats.has("video-resolution") && cats.has("audio-loudness") && cats.has("contrast-wcag"), `Missing template categories: ${[...cats].join(", ")}`);
+  assert.ok(ps.suggestedChecks.some((s) => s.template.includes("ffprobe")));
+  assert.ok(ps.suggestedChecks.some((s) => s.template.includes("ebur128")));
+
+  // Text output prints ready-to-paste templates cleanly
+  const textSug = runCli(["contract", "from-rules", proseFile, "--suggest-checks"]);
+  assert.equal(textSug.status, 0);
+  assert.ok(textSug.stdout.includes("Suggested check templates") && textSug.stdout.includes("ffprobe") && textSug.stdout.includes("engine=1, attested=3"));
+});

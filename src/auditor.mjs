@@ -286,7 +286,7 @@ const CLI_COMMAND_FLAGS = {
   costs: [],
   dashboard: ["--out", "--replace"],
   sandbox: ["--input"],
-  contract: ["--dir", "--strict", "--json", "--out-dir", "--single", "--prefix", "--yes", "--dry-run"],
+  contract: ["--dir", "--strict", "--json", "--out-dir", "--single", "--prefix", "--yes", "--dry-run", "--max-checks", "--suggest-checks"],
   "verify-contract": ["--session", "--cwd", "--attest", "--run-commands", "--sandbox", "--input", "--json"],
   run: ["--session", "--cwd"],
   "verify-evidence": [

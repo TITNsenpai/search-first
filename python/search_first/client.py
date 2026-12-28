@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-SEARCH_FIRST_SDK_VERSION = "16.2.0"
+SEARCH_FIRST_SDK_VERSION = "16.3.0"
 
 _ADAPTER_SKILL_SUBDIRS: Tuple[Tuple[str, ...], ...] = (
     (".gemini", "config", "skills", "search-first"),
@@ -418,6 +418,8 @@ class SearchFirstClient:
         out_dir: Optional[Union[str, Path]] = None,
         single: bool = False,
         prefix: Optional[str] = None,
+        max_checks: Optional[int] = None,
+        suggest_checks: bool = False,
         write: bool = False,
     ) -> Dict[str, Any]:
         rf = Path(rules_file).expanduser()
@@ -431,6 +433,10 @@ class SearchFirstClient:
             cmd.append("--single")
         if prefix:
             cmd.extend(["--prefix", prefix])
+        if max_checks is not None:
+            cmd.extend(["--max-checks", str(max_checks)])
+        if suggest_checks:
+            cmd.append("--suggest-checks")
         if write:
             cmd.append("--yes")
         res = self.invoke(cmd)

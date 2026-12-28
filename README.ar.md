@@ -15,7 +15,7 @@
 
 <div dir="rtl">
 
-# search-first (v16.2.0)
+# search-first (v16.3.0)
 
 **طبقة ضمان تنفيذ المهارات (`execution-assurance layer for skills`)**: مهارات بعقود قابلة للتحقق الآلي، تُحقن في لحظة الحاجة ككبسولات مضغوطة (`capsule`)، وتُفحص عند الإنهاء، وتُرتَّب حسب النتائج المسجّلة — **بدون أي مكتبات خارجية (`0 dependencies`)**.
 
@@ -27,7 +27,7 @@
 
 الوكيل يصنّف ويسأل ويختار وينفّذ ويتحقّق. الإنسان يوافق على أي خطوة مدمّرة.
 
-## ما الذي أضافته v15.0.0 – v16.2.0
+## ما الذي أضافته v15.0.0 – v16.3.0
 
 | المرحلة | الميزة |
 | :--- | :--- |
@@ -42,6 +42,7 @@
 | **v16.0.0 — البحث المختصر، السياق التلقائي، مخطط العمل ولوحة عربية** | `search --lean` ومؤشر ثقة (`ask` عند فارق `<= 7%`) واختبار `eval --offline` (`17/17` مع تقليص `4,068 → 841` توكن)، وضع القراءة التلقائي `section: "auto"` مع `--budget` و`--known-key`، محرك `workflow plan\|check\|next\|verify\|fail\|choose\|status`، بصمات سلامة المشروع `workspaceDigest` (`stale`)، تفضيلات `project` وتقارير `quality`/`costs` ولوحة HTML عربية (`dashboard`)، وعزل Linux اختياري (`sandbox`). راجع [دليل التشغيل](./docs/workflows.md). |
 | **v16.1.0 — إثبات RED→GREEN، ختم HMAC، تسريع 17x ودعم TypeScript + Python + Rust** | إثبات حتمي لتكرار الخطأ ثم إصلاحه (`red_then_green` و`--require-red-green`) مع إلغاء الإنذار الكاذب في `jit` عند `exitCode === 0`، ختم سجلات `audit-events.jsonl` بتوقيع HMAC-SHA256 محلي (`audit-log --verify`) وفحص `version-drift` في `doctor`، مدقّق `audit --strict` للروابط المكسورة وهروب `../` والملفات اليتيمة وانجراف CLI، مشغّل مستقل في `~/.local/bin/search-first` لـ `24` وكيل، فهرسة تفاضلية أسرع **`17.3x`** (`3,302ms → 191ms`)، تعريفات **TypeScript** رسمية (`types/index.d.ts`)، حزمة **Python SDK** بصفر مكتبات ([python/README.md](./python/README.md))، ومسرّع **Rust** اختياري بصفر Crates أسرع **`6.52x`** لبصمة المشاريع الكبيرة (`search-first accel`). |
 | **v16.2.0 — دعم شامل لأي بيئة أو وكيل مخصّص وتحويل القواعد النصية لعقود** | ربط أي بيئة خارج الـ 24 وكيل المعروفين: تثبيت Universal تلقائي (`~/.agents/skills` + `~/AGENTS.md`) مع تفعيل المشروع الحالي تلقائياً لو فيه `AGENTS.md`، وضع `--here --workspace-only` للحاويات والسحابة بدون لمس `$HOME`، ربط أي مسارات مخصصة عبر `--name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]` ومتغير `SEARCH_FIRST_SKILLS_DIR` (مع استرجاع بالبايت عبر `undo --yes` وعدم فشل `doctor` بـ `detected-agents: none`)، أمر `search-first integrate` لتوليد Prompt وMCP JSON لأي إطار عمل/SDK، وأمر `contract from-rules <RULES.md>` لتحويل قواعد الإنتاج المكتوبة نصياً (بالعربية أو الإنجليزية) إلى مهارات وعقود `SKILL.md` قابلة للتحقق الآلي (معاينة افتراضية بدون كتابة إلا بـ `--yes`) + توحيد مسارات الـ Symlinks على macOS (`canonicalWorkspacePath`). |
+| **v16.3.0 — فحوصات `engine` حقيقية وحفظ كل قواعد القسم في `contract from-rules`** | إلغاء سقف الـ 3 قواعد في `contract from-rules` (الافتراضي `--max-checks 25` حتى `100`) + إضافة `skill_read` تلقائياً، تحويل توجيهات الفحص الصريحة (`cmd:`/`matches:`/`not-matches:`/`file:`/`json:` ومفاتيح عربية `أمر:`/`نمط:`/`ملف:`/`مسار:` أو `[cmd: ... | matches: ...]` أو أوامر fenced مع `# matches:`) إلى فحوصات `engine` حقيقية تشمل `ffprobe` و`ffmpeg` و`jq` ومسارات نسبية آمنة مع بقاء القواعد الكلامية `attested` بأمانة، وخيار `--suggest-checks` لاقتراح قوالب `ffprobe`/`ebur128`/`WCAG`/`json` جاهزة بـ `<path>` دون تزييف أي فحص. |
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)
@@ -85,9 +86,9 @@ npx search-first-agent up --name my-agent --skills-dir ./skills --rules-file ./P
 # 4. لأطر العمل ووكلاء الـ API/SDK (طباعة System Prompt بحجم <=200 توكن وإعدادات MCP JSON)
 npx search-first-agent integrate --format json
 
-# 5. تحويل قواعد الإنتاج المكتوبة كلاماً (عربي أو إنجليزي) إلى عقود SKILL.md قابلة للتحقق (معاينة أولاً!)
-npx search-first-agent contract from-rules ./PRODUCTION_RULES.md
-npx search-first-agent contract from-rules ./PRODUCTION_RULES.md --out-dir ./.agents/skills --yes
+# 5. تحويل قواعد الإنتاج (عربي أو إنجليزي) + فحوصات مهيكلة إلى عقود SKILL.md (معاينة أولاً!)
+npx search-first-agent contract from-rules ./PRODUCTION_RULES.md --suggest-checks
+npx search-first-agent contract from-rules ./PRODUCTION_RULES.md --out-dir ./.agents/skills --max-checks 25 --yes
 ```
 
 <div dir="rtl">

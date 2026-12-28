@@ -1941,7 +1941,7 @@ const DRAFT_KNOWN_ERRORS = [
 const DRAFT_KNOWN_TOOLS = [
   "git", "node", "npm", "pnpm", "yarn", "bun", "python", "python3", "pytest",
   "psql", "docker", "kubectl", "terraform", "firebase", "flutter", "dart",
-  "cargo", "go", "gh", "curl", "jq", "ffmpeg", "aws", "gcloud", "tsc", "eslint"
+  "cargo", "go", "gh", "curl", "jq", "ffmpeg", "ffprobe", "aws", "gcloud", "tsc", "eslint"
 ];
 
 const DRAFT_DOMAIN_SIGNAL_MAP = [
@@ -2187,6 +2187,7 @@ export function serializeContractYamlBlock(contract) {
       if (v.command) lines.push(`    command: ${JSON.stringify(String(v.command))}`);
       if (v.pattern) lines.push(`    pattern: ${JSON.stringify(String(v.pattern))}`);
       if (v.prompt) lines.push(`    prompt: ${JSON.stringify(String(v.prompt))}`);
+      if (v.timeout_ms) lines.push(`    timeout_ms: ${Number(v.timeout_ms)}`);
     }
   }
   const conflicts = Array.isArray(c.conflicts) ? c.conflicts : [];
@@ -2209,7 +2210,16 @@ export function serializeContractYamlBlock(contract) {
  * Extracts lexical/structural clauses from a SKILL.md string without modifying disk,
  * never fabricates engine checks, and redacts any raw secrets encountered in source prose.
  */
-export function draftSkillContract(rawContent, { skillId = null, filePath = null } = {}) {
+export function draftSkillContract(
+  rawContent,
+  {
+    skillId = null,
+    filePath = null,
+    maxChecklistItems = 3,
+    maxCommands = 3,
+    maxPromptChars = 180
+  } = {}
+) {
   const raw = String(rawContent || "");
   const fm = extractDraftFrontmatter(raw);
   const resolvedId = skillId || fm.name || (filePath ? path.basename(path.dirname(filePath)) : "draft-skill");
@@ -2342,7 +2352,7 @@ export function draftSkillContract(rawContent, { skillId = null, filePath = null
       if (containsRawSecret(trimmed)) continue;
       if (!DRAFT_SAFE_VERIFY_CMD_RE.test(trimmed)) continue;
       if (evaluateDestructiveToolCall("Bash", trimmed).blocked) continue;
-      if (seenCmds.has(trimmed) || seenCmds.size >= 3) continue;
+      if (seenCmds.has(trimmed) || seenCmds.size >= maxCommands) continue;
       seenCmds.add(trimmed);
       verify.push({
         id: slugifyCheckId("cmd", trimmed, seenVerifyIds),
@@ -2361,7 +2371,7 @@ export function draftSkillContract(rawContent, { skillId = null, filePath = null
       const bm = rawLine.match(/^\s*(?:[-*•]|\d+\.)\s+(.+)$/);
       if (!bm) continue;
       const text = redactSecretsAndPII(bm[1].replace(/`/g, "")).trim();
-      if (text.length >= 8 && text.length <= 180) pushUniqueCapped(checklistPrompts, text, 3);
+      if (text.length >= 8 && text.length <= maxPromptChars) pushUniqueCapped(checklistPrompts, text, maxChecklistItems);
     }
   }
   for (const prompt of checklistPrompts) {
@@ -2556,10 +2566,585 @@ function sanitizeRuleHeadingText(rawHeading, fallbackLabel = "Rule Section") {
   return safe || fallbackLabel;
 }
 
+const RULE_DIRECTIVE_KEY_MAP = new Map([
+  ["cmd", "command"],
+  ["command", "command"],
+  ["أمر", "command"],
+  ["امر", "command"],
+  ["فحص", "command"],
+  ["matches", "matches"],
+  ["pattern", "matches"],
+  ["نمط", "matches"],
+  ["يطابق", "matches"],
+  ["not-matches", "not_matches"],
+  ["not_matches", "not_matches"],
+  ["forbid", "not_matches"],
+  ["لا-يطابق", "not_matches"],
+  ["لا_يطابق", "not_matches"],
+  ["يمنع", "not_matches"],
+  ["file", "file"],
+  ["path", "file"],
+  ["ملف", "file"],
+  ["مسار", "file"],
+  ["json", "json"],
+  ["ملف-json", "json"],
+  ["ملف_json", "json"],
+  ["red-green", "red_green"],
+  ["red_then_green", "red_green"],
+  ["red_green", "red_green"],
+  ["timeout", "timeout_ms"],
+  ["timeout_ms", "timeout_ms"]
+]);
+
+const RULE_PLACEHOLDER_RE = /<[A-Za-z][A-Za-z0-9_./:\s-]*>/;
+const RULE_DIRECTIVE_LINE_RE = /^([A-Za-z\u0600-\u06FF][A-Za-z0-9\u0600-\u06FF_-]*)\s*:\s*(.+)$/u;
+const RULE_SHELL_FENCE_RE = /^```(?:bash|sh|shell|zsh|powershell|ps1|cmd)?\s*$/i;
+
+function stripWrappingQuotesOrTicks(rawVal) {
+  const s = String(rawVal || "").trim();
+  if (s.length >= 2) {
+    const first = s[0];
+    const last = s[s.length - 1];
+    if ((first === "`" && last === "`") || (first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return s.slice(1, -1).trim();
+    }
+  }
+  return s;
+}
+
+function sanitizeRuleCheckPath(rawPath) {
+  const cleaned = stripWrappingQuotesOrTicks(rawPath).replace(/\\/g, "/").replace(/^\.\//, "").trim();
+  if (!cleaned) return null;
+  if (/[\x00-\x1f\x7f]/.test(cleaned)) return null;
+  if (RULE_PLACEHOLDER_RE.test(cleaned) || containsRawSecret(cleaned)) return null;
+  if (path.isAbsolute(cleaned) || cleaned.startsWith("/") || cleaned.startsWith("//") || /^[A-Za-z]:/.test(cleaned)) {
+    return null;
+  }
+  const parts = cleaned.split("/");
+  if (parts.some((seg) => !seg || seg === "..")) return null;
+  return parts.join("/");
+}
+
+function parseDirectivePair(rawText) {
+  const trimmed = stripWrappingQuotesOrTicks(rawText);
+  const m = trimmed.match(RULE_DIRECTIVE_LINE_RE);
+  if (!m) return null;
+  const canonical = RULE_DIRECTIVE_KEY_MAP.get(m[1].toLowerCase());
+  if (!canonical) return null;
+  const value = stripWrappingQuotesOrTicks(m[2]);
+  if (!value) return null;
+  return { key: canonical, value };
+}
+
+function splitAtTopLevelPipe(text) {
+  const parts = [];
+  let buf = "";
+  let inTick = false;
+  let inSingle = false;
+  let inDouble = false;
+  let bracketDepth = 0;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      buf += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && (inDouble || inSingle || bracketDepth > 0)) {
+      buf += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === "`" && !inSingle && !inDouble) {
+      inTick = !inTick;
+      buf += ch;
+      continue;
+    }
+    if (ch === '"' && !inTick && !inSingle) {
+      inDouble = !inDouble;
+      buf += ch;
+      continue;
+    }
+    if (ch === "'" && !inTick && !inDouble) {
+      inSingle = !inSingle;
+      buf += ch;
+      continue;
+    }
+    if (!inTick && !inSingle && !inDouble) {
+      if (ch === "[") bracketDepth++;
+      else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+      else if (ch === "|" && bracketDepth === 0) {
+        parts.push(buf.trim());
+        buf = "";
+        continue;
+      }
+    }
+    buf += ch;
+  }
+  if (buf.trim()) parts.push(buf.trim());
+  return parts;
+}
+
+function extractInlineCheckDirectives(proseLine) {
+  const s = String(proseLine || "");
+  const directives = [];
+  let cleanProse = s;
+  let searchFrom = 0;
+  while (searchFrom < cleanProse.length) {
+    const open = cleanProse.indexOf("[", searchFrom);
+    if (open === -1) break;
+    // Balanced scan skipping backticks and quoted strings
+    let depth = 0;
+    let inTick = false;
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    let close = -1;
+    for (let i = open; i < cleanProse.length; i++) {
+      const ch = cleanProse[i];
+      if (escaped) { escaped = false; continue; }
+      if (ch === "\\" && (inDouble || inSingle || depth > 0)) { escaped = true; continue; }
+      if (ch === "`" && !inSingle && !inDouble) { inTick = !inTick; continue; }
+      if (ch === '"' && !inTick && !inSingle) { inDouble = !inDouble; continue; }
+      if (ch === "'" && !inTick && !inDouble) { inSingle = !inSingle; continue; }
+      if (!inTick && !inSingle && !inDouble) {
+        if (ch === "[") depth++;
+        else if (ch === "]") {
+          depth--;
+          if (depth === 0) { close = i; break; }
+        }
+      }
+    }
+    if (close === -1) break;
+    const inner = cleanProse.slice(open + 1, close).trim();
+    const segments = splitAtTopLevelPipe(inner);
+    const parsedSegs = segments.map(parseDirectivePair);
+    if (parsedSegs.length > 0 && parsedSegs.every(Boolean)) {
+      for (const pair of parsedSegs) directives.push(pair);
+      cleanProse = (cleanProse.slice(0, open) + " " + cleanProse.slice(close + 1)).replace(/\s+/g, " ").trim();
+      searchFrom = open;
+    } else {
+      searchFrom = open + 1;
+    }
+  }
+  return { cleanProse, directives };
+}
+
+function validateRuleCommand(rawCmd, notes, label) {
+  const cmd = String(rawCmd || "").trim();
+  if (!cmd) return null;
+  if (containsRawSecret(cmd)) {
+    notes.push(`Rejected command for "${label}": contains a raw secret or credential.`);
+    return null;
+  }
+  if (RULE_PLACEHOLDER_RE.test(cmd)) {
+    notes.push(`Rejected command for "${label}": replace placeholder (<...>) before generating an engine check.`);
+    return null;
+  }
+  const gate = evaluateDestructiveToolCall("Bash", cmd);
+  if (gate.blocked) {
+    notes.push(`Rejected command for "${label}": blocked by safety gate (${gate.ruleId}).`);
+    return null;
+  }
+  return cmd;
+}
+
+function validateRulePattern(rawPat, notes, label) {
+  const pat = String(rawPat || "").trim();
+  if (!pat) return null;
+  if (containsRawSecret(pat)) {
+    notes.push(`Rejected regex pattern for "${label}": contains a raw secret.`);
+    return null;
+  }
+  if (RULE_PLACEHOLDER_RE.test(pat)) {
+    notes.push(`Rejected regex pattern for "${label}": replace placeholder (<...>) before generating an engine check.`);
+    return null;
+  }
+  if (!isSafeRegexPattern(pat)) {
+    notes.push(`Rejected unsafe or invalid regex pattern for "${label}".`);
+    return null;
+  }
+  return pat;
+}
+
+function detectToolsInCommand(cmd) {
+  const found = [];
+  const lower = String(cmd || "").toLowerCase();
+  for (const tool of DRAFT_KNOWN_TOOLS) {
+    if (new RegExp(`(?:^|[\\s;|&(])${tool}(?=$|[\\s;|&)])`, "i").test(lower)) {
+      found.push(tool);
+    }
+  }
+  return found;
+}
+
+function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
+  const verifyItems = [];
+  const seenVerifyIds = new Set();
+  const seenEngineKeys = new Set();
+  const toolsDetected = [];
+  const producedFiles = [];
+  const notes = [];
+  const unanchoredProse = [];
+
+  const rules = [];
+  let currentRule = null;
+  let inFence = false;
+  let isShellFence = false;
+  const fencedCmds = [];
+  const linesArr = Array.isArray(lines) ? lines : [];
+
+  const addTool = (cmd) => {
+    for (const t of detectToolsInCommand(cmd)) {
+      pushUniqueCapped(toolsDetected, t, 12);
+    }
+  };
+  const pushEngineKey = (key) => {
+    if (seenEngineKeys.has(key)) return false;
+    seenEngineKeys.add(key);
+    return true;
+  };
+
+  for (let i = 0; i < linesArr.length; i++) {
+    const rawLine = linesArr[i];
+    const trimmed = rawLine.trim();
+    if (/^(?:`{3,}|~{3,})/.test(trimmed)) {
+      if (!inFence) {
+        inFence = true;
+        isShellFence = RULE_SHELL_FENCE_RE.test(trimmed);
+      } else {
+        inFence = false;
+        isShellFence = false;
+      }
+      continue;
+    }
+    if (inFence) {
+      if (!isShellFence || !trimmed || trimmed.startsWith("#")) continue;
+      let pattern = null;
+      const nextRaw = i + 1 < linesArr.length ? linesArr[i + 1].trim() : "";
+      const nextMatch = nextRaw.match(/^#\s*(?:matches|expect|pattern|نمط|يطابق)\s*:\s*(.+)$/iu);
+      if (nextMatch) {
+        pattern = stripWrappingQuotesOrTicks(nextMatch[1]);
+        i++;
+      }
+      fencedCmds.push({ command: trimmed, pattern });
+      continue;
+    }
+
+    if (/^#{2,3}\s+/.test(trimmed)) {
+      currentRule = null;
+      continue;
+    }
+
+    const childMatch = rawLine.match(/^(?:[ ]{2,}|\t+)(?:[-*•]|\d+\.)\s+(.+)$/);
+    if (childMatch) {
+      if (!currentRule) continue;
+      const pair = parseDirectivePair(childMatch[1]);
+      if (pair) {
+        currentRule.directives.push(pair);
+      }
+      continue;
+    }
+
+    const topMatch = rawLine.match(/^[ ]{0,1}(?:[-*•]|\d+\.)\s+(.+)$/);
+    if (topMatch) {
+      if (ARABIC_NEG_LINE_RE.test(rawLine)) {
+        currentRule = null;
+        continue;
+      }
+      const { cleanProse, directives } = extractInlineCheckDirectives(topMatch[1]);
+      const proseClean = redactSecretsAndPII(cleanProse.replace(/`/g, "")).trim();
+      currentRule = {
+        prose: proseClean || topMatch[1].trim(),
+        directives
+      };
+      rules.push(currentRule);
+    }
+  }
+
+  let totalRulesParsed = rules.length;
+  let emittedCount = 0;
+  let truncated = false;
+
+  const tryPushItem = (item) => {
+    if (emittedCount >= maxChecks) {
+      truncated = true;
+      return false;
+    }
+    verifyItems.push(item);
+    emittedCount++;
+    return true;
+  };
+
+  for (const rule of rules) {
+    const label = rule.prose.slice(0, 48) || "rule";
+    // Group directives sequentially so modifiers (matches/not_matches/timeout_ms) bind to the preceding primary check
+    const groups = [];
+    let curGroup = null;
+    for (const d of rule.directives) {
+      if (d.key === "command" || d.key === "file" || d.key === "json" || d.key === "red_green") {
+        curGroup = { kind: d.key, value: d.value, matches: null, not_matches: null, timeout_ms: null };
+        groups.push(curGroup);
+      } else if (curGroup) {
+        curGroup[d.key] = d.value;
+      } else {
+        notes.push(`Ignored orphan directive "${d.key}" in "${label}" (pair it with cmd:, file:, or json:).`);
+      }
+    }
+
+    let emittedEngineForRule = false;
+    for (const g of groups) {
+      const timeoutNum = g.timeout_ms != null ? Number(g.timeout_ms) : null;
+      const validTimeout =
+        timeoutNum !== null && Number.isInteger(timeoutNum) && timeoutNum >= 500 && timeoutNum <= 120_000
+          ? timeoutNum
+          : null;
+
+      if (g.kind === "command") {
+        const cmd = validateRuleCommand(g.value, notes, label);
+        if (!cmd) continue;
+        if (g.matches !== null) {
+          const pat = validateRulePattern(g.matches, notes, label);
+          if (!pat) continue;
+          if (!pushEngineKey(`command_output_matches|${cmd}|${pat}`)) { emittedEngineForRule = true; continue; }
+          addTool(cmd);
+          const item = {
+            id: slugifyCheckId("cmd-match", label, seenVerifyIds),
+            kind: "engine",
+            type: "command_output_matches",
+            command: cmd,
+            pattern: pat,
+            required: true
+          };
+          if (validTimeout) item.timeout_ms = validTimeout;
+          tryPushItem(item);
+          emittedEngineForRule = true;
+        } else {
+          if (!pushEngineKey(`command_exit_0|${cmd}`)) { emittedEngineForRule = true; continue; }
+          addTool(cmd);
+          const item = {
+            id: slugifyCheckId("cmd", cmd, seenVerifyIds),
+            kind: "engine",
+            type: "command_exit_0",
+            command: cmd,
+            required: true
+          };
+          if (validTimeout) item.timeout_ms = validTimeout;
+          tryPushItem(item);
+          emittedEngineForRule = true;
+        }
+      } else if (g.kind === "red_green") {
+        const cmd = validateRuleCommand(g.value, notes, label);
+        if (!cmd) continue;
+        let pat = null;
+        if (g.matches !== null) {
+          pat = validateRulePattern(g.matches, notes, label);
+          if (!pat) continue;
+        }
+        if (!pushEngineKey(`red_then_green|${cmd}|${pat || ""}`)) { emittedEngineForRule = true; continue; }
+        addTool(cmd);
+        const item = {
+          id: slugifyCheckId("red-green", cmd, seenVerifyIds),
+          kind: "engine",
+          type: "red_then_green",
+          command: cmd,
+          required: true
+        };
+        if (pat) item.pattern = pat;
+        tryPushItem(item);
+        emittedEngineForRule = true;
+      } else if (g.kind === "json") {
+        const safePath = sanitizeRuleCheckPath(g.value);
+        if (!safePath) {
+          notes.push(`Rejected unsafe or placeholder json path for "${label}".`);
+          continue;
+        }
+        if (!pushEngineKey(`json_valid|${safePath}`)) { emittedEngineForRule = true; continue; }
+        pushUniqueCapped(producedFiles, safePath, 12);
+        tryPushItem({
+          id: slugifyCheckId("valid-json", safePath, seenVerifyIds),
+          kind: "engine",
+          type: "json_valid",
+          path: safePath,
+          required: true
+        });
+        emittedEngineForRule = true;
+      } else if (g.kind === "file") {
+        const safePath = sanitizeRuleCheckPath(g.value);
+        if (!safePath) {
+          notes.push(`Rejected unsafe or placeholder file path for "${label}".`);
+          continue;
+        }
+        pushUniqueCapped(producedFiles, safePath, 12);
+        if (g.matches !== null || g.not_matches !== null) {
+          if (g.matches !== null) {
+            const pat = validateRulePattern(g.matches, notes, label);
+            if (pat) {
+              if (pushEngineKey(`file_matches|${safePath}|${pat}`)) {
+                tryPushItem({
+                  id: slugifyCheckId("file-match", safePath, seenVerifyIds),
+                  kind: "engine",
+                  type: "file_matches",
+                  path: safePath,
+                  pattern: pat,
+                  required: true
+                });
+              }
+              emittedEngineForRule = true;
+            }
+          }
+          if (g.not_matches !== null) {
+            const pat = validateRulePattern(g.not_matches, notes, label);
+            if (pat) {
+              if (pushEngineKey(`file_not_matches|${safePath}|${pat}`)) {
+                tryPushItem({
+                  id: slugifyCheckId("file-forbid", safePath, seenVerifyIds),
+                  kind: "engine",
+                  type: "file_not_matches",
+                  path: safePath,
+                  pattern: pat,
+                  required: true
+                });
+              }
+              emittedEngineForRule = true;
+            }
+          }
+        } else if (pushEngineKey(`file_exists|${safePath}`)) {
+          tryPushItem({
+            id: slugifyCheckId("file", safePath, seenVerifyIds),
+            kind: "engine",
+            type: "file_exists",
+            path: safePath,
+            required: true
+          });
+          emittedEngineForRule = true;
+        } else {
+          emittedEngineForRule = true;
+        }
+      }
+    }
+
+    if (!emittedEngineForRule) {
+      const promptText = rule.prose.slice(0, 240).trim();
+      if (promptText.length >= 4) {
+        tryPushItem({
+          id: slugifyCheckId("attested", promptText.split(/\s+/).slice(0, 3).join("-"), seenVerifyIds),
+          kind: "attested",
+          type: "checklist",
+          prompt: promptText,
+          required: true
+        });
+        unanchoredProse.push(promptText);
+      }
+    }
+  }
+
+  for (const fc of fencedCmds) {
+    const cmd = validateRuleCommand(fc.command, notes, "fenced-command");
+    if (!cmd) continue;
+    if (fc.pattern) {
+      const pat = validateRulePattern(fc.pattern, notes, "fenced-command");
+      if (!pat) continue;
+      if (!pushEngineKey(`command_output_matches|${cmd}|${pat}`)) continue;
+      addTool(cmd);
+      totalRulesParsed++;
+      tryPushItem({
+        id: slugifyCheckId("cmd-match", cmd, seenVerifyIds),
+        kind: "engine",
+        type: "command_output_matches",
+        command: cmd,
+        pattern: pat,
+        required: true
+      });
+    } else {
+      if (!pushEngineKey(`command_exit_0|${cmd}`)) continue;
+      addTool(cmd);
+      totalRulesParsed++;
+      tryPushItem({
+        id: slugifyCheckId("cmd", cmd, seenVerifyIds),
+        kind: "engine",
+        type: "command_exit_0",
+        command: cmd,
+        required: true
+      });
+    }
+  }
+
+  if (truncated) {
+    notes.push(`Truncated rules to maxChecks=${maxChecks} (totalRulesParsed=${totalRulesParsed}). Pass --max-checks <N> to include all rules.`);
+  }
+
+  return {
+    verifyItems,
+    seenVerifyIds,
+    seenEngineKeys,
+    toolsDetected,
+    producedFiles,
+    totalRulesParsed,
+    truncated,
+    notes,
+    unanchoredProse
+  };
+}
+
+function suggestCheckTemplatesForProse(proseRules) {
+  const suggestions = [];
+  const seen = new Set();
+  const addSuggestion = (rule, category, template) => {
+    const key = `${category}|${rule}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    suggestions.push({ rule, category, template });
+  };
+  for (const rule of Array.isArray(proseRules) ? proseRules : []) {
+    const text = String(rule || "");
+    if (/\b(?:1080\s*[x×]\s*1920|1920\s*[x×]\s*1080|720\s*[x×]\s*1280|resolution|aspect\s+ratio)\b|الأبعاد|الدقة/iu.test(text)) {
+      const dim = text.match(/(\d{3,4})\s*[x×]\s*(\d{3,4})/);
+      const pattern = dim ? `^${dim[1]}x${dim[2]}$` : "^1080x1920$";
+      addSuggestion(
+        text,
+        "video-resolution",
+        `  - cmd: \`ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0:s=x <path/to/video.mp4>\`\n  - matches: \`${pattern}\``
+      );
+    }
+    if (/\b(?:lufs|dbtp|true\s+peak|loudness)\b|اللودنس|لودنس|القمة\s+الحقيقية/iu.test(text)) {
+      addSuggestion(
+        text,
+        "audio-loudness",
+        "  - cmd: `ffmpeg -nostats -i <path/to/media> -filter_complex ebur128=peak=true -f null -`\n  - matches: `I:\\s*-1[34]\\.\\d\\s*LUFS`"
+      );
+    }
+    if (/\b(?:wcag|4\.5\s*:\s*1|3\s*:\s*1|contrast)\b|الكونتراست|كونتراست|التباين/iu.test(text)) {
+      addSuggestion(
+        text,
+        "contrast-wcag",
+        "  - cmd: `node <path/to/check-contrast.mjs>`\n  - matches: `PASS|>=\\s*4\\.5`"
+      );
+    }
+    if (/\b(?:json|qc[\s-]?report|report)\b|تقرير/iu.test(text)) {
+      addSuggestion(text, "json-report", "  - json: `<path/to/report.json>`");
+    }
+  }
+  return suggestions;
+}
+
 export function convertProseRulesToSkillContracts(
   rawMarkdown,
-  { filePath = null, prefix = "", single = false, outDir = null, write = false } = {}
+  {
+    filePath = null,
+    prefix = "",
+    single = false,
+    outDir = null,
+    write = false,
+    maxChecks = 25,
+    includeSkillRead = true,
+    suggestChecks = false
+  } = {}
 ) {
+  const safeMaxChecks = Number.isInteger(Number(maxChecks)) && Number(maxChecks) >= 1
+    ? Math.min(100, Number(maxChecks))
+    : 25;
   // Strip multiline PEM private key blocks BEFORE splitting lines so base64 bodies never survive without headers!
   const raw = String(rawMarkdown || "")
     .replace(/^\uFEFF/, "")
@@ -2610,6 +3195,7 @@ export function convertProseRulesToSkillContracts(
     if (!bodyRaw) return;
     const safeHeading = sanitizeRuleHeadingText(sec.heading, `Rule Section ${idx + 1}`);
     const skillId = slugifyRuleSectionHeading(safeHeading, { prefix, seenSlugs, index: idx + 1 });
+    const secretLinesSkipped = sec.lines.filter((l) => containsRawSecret(l)).length;
     const safeLines = sec.lines
       .filter((l) => !containsRawSecret(l))
       .map((l) => redactSecretsAndPII(l));
@@ -2640,7 +3226,14 @@ export function convertProseRulesToSkillContracts(
       syntheticBody
     ].join("\n");
 
-    const draft = draftSkillContract(syntheticSkillWithoutContract, { skillId, filePath });
+    const draft = draftSkillContract(syntheticSkillWithoutContract, {
+      skillId,
+      filePath,
+      maxChecklistItems: safeMaxChecks,
+      maxCommands: safeMaxChecks,
+      maxPromptChars: 240
+    });
+    const structured = parseStructuredRuleChecks(safeLines, { maxChecks: safeMaxChecks });
     const extraKeywords = extractBilingualHeadingKeywords(safeHeading, positiveBody);
     const mergedKeywords = [];
     for (const kw of [...extraKeywords, ...(draft.proposedContract.triggers?.keywords || [])]) {
@@ -2674,6 +3267,68 @@ export function convertProseRulesToSkillContracts(
       return !ARABIC_NEG_LINE_RE.test(k);
     });
 
+    const verify = [];
+    if (includeSkillRead) {
+      verify.push({ id: "skill-loaded", kind: "engine", type: "skill_read", required: true });
+      structured.seenVerifyIds.add("skill-loaded");
+    }
+    for (const item of structured.verifyItems) {
+      verify.push(item);
+    }
+    let ruleCheckCount = structured.verifyItems.length;
+    for (const dv of draft.proposedContract.verify || []) {
+      if (dv.kind !== "engine") continue;
+      if (ruleCheckCount >= safeMaxChecks) break;
+      const key =
+        dv.type === "file_exists" || dv.type === "json_valid"
+          ? `${dv.type}|${dv.path}`
+          : dv.type === "command_exit_0"
+            ? `command_exit_0|${dv.command}`
+            : null;
+      if (!key || structured.seenEngineKeys.has(key)) continue;
+      structured.seenEngineKeys.add(key);
+      const id = structured.seenVerifyIds.has(dv.id)
+        ? slugifyCheckId(dv.type === "json_valid" ? "valid-json" : "check", dv.path || dv.command || dv.id, structured.seenVerifyIds)
+        : (structured.seenVerifyIds.add(dv.id), dv.id);
+      verify.push({ ...dv, id });
+      ruleCheckCount++;
+    }
+    // Fallback to draft's attested items only when section contained plain paragraph prose (no bullets/fences)
+    if (structured.verifyItems.length === 0 && ruleCheckCount === 0) {
+      for (const dv of draft.proposedContract.verify || []) {
+        if (dv.kind === "attested" && ruleCheckCount < safeMaxChecks) {
+          const id = structured.seenVerifyIds.has(dv.id)
+            ? slugifyCheckId("attested", dv.id, structured.seenVerifyIds)
+            : (structured.seenVerifyIds.add(dv.id), dv.id);
+          verify.push({ ...dv, id });
+          ruleCheckCount++;
+        }
+      }
+    }
+
+    const mergedTools = [];
+    for (const t of [...(draft.proposedContract.requires?.tools || []), ...structured.toolsDetected]) {
+      pushUniqueCapped(mergedTools, t, 12);
+    }
+    const mergedFiles = [];
+    for (const f of [...(draft.proposedContract.produces?.files || []), ...structured.producedFiles]) {
+      pushUniqueCapped(mergedFiles, f, 12);
+    }
+
+    const suggestedChecks = suggestChecks ? suggestCheckTemplatesForProse(structured.unanchoredProse) : [];
+    const reviewNotes = [...structured.notes];
+    if (secretLinesSkipped > 0) {
+      reviewNotes.push(`Skipped ${secretLinesSkipped} line(s) containing a raw secret or credential (never emitted into SKILL.md or checks).`);
+    }
+    if (suggestedChecks.length > 0) {
+      reviewNotes.push(
+        `Generated ${suggestedChecks.length} check template hint(s) for prose rules (NOT added to verify — replace <path> and re-run from-rules).`
+      );
+    }
+
+    const engineCheckCount = verify.filter((v) => v.kind === "engine").length;
+    const attestedCheckCount = verify.filter((v) => v.kind === "attested").length;
+
     const updatedContract = {
       ...draft.proposedContract,
       triggers: {
@@ -2683,7 +3338,16 @@ export function convertProseRulesToSkillContracts(
       anti_triggers: {
         ...draft.proposedContract.anti_triggers,
         keywords: mergedAnti
-      }
+      },
+      requires: {
+        ...draft.proposedContract.requires,
+        tools: mergedTools
+      },
+      produces: {
+        ...draft.proposedContract.produces,
+        files: mergedFiles
+      },
+      verify
     };
 
     const checked = validateContract(updatedContract, { skillId });
@@ -2706,6 +3370,11 @@ export function convertProseRulesToSkillContracts(
       skillId,
       heading: safeHeading,
       targetFile,
+      engineCheckCount,
+      attestedCheckCount,
+      totalRulesParsed: structured.totalRulesParsed,
+      reviewNotes,
+      suggestedChecks,
       proposedContract: checked.contract,
       yamlBlock,
       skillMarkdown,

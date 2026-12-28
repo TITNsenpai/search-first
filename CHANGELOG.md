@@ -1,5 +1,21 @@
 # Changelog
 
+## [16.3.0] - 2026-12-28 — Structured Engine Checks, Full-Rule Preservation & Safe Check Suggestions in `contract from-rules`
+
+- **Full-Rule Preservation (`src/contracts.mjs`, `bin/search-first.mjs`):**
+  - Made `draftSkillContract` limits configurable (`maxChecklistItems`, `maxCommands`, `maxPromptChars`; defaults `3`, `3`, `180` preserved for backward compatibility on `contract draft`).
+  - Lifted the hardcoded 3-rule cap in `convertProseRulesToSkillContracts` to `--max-checks <N>` (default `25`, range `1..100`) so every rule in a section is preserved without silent truncation (emitting an explicit truncation note in `reviewNotes` when `--max-checks` cuts rules).
+  - Added automatic `skill-loaded` (`kind: "engine"`, `type: "skill_read"`) verification entry by default (`includeSkillRead: true`).
+- **Deterministic Structured Rule Checks (`parseStructuredRuleChecks`, `sanitizeRuleCheckPath`):**
+  - Added `"ffprobe"` to `DRAFT_KNOWN_TOOLS` and serialized optional `timeout_ms` in `serializeContractYamlBlock`.
+  - Parsed indented child sub-bullets and balanced inline `[cmd: ... | matches: ...]` shorthand (plus fenced shell commands with optional `# matches:` / `# expect:` next-line comments) using English and Arabic directive keys (`cmd`/`command`/`أمر`/`امر`/`فحص`, `matches`/`pattern`/`نمط`/`يطابق`, `not-matches`/`not_matches`/`forbid`/`لا-يطابق`/`لا_يطابق`/`يمنع`, `file`/`path`/`ملف`/`مسار`, `json`/`ملف-json`, `red-green`/`red_then_green`, `timeout`/`timeout_ms`).
+  - Emits real `kind: "engine"` verify checks (`command_output_matches`, `command_exit_0`, `file_exists`, `file_matches`, `file_not_matches`, `json_valid`, `red_then_green`) only when explicitly declared, populating `requires.tools` and `produces.files`. Rejects destructive commands (`evaluateDestructiveToolCall`), raw secrets, `<placeholder>` tokens, `../` or absolute paths (`sanitizeRuleCheckPath`), and unsafe/ReDoS regexes (`isSafeRegexPattern`) with clear redacted `reviewNotes` warnings.
+- **Honest Prose-Rule Check Templates (`--suggest-checks`):**
+  - Added `suggestCheckTemplatesForProse` emitting deterministic template hints (`ffprobe` resolution, `ffmpeg ebur128` loudness, `WCAG` contrast, `json` report) ONLY in `suggestedChecks` / `reviewNotes` for unanchored prose rules — never fabricating `engine` checks in `proposedContract.verify`.
+- **SDKs, Auditor & Docs:**
+  - Added `--max-checks` and `--suggest-checks` to `CLI_COMMAND_FLAGS.contract` (`src/auditor.mjs`), CLI `--help`, `types/index.d.ts`, Python `SearchFirstClient.contract_from_rules(max_checks=..., suggest_checks=...)`, and bumped version to `16.3.0` across Node, Python, and Rust.
+- **Verification:** `npm test` **`219/219` passing (`0` fail)**; `tsc --noEmit` clean; Python SDK `2/2` (`-W error`); Rust `cargo test` `2/2`; `eval --offline` `17/17` (`0` FP); zero runtime dependencies.
+
 ## [16.2.0] - 2026-12-28 — Universal Any-Environment Binding, Self-Wiring `integrate`, Prose Rules → Contracts & Symlink Canonicalization
 
 - **Universal Any-Environment Binding (`src/installer.mjs`, `src/doctor.mjs`, `src/indexer.mjs`, `src/recall.mjs`, `src/mcp_server.mjs`, `src/handoff.mjs`, `bin/search-first.mjs`):**

@@ -79,11 +79,23 @@ class SearchFirstPythonSdkTests(unittest.TestCase):
         self.assertLessEqual(integ["standingRuleTokens"], 200)
 
         rules_md = self.cwd / "RULES.md"
-        rules_md.write_text("## اللودنس والصوت\n- ضبط الصوت عند -14 LUFS قبل التصدير.\n", encoding="utf-8")
-        draft = cli.contract_from_rules(rules_md)
+        rules_md.write_text(
+            "## اللودنس والصوت\n"
+            "- ضبط الصوت عند -14 LUFS قبل التصدير.\n"
+            "- مراجعة الأبعاد 1080×1920.\n"
+            "- قاعدة ثالثة.\n"
+            "- قاعدة رابعة.\n"
+            "- قاعدة خامسة.\n",
+            encoding="utf-8",
+        )
+        draft = cli.contract_from_rules(rules_md, max_checks=10, suggest_checks=True)
         self.assertFalse(draft["written"])
         self.assertEqual(len(draft["skills"]), 1)
-        self.assertTrue(draft["skills"][0]["validation"]["valid"])
+        skill = draft["skills"][0]
+        self.assertTrue(skill["validation"]["valid"])
+        self.assertEqual(skill["attestedCheckCount"], 5)
+        self.assertEqual(skill["engineCheckCount"], 1)
+        self.assertTrue(len(skill["suggestedChecks"]) >= 2)
 
     def test_persistent_mcp_stdio_client_roundtrip(self) -> None:
         with SearchFirstMcpClient(cwd=self.cwd, home_dir=self.home_dir, data_dir=self.data_dir) as mcp:

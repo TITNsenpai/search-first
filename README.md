@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v16.2.0)
+# search-first (v16.3.0)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -37,7 +37,9 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## What's New in v16.2.0 (and v16.1.0 / v16.0.0)
+## What's New in v16.3.0 (and v16.2.0 / v16.1.0 / v16.0.0)
+
+- **Structured Engine Checks & Full-Rule Preservation in `contract from-rules` (`--max-checks`, `--suggest-checks`):** Removes the old 3-rule cap on `contract from-rules` (default `--max-checks 25`, configurable `1..100`) so every rule in a section is preserved without silent truncation, adds `skill_read` (`kind: "engine"`) by default, and compiles explicit check directives (indented sub-bullets, inline `[cmd: ... | matches: ...]`, Arabic keys `أمر:`/`نمط:`/`لا-يطابق:`/`ملف:`/`مسار:`, and fenced shell commands with optional `# matches:` comments) into real `kind: "engine"` verify checks (`command_output_matches`, `command_exit_0`, `file_exists`, `file_matches`, `file_not_matches`, `json_valid`, `red_then_green`) supporting `ffprobe`, `ffmpeg`, `jq`, and safe workspace-relative paths. Pure prose rules stay honestly `attested`, and `--suggest-checks` emits ready-to-paste `ffprobe`/`ffmpeg ebur128`/`WCAG`/`json` templates in `reviewNotes` without fabricating engine checks.
 
 - **Universal Any-Environment Binding (`--here`, `--workspace-only`, `--skills-dir`, `--rules-file`, `--mcp-config`, `integrate`):** Works in **any** agent runtime, container, cloud sandbox, or custom framework — not just the 24 pre-configured IDEs. Unknown hosts automatically install Universal `~/.agents/skills` + `~/AGENTS.md` **and** auto-activate the current project workspace when `AGENTS.md` is present; `--here --workspace-only` runs cleanly inside read-only/ephemeral `$HOME` containers; `--name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]` (plus `SEARCH_FIRST_SKILLS_DIR`) binds arbitrary custom folder layouts (100% byte-for-byte reversible via `undo --yes`); `doctor` & `status` never fail with `detected-agents: none`; and `search-first integrate [--format json|prompt|mcp]` (plus `mcp --print-config`) prints ready-to-wire system-prompt, MCP JSON, and SDK descriptors.
 - **Prose Rules → Verifiable Skill Contracts (`contract from-rules <RULES.md>`):** Deterministically converts existing English or Arabic prose production rules (`PRODUCTION_RULES.md`, `AGENTS.md`, release checklists — including pure-Arabic headings and negative clauses) into portable `SKILL.md` bundles with machine-checkable `yaml contract` blocks (preview-only by default; writes only when `--out-dir <dir> --yes` is explicitly approved).
@@ -164,9 +166,9 @@ npx search-first-agent up --name my-agent --skills-dir ./skills --rules-file ./P
 # 4. API / Framework / SDK agent (print system prompt <=200 tok, universal MCP JSON, or full self-wiring JSON)
 npx search-first-agent integrate --format json
 
-# 5. Convert existing prose production rules (English or Arabic) into verifiable SKILL.md contracts (preview first!)
-npx search-first-agent contract from-rules ./PRODUCTION_RULES.md
-npx search-first-agent contract from-rules ./PRODUCTION_RULES.md --out-dir ./.agents/skills --yes
+# 5. Convert existing prose production rules (EN/AR) + structured checks into verifiable SKILL.md contracts (preview first!)
+npx search-first-agent contract from-rules ./PRODUCTION_RULES.md --suggest-checks
+npx search-first-agent contract from-rules ./PRODUCTION_RULES.md --out-dir ./.agents/skills --max-checks 25 --yes
 ```
 
 `up` performs a **read-only** audit, installs the right Tier A/B/C adapter (unknown homes receive `generic-tier-c`), records pre-install byte snapshots in `.search-first-install.json`, builds the index, and runs `doctor`. `search-first undo --yes` restores touched files **byte-for-byte**. `vault` and `merge` are separate opt-in commands requiring `--yes`.

@@ -338,7 +338,13 @@ export declare function arbitrateConflicts(
 };
 export declare function draftSkillContract(
   rawContent: string,
-  options?: { skillId?: string; filePath?: string }
+  options?: {
+    skillId?: string;
+    filePath?: string;
+    maxChecklistItems?: number;
+    maxCommands?: number;
+    maxPromptChars?: number;
+  }
 ): {
   readonly skillId: string;
   readonly filePath: string | null;
@@ -356,6 +362,9 @@ export declare function convertProseRulesToSkillContracts(
     single?: boolean;
     outDir?: string | null;
     write?: boolean;
+    maxChecks?: number;
+    includeSkillRead?: boolean;
+    suggestChecks?: boolean;
   }
 ): {
   readonly sourceFile: string | null;
@@ -368,6 +377,11 @@ export declare function convertProseRulesToSkillContracts(
     readonly skillId: string;
     readonly heading: string;
     readonly targetFile: string | null;
+    readonly engineCheckCount: number;
+    readonly attestedCheckCount: number;
+    readonly totalRulesParsed: number;
+    readonly reviewNotes: readonly string[];
+    readonly suggestedChecks: readonly { readonly rule: string; readonly category: string; readonly template: string }[];
     readonly proposedContract: SkillContract;
     readonly yamlBlock: string;
     readonly skillMarkdown: string;

@@ -257,8 +257,8 @@ Quickest Start (Works in ANY Environment — IDE, Custom Agent, Container, or SD
                                          Custom agent? Pass --name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]
   search-first integrate [--format json|prompt|mcp]
                                          Print ready-to-wire system prompt (<=200 tok), universal MCP JSON, & SDK endpoints
-  search-first contract from-rules <RULES.md> [--out-dir .agents/skills --yes]
-                                         Convert prose production rules (EN/AR) into verifiable SKILL.md contracts (preview by default)
+  search-first contract from-rules <RULES.md> [--out-dir .agents/skills --yes] [--max-checks N] [--suggest-checks]
+                                         Convert prose production rules (EN/AR) + structured checks into SKILL.md contracts (preview by default)
   search-first search "<keywords>"       CLI capability scout (--session <id>, --role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
   search-first read <id|path>...         --section auto|capsule|core|verification|full --budget N --session ID --json --known-key KEY
   search-first search "..." --lean       Minimal shortlist with confidence and possible gaps
@@ -1245,6 +1245,8 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     let yesFlag = false;
     let dryFlag = false;
     let singleFlag = false;
+    let suggestChecksFlag = false;
+    let maxChecksOpt = 25;
     let outDirOpt = "";
     let prefixOpt = "";
     let rulesRef = "";
@@ -1254,6 +1256,18 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
       if (tok === "--yes") { yesFlag = true; continue; }
       if (tok === "--dry-run") { dryFlag = true; continue; }
       if (tok === "--single") { singleFlag = true; continue; }
+      if (tok === "--suggest-checks") { suggestChecksFlag = true; continue; }
+      if (tok === "--max-checks" || tok.startsWith("--max-checks=")) {
+        const inline = tok.startsWith("--max-checks=");
+        const val = inline ? tok.slice(13).trim() : (args[++i] || "").trim();
+        const num = Number(val);
+        if (!val || (!inline && val.startsWith("--")) || !Number.isInteger(num) || num < 1 || num > 100) {
+          console.error("Error: --max-checks requires an integer between 1 and 100.");
+          process.exit(1);
+        }
+        maxChecksOpt = num;
+        continue;
+      }
       if (tok === "--out-dir" || tok.startsWith("--out-dir=")) {
         const inline = tok.startsWith("--out-dir=");
         const val = inline ? tok.slice(10).trim() : (args[++i] || "").trim();
@@ -1282,7 +1296,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     }
     const shouldWrite = yesFlag && !dryFlag;
     if (!rulesRef) {
-      console.error("Usage: search-first contract from-rules <RULES.md> [--out-dir <skills-dir> --yes] [--single] [--prefix <slug>] [--json]");
+      console.error("Usage: search-first contract from-rules <RULES.md> [--out-dir <skills-dir> --yes] [--single] [--prefix <slug>] [--max-checks N] [--suggest-checks] [--json]");
       process.exit(1);
     }
     const absRules = path.resolve(rulesRef);
@@ -1297,7 +1311,9 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
       prefix: prefixOpt,
       single: singleFlag,
       outDir: effectiveOutDir,
-      write: shouldWrite
+      write: shouldWrite,
+      maxChecks: maxChecksOpt,
+      suggestChecks: suggestChecksFlag
     });
     if (jsonFlag) {
       console.log(JSON.stringify(conv, null, 2));
@@ -1306,9 +1322,19 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
         `# Rules -> Contracts (${conv.skills.length} skill(s)) [${conv.written ? `WRITTEN to ${conv.outDir}` : "PREVIEW ONLY — pass --out-dir <dir> --yes to write"}]`
       );
       for (const s of conv.skills) {
-        console.log(`\n## Skill: ${s.skillId} (valid=${s.validation.valid})`);
+        console.log(`\n## Skill: ${s.skillId} (valid=${s.validation.valid}, engine=${s.engineCheckCount}, attested=${s.attestedCheckCount})`);
         if (s.targetFile) console.log(`Target: ${s.targetFile}`);
         console.log(s.yamlBlock);
+        for (const n of s.reviewNotes || []) {
+          console.log(`  NOTE | ${n}`);
+        }
+        if (suggestChecksFlag && Array.isArray(s.suggestedChecks) && s.suggestedChecks.length > 0) {
+          console.log("  Suggested check templates (replace <path> and re-run from-rules):");
+          for (const sg of s.suggestedChecks) {
+            console.log(`    [${sg.category}] ${sg.rule}`);
+            for (const tl of sg.template.split("\n")) console.log(`    ${tl}`);
+          }
+        }
       }
     }
     process.exit(conv.skills.every((s) => s.validation.valid) ? 0 : 1);
