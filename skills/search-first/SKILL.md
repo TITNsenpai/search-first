@@ -4,7 +4,7 @@ description: "Use before acting on any non-trivial task to route Skills, Plugins
 license: MIT
 ---
 
-# Search First (v16.3.0 — Execution-Assurance Layer for Skills)
+# Search First (v16.4.0 — Execution-Assurance Layer for Skills)
 
 The agent decides and executes. The engine ranks capabilities and checks evidence. Keep user rules and safety requirements above skill instructions. Get human approval before destructive actions.
 
@@ -19,6 +19,12 @@ The agent decides and executes. The engine ranks capabilities and checks evidenc
 ## Verify before delivery
 
 Keep one project and session per step. Without hooks use `search-first run --session ID -- program args`. Check `verify_completion` or `verify-evidence --receipt --session ID --require-skill ID --require-command "cmd"`. A read proves loading only. Rerun stale checks. Report unresolved work honestly. Record corrections with `record_skill_feedback`.
+
+## Universal setup & rule contracts
+
+- Bind any host or workspace with `search-first up --here` (or `--workspace-only`), or wire MCP/prompt via `search-first integrate --format json`. Use `<subcommand> --help` for exact flags.
+- Convert EN/AR production rules into contract skills with `search-first contract from-rules <RULES.md> --out-dir .agents/skills --yes` (preview by default; supports `--max-checks N`, `--suggest-checks`, `--no-skill-read`, `--require-skill-read`).
+- In standalone CI gates, run `search-first verify-contract <skill> --run-commands` (generated `skill_read` defaults to `required: false`; without `--run-commands`, skipped command checks exit `2` as `UNVERIFIABLE`, never pass).
 
 Include `Skills used: <names>` only for actual loads or `Skill lookup skipped: <reason>` for bypassed task lookups.
 

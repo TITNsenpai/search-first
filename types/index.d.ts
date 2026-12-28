@@ -134,6 +134,8 @@ export interface ContractCheckResult {
   readonly id: string;
   readonly kind: "engine" | "attested";
   readonly type: string;
+  readonly required?: boolean;
+  readonly skipped?: boolean;
   readonly status: ContractStatus;
   readonly evidence: string;
 }
@@ -143,6 +145,7 @@ export interface ContractVerificationReport {
   readonly hasContract: boolean;
   readonly status: ContractStatus;
   readonly summary: string;
+  readonly skippedCommandCount?: number;
   readonly checks: readonly ContractCheckResult[];
   readonly contractVersion?: string | null;
   readonly contractHash?: string | null;
@@ -364,6 +367,7 @@ export declare function convertProseRulesToSkillContracts(
     write?: boolean;
     maxChecks?: number;
     includeSkillRead?: boolean;
+    requireSkillRead?: boolean;
     suggestChecks?: boolean;
   }
 ): {

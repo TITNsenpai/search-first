@@ -213,8 +213,10 @@ export function runDoctor({
   const budget = analyzeCustomizationBudget({ homeDir });
   checks.push({
     name: "customization-budget",
-    // Informational advisory if over budget so `doctor` stays green on fresh installs while surfacing exact fix!
+    // Advisory warning when over budget: prints WARN (never OK) while keeping fresh installs non-fatal.
     ok: true,
+    level: budget.overBudget ? "warn" : "ok",
+    advisory: Boolean(budget.overBudget),
     detail: budget.overBudget
       ? `OVER BUDGET: ~${budget.currentTotalTokens}/${budget.budgetLimit} tok (${budget.currentBudgetPct}%, ~${budget.excludedCountEstimate} excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}) -> run 'search-first vault optimize --yes' to drop to ~${budget.projected.projectedTotalTokens} tok (0 excluded)`
       : `healthy (~${budget.currentTotalTokens}/${budget.budgetLimit} tok, ${budget.currentBudgetPct}%, 0 excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}, vaulted=${budget.vaultedSkills})`

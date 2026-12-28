@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-SEARCH_FIRST_SDK_VERSION = "16.3.0"
+SEARCH_FIRST_SDK_VERSION = "16.4.0"
 
 _ADAPTER_SKILL_SUBDIRS: Tuple[Tuple[str, ...], ...] = (
     (".gemini", "config", "skills", "search-first"),
@@ -420,8 +420,12 @@ class SearchFirstClient:
         prefix: Optional[str] = None,
         max_checks: Optional[int] = None,
         suggest_checks: bool = False,
+        no_skill_read: bool = False,
+        require_skill_read: bool = False,
         write: bool = False,
     ) -> Dict[str, Any]:
+        if no_skill_read and require_skill_read:
+            raise ValueError("Cannot pass both no_skill_read=True and require_skill_read=True.")
         rf = Path(rules_file).expanduser()
         abs_rf = rf.resolve() if rf.is_absolute() else (self.cwd / rf).resolve()
         cmd: List[str] = ["contract", "from-rules", str(abs_rf), "--json"]
@@ -437,6 +441,10 @@ class SearchFirstClient:
             cmd.extend(["--max-checks", str(max_checks)])
         if suggest_checks:
             cmd.append("--suggest-checks")
+        if no_skill_read:
+            cmd.append("--no-skill-read")
+        if require_skill_read:
+            cmd.append("--require-skill-read")
         if write:
             cmd.append("--yes")
         res = self.invoke(cmd)

@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v16.3.0)
+# search-first (v16.4.0)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -37,7 +37,13 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## What's New in v16.3.0 (and v16.2.0 / v16.1.0 / v16.0.0)
+## What's New in v16.4.0 (and v16.3.0 / v16.2.0 / v16.1.0 / v16.0.0)
+
+- **Standalone CI `contract from-rules` & Skipped-Command Warnings (`--no-skill-read`, `--require-skill-read`):** Generated `skill-loaded` (`skill_read`) checks now default to `required: false` so standalone/CI `verify-contract --run-commands` exits `0` (`pass`) when all real engine checks pass without requiring an in-session `skill_read` event. Pass `--no-skill-read` to omit `skill_read` entirely or `--require-skill-read` for strict in-session gating. Running `verify-contract` without `--run-commands` now sets `skippedCommandCount` in JSON and prints an unmistakable `WARNING: N engine command check(s) were SKIPPED ... Exit 2 = UNVERIFIABLE (NOT passed)` banner.
+- **Subcommand `--help` / `-h` & Honest `doctor` Over-Budget Badge:** `search-first <subcommand> --help` / `-h` and `search-first help <subcommand>` (e.g. `up --help`, `contract --help`, `verify-contract --help`, `doctor --help`) now print focused usage help and exit `0` (while `run`/`sandbox` still pass flags after `--` to the child process). `search-first doctor` now prints `WARN` (never `OK`) when `customization-budget` is over budget.
+- **Nested Category Skills, Cross-Root Global Symlinks & Expanded Arabic Commerce/Reels/Segmentation Bridge:** `scanCapabilities` and `resolveSkillFile` now index depth-2 nested category folders (`<root>/<category>/<skill>/SKILL.md`), add `~/.muse/skill-vault`, `~/.codex/skills`, `~/.cline/skills`, `~/.roo/skills`, `~/.kilocode/skills`, `~/.opencode/skills`, `~/.copilot/skills`, `~/.goose/skills`, and `~/.kiro/skills`, and allow symlinks strictly between configured global skill roots (while workspace `.agents/skills/` stays strictly isolated). Expanded `ARABIC_BRIDGE` for commerce (`متجر`/`تجارة`/`مبيعات`), customer segmentation (`تقسيم`/`تجزئة`/`عملاء`/`جمهور`), and short-form social video (`ريلز`/`إنستجرام`/`تيكتوك`).
+- **Synced `skill-rules.json` & Expanded `SKILL.md`:** Synced `skills/search-first/hook/skill-rules.json` version with `SEARCH_FIRST_VERSION` (enforced by automated test) and documented universal/from-rules/CI workflows in `skills/search-first/SKILL.md`.
+- **Toolchain-Conditional Test Skips Note:** Optional `PY1` (Python >= 3.9) and `RUST1` (Rust binary or `cargo`) tests skip cleanly on hosts without Python 3.9+ or Cargo (e.g. `v16.3.0` ran `219/219` with Cargo + Python present, and `218 pass + 1 skipped` on hosts without Cargo).
 
 - **Structured Engine Checks & Full-Rule Preservation in `contract from-rules` (`--max-checks`, `--suggest-checks`):** Removes the old 3-rule cap on `contract from-rules` (default `--max-checks 25`, configurable `1..100`) so every rule in a section is preserved without silent truncation, adds `skill_read` (`kind: "engine"`) by default, and compiles explicit check directives (indented sub-bullets, inline `[cmd: ... | matches: ...]`, Arabic keys `أمر:`/`نمط:`/`لا-يطابق:`/`ملف:`/`مسار:`, and fenced shell commands with optional `# matches:` comments) into real `kind: "engine"` verify checks (`command_output_matches`, `command_exit_0`, `file_exists`, `file_matches`, `file_not_matches`, `json_valid`, `red_then_green`) supporting `ffprobe`, `ffmpeg`, `jq`, and safe workspace-relative paths. Pure prose rules stay honestly `attested`, and `--suggest-checks` emits ready-to-paste `ffprobe`/`ffmpeg ebur128`/`WCAG`/`json` templates in `reviewNotes` without fabricating engine checks.
 

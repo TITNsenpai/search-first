@@ -1,5 +1,24 @@
 # Changelog
 
+## [16.4.0] - 2026-12-28 — Standalone CI Contracts, Subcommand `--help`, Honest `doctor` Budget Badge, Nested Indexing & Arabic Commerce/Reels/Segmentation
+
+- **Standalone CI `contract from-rules` & Skipped-Command Warnings (`src/contracts.mjs`, `bin/search-first.mjs`, `src/auditor.mjs`, `types/index.d.ts`, `python/search_first/client.py`):**
+  - Generated `skill-loaded` (`skill_read`) checks in `convertProseRulesToSkillContracts` now default to `required: false` so standalone/CI `verify-contract --run-commands` passes (`exit 0`) when all real checks pass without requiring an in-session `skill_read` event.
+  - Added `--no-skill-read` (omits `skill_read` entirely) and `--require-skill-read` (restores `required: true` for strict in-session gating), rejecting both together with exit `1`.
+  - Hardened `verifySkillContract` so contracts with only optional checks and zero passing checks return `unverifiable` (never vacuous `pass`), added `skipped: true` and `skippedCommandCount` in JSON when command checks are not executed without `--run-commands`, and printed a bold `WARNING: N engine command check(s) were SKIPPED ... Exit 2 = UNVERIFIABLE (NOT passed)` banner in CLI text output.
+- **Subcommand `--help` / `-h` & `help <subcommand>` (`bin/search-first.mjs`):**
+  - Added focused `SUBCOMMAND_HELP` entries for `up`, `install`, `doctor`, `contract`, `verify-contract`, `verify-evidence`, `search`, `read`, `integrate`, `run`, `workflow`, `vault`, `merge`, `audit`, `eval`, `prove`, `undo`, and `uninstall` — exiting `0` before `parseInstallOptions()` runs (fixes `search-first up --help` erroring with `Invalid target or option`). Flags after `--` in `run`/`sandbox` continue forwarding straight to the child process.
+- **Honest `doctor` Over-Budget Badge (`src/doctor.mjs`, `bin/search-first.mjs`):**
+  - Added `level: "warn"` and `advisory: true` on `customization-budget` when `budget.overBudget === true`, rendering `WARN | customization-budget | OVER BUDGET:` instead of contradictory `OK` while keeping fresh installs non-fatal.
+- **Depth-2 Nested Category Skills, Cross-Root Global Symlinks & Expanded Roots (`src/indexer.mjs`, `src/recall.mjs`):**
+  - Added depth-2 nested category folder discovery (`<root>/<category>/<skill>/SKILL.md`, skipping `.git`, `node_modules`, `references`, `scripts`, `assets`, `engine`, `hook`, etc.) and 9 standard global skill roots (`~/.muse/skill-vault`, `~/.codex/skills`, `~/.cline/skills`, `~/.roo/skills`, `~/.kilocode/skills`, `~/.opencode/skills`, `~/.copilot/skills`, `~/.goose/skills`, `~/.kiro/skills`).
+  - Allowed symlinks strictly between configured global skill roots while keeping workspace `.agents/skills/` containment strictly isolated to `<cwd>/.agents/skills/` and continuing to block all outside-root escapes.
+- **Expanded Arabic Commerce, Reels & Customer Segmentation Bridge (`src/normalize.mjs`):**
+  - Enriched `ريل`/`ريلز` with `video`/`instagram`/`tiktok` and added `متجر`/`متاجر`/`تجاره`/`مبيعات`/`عملاء`/`عميل`/`زبائن`/`جمهور`/`تقسيم`/`تجزئه`/`حمله`/`حملات`/`انستجرام`/`تيكتوك` without overwriting existing keys like `شرائح`.
+- **Metadata Sync & `SKILL.md` (`skills/search-first/hook/skill-rules.json`, `skills/search-first/SKILL.md`):**
+  - Synced `skill-rules.json` version from `13.2.0` to `16.4.0` (locked by regression test `UNIV11`), updated `SKILL.md` with universal setup, `contract from-rules`, and standalone CI `verify-contract` guidance, and bumped Node, Python, and Rust versions + rebuilt `search-first-accel`.
+- **Verification & Honest Test-Skip Note:** `npm test` **`223/223` passing (`0` fail, `0` skipped on this host with Rust + Python 3.14)**; `tsc --noEmit -p tsconfig.json` clean; Rust `cargo test` `2/2`; Python SDK `2/2` (`-W error`); `eval --offline` `17/17` (`0` FP, `0` changedPicks); `benchmark` `32/32`, `holdout` `52/52`, `holdout_v2` `50/50`, `holdout_v3` `50/50` (`0` FP across all 4); `contract lint --dir skills --strict` `1/1 (100%)`. Note: optional `PY1` (Python >= 3.9) and `RUST1` (Rust binary or `cargo`) tests skip cleanly when those toolchains are absent (e.g. `v16.3.0` ran `219/219` with Cargo + Python, and `218 pass + 1 skipped` on hosts without Cargo).
+
 ## [16.3.0] - 2026-12-28 — Structured Engine Checks, Full-Rule Preservation & Safe Check Suggestions in `contract from-rules`
 
 - **Full-Rule Preservation (`src/contracts.mjs`, `bin/search-first.mjs`):**

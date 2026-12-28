@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * search-first v16.1.0 CLI
+ * search-first v16.4.0 CLI
  * Commands: up | undo | contract | verify-contract | verify-evidence | run | sandbox | workflow | project | usage | quality | costs | dashboard | t2 | prove | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
  */
 
@@ -248,8 +248,7 @@ function resolveDefaultVaultAgent() {
   return "antigravity";
 }
 
-if (!cmd || cmd === "--help" || cmd === "-h") {
-  console.log(`search-first v${SEARCH_FIRST_VERSION} — Execution-Assurance Layer for Skills (Contracts, JIT Capsules, Verification & L2 Vault)
+const MAIN_HELP = `search-first v${SEARCH_FIRST_VERSION} — Execution-Assurance Layer for Skills (Contracts, JIT Capsules, Verification & L2 Vault)
 
 Quickest Start (Works in ANY Environment — IDE, Custom Agent, Container, or SDK):
   search-first up [--here] [--workspace-only] [--agent <id>] [--dry-run]
@@ -257,7 +256,7 @@ Quickest Start (Works in ANY Environment — IDE, Custom Agent, Container, or SD
                                          Custom agent? Pass --name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]
   search-first integrate [--format json|prompt|mcp]
                                          Print ready-to-wire system prompt (<=200 tok), universal MCP JSON, & SDK endpoints
-  search-first contract from-rules <RULES.md> [--out-dir .agents/skills --yes] [--max-checks N] [--suggest-checks]
+  search-first contract from-rules <RULES.md> [--out-dir .agents/skills --yes] [--max-checks N] [--suggest-checks] [--no-skill-read|--require-skill-read]
                                          Convert prose production rules (EN/AR) + structured checks into SKILL.md contracts (preview by default)
   search-first search "<keywords>"       CLI capability scout (--session <id>, --role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
   search-first read <id|path>...         --section auto|capsule|core|verification|full --budget N --session ID --json --known-key KEY
@@ -325,7 +324,79 @@ Commands:
   search-first accel [status|build|bench] [--json]   Inspect, build or benchmark optional zero-crate Rust native accelerator
   search-first miss "<prompt>" --expected <skill>   Log miss AND auto-learn rule immediately
   search-first reject <skill>            Penalize a noisy skill in habit memory
-  search-first memory                    Show learned rules & habit-boosted/penalized skills`);
+  search-first memory                    Show learned rules & habit-boosted/penalized skills`;
+
+const SUBCOMMAND_HELP = {
+  up: `Usage: search-first up [options]
+Auto-detect known hosts OR bind Universal ~/.agents/skills + ~/AGENTS.md, audit read-only, build BM25 index, and run doctor.
+
+Options:
+  --here, --workspace       Also install workspace adapter into ./.agents/skills and ./AGENTS.md
+  --workspace-only          Install ONLY into the current project workspace (no writes to $HOME)
+  --agent <id>              Target a specific detected agent ID (repeatable)
+  --name <id>               Custom adapter ID (use with --skills-dir / --rules-file)
+  --skills-dir <dir>        Custom agent skills directory
+  --rules-file <file>       Custom agent standing-rules file
+  --mcp-config <json>       Custom agent MCP config JSON file
+  --dry-run, --preview      Show plan without writing any files
+  --no-fallback             Do not fall back to generic Tier C adapter when no known host is detected`,
+  install: `Usage: search-first install [--agent <id>] [--here] [--workspace-only] [--name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]] [--dry-run|--preview] [--no-fallback]
+Install search-first adapters without rebuilding the index.`,
+  doctor: `Usage: search-first doctor [--agent <id>] [--here] [--workspace-only] [--name <id> --skills-dir <dir> --rules-file <file>]
+Run health diagnostics: detected agents, live hook probes, BM25 index, global-rule dedup, customization budget (WARN when over budget), tier enforcement, version drift, contract coverage, and outcome ledger.`,
+  contract: `Usage:
+  search-first contract lint [--dir <path>] [--strict] [--json]
+  search-first contract draft <skill|path> [--json]
+  search-first contract from-rules <RULES.md> [--out-dir <dir> --yes] [--single] [--prefix <slug>] [--max-checks N] [--suggest-checks] [--no-skill-read|--require-skill-read] [--dry-run] [--json]
+
+Notes:
+  - from-rules is preview-only unless --yes is passed (without --dry-run).
+  - By default, skill-loaded (skill_read) is emitted with required: false so standalone/CI verify-contract --run-commands exits 0 when real checks pass.
+  - Use --no-skill-read to omit skill_read entirely, or --require-skill-read for strict in-session gating.`,
+  "verify-contract": `Usage: search-first verify-contract <skill|path> [--session <id>] [--cwd <dir>] [--attest <checkId>=<evidence>] [--run-commands] [--sandbox [--input <file>]] [--json]
+Verify a skill's machine-checkable contract against the workspace/evidence.
+Exit codes: 0 = pass, 1 = fail, 2 = unverifiable (e.g. skipped commands without --run-commands or missing attestation).`,
+  "verify-evidence": `Usage: search-first verify-evidence [--require <ref>...] [--require-skill <id>...] [--require-command "<cmd>"...] [--require-red-green "<cmd>"...] [--skills <a,b>] [--cwd <dir>] [--session <id>] [--since-ms <ts>] [--attest <id>=<ev>] [--override-reason "..."] [--record <type>:<ref>:<ok>] [--run-commands] [--receipt] [--markdown] [--git-files]
+Verify task completion against recorded tool/command observations and loaded skill contracts.`,
+  search: `Usage: search-first search "<keywords>" [--role "<q>"] [--lean] [--mode auto|scout|direct] [--kind all|skill|plugin|mcp] [--skill-kind planning|execution] [--profile <name>] [--limit N] [--session <id>]
+Search indexed skills, plugins, and MCP servers.`,
+  read: `Usage: search-first read <id|path>... [--section auto|capsule|core|verification|full] [--query "<q>"] [--budget N] [--offset N] [--known-key KEY] [--session <id>] [--json]
+Load only the needed section of a skill with token-budget accounting.`,
+  integrate: `Usage: search-first integrate [--format json|prompt|mcp] [--name <server-name>] [--json]
+Print ready-to-wire system prompt (<=200 tokens), universal MCP stdio JSON, and SDK integration endpoints.`,
+  run: `Usage: search-first run [--session <id>] [--cwd <dir>] -- <command...>
+Run a command and record its redacted exit code & output snippet for Evidence Receipts on any agent.`,
+  workflow: `Usage: search-first workflow <plan|check|next|verify|fail|choose|status> [options]
+Manage multi-step dependent skill execution workflows.`,
+  vault: `Usage: search-first vault [status|optimize|rebalance|restore] [--keep N] [--agent <id>] [--yes] [--dry-run]
+Adaptive L1/L2 Skill Vault to eliminate 20,000-token customization budget overflow (preview unless --yes).`,
+  merge: `Usage: search-first merge [--dry-run|--yes] [--cluster <id>] [--min-size N] | restore [--cluster <id>]
+Detect and losslessly merge overlapping skills into unified Super-Skills (100% reversible).`,
+  audit: `Usage: search-first audit [--fix] [--strict]
+Diagnose (and optionally repair with --fix) SKILL.md frontmatters, global-rule duplicates, content security patterns, and CLI-drift findings.`,
+  eval: `Usage: search-first eval [--offline] [--json] [--holdout] [--file <eval.json>] [--no-feedback] [--explain] [--activation [--dry-run]]
+Run offline safety/contract evals, retrieval benchmarks, or 3-setup activation bench.`,
+  prove: `Usage: search-first prove [skill|spec.json] [--dry-run|--live] [--repeats N] [--agent claude|codex|gemini] [--record-outcomes] [--json]
+Single-skill with/without A/B benchmark harness (safe dry-run by default).`,
+  undo: `Usage: search-first undo [--yes] [--dry-run] [--here] [--workspace-only]
+Reverse merge + vault + hook/rule installations (preview unless --yes).`,
+  uninstall: `Usage: search-first uninstall [--dry-run] [--exact] [--here] [--workspace-only]
+Remove search-first adapters cleanly.`
+};
+
+const dashPosForHelp = args.indexOf("--");
+const preDashArgsForHelp = (cmd === "run" || cmd === "sandbox") && dashPosForHelp >= 0 ? args.slice(0, dashPosForHelp) : args;
+if (!cmd || cmd === "--help" || cmd === "-h") {
+  console.log(MAIN_HELP);
+  process.exit(0);
+}
+if (cmd === "help") {
+  const topic = args[0];
+  console.log((topic && SUBCOMMAND_HELP[topic]) || MAIN_HELP);
+  process.exit(0);
+}
+if (preDashArgsForHelp.includes("--help") || preDashArgsForHelp.includes("-h")) {
+  console.log(SUBCOMMAND_HELP[cmd] || MAIN_HELP);
   process.exit(0);
 }
 
@@ -560,7 +631,8 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     customAdapters: installOpts.customAdapters
   });
   for (const c of doc.checks) {
-    console.log(`    ${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
+    const badge = !c.ok || c.level === "warn" || c.advisory ? "WARN" : "OK  ";
+    console.log(`    ${badge} | ${c.name.padEnd(24)} | ${c.detail}`);
   }
   const tp = runTokenProfile(index);
   console.log(
@@ -737,7 +809,8 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     dataDir: explicitDataDir || (!onlyAgents && !installOpts.workspaceOnly && installOpts.customAdapters.length === 0 && fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : undefined)
   });
   for (const c of report.checks) {
-    console.log(`${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
+    const badge = !c.ok || c.level === "warn" || c.advisory ? "WARN" : "OK  ";
+    console.log(`${badge} | ${c.name.padEnd(24)} | ${c.detail}`);
   }
   process.exit(report.healthy ? 0 : 1);
 } else if (cmd === "install") {
@@ -1246,6 +1319,8 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     let dryFlag = false;
     let singleFlag = false;
     let suggestChecksFlag = false;
+    let noSkillReadFlag = false;
+    let requireSkillReadFlag = false;
     let maxChecksOpt = 25;
     let outDirOpt = "";
     let prefixOpt = "";
@@ -1257,6 +1332,8 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
       if (tok === "--dry-run") { dryFlag = true; continue; }
       if (tok === "--single") { singleFlag = true; continue; }
       if (tok === "--suggest-checks") { suggestChecksFlag = true; continue; }
+      if (tok === "--no-skill-read") { noSkillReadFlag = true; continue; }
+      if (tok === "--require-skill-read") { requireSkillReadFlag = true; continue; }
       if (tok === "--max-checks" || tok.startsWith("--max-checks=")) {
         const inline = tok.startsWith("--max-checks=");
         const val = inline ? tok.slice(13).trim() : (args[++i] || "").trim();
@@ -1294,9 +1371,13 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
       }
       if (!rulesRef) rulesRef = tok;
     }
+    if (noSkillReadFlag && requireSkillReadFlag) {
+      console.error("Error: Cannot pass both --no-skill-read and --require-skill-read.");
+      process.exit(1);
+    }
     const shouldWrite = yesFlag && !dryFlag;
     if (!rulesRef) {
-      console.error("Usage: search-first contract from-rules <RULES.md> [--out-dir <skills-dir> --yes] [--single] [--prefix <slug>] [--max-checks N] [--suggest-checks] [--json]");
+      console.error("Usage: search-first contract from-rules <RULES.md> [--out-dir <skills-dir> --yes] [--single] [--prefix <slug>] [--max-checks N] [--suggest-checks] [--no-skill-read|--require-skill-read] [--json]");
       process.exit(1);
     }
     const absRules = path.resolve(rulesRef);
@@ -1313,6 +1394,8 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
       outDir: effectiveOutDir,
       write: shouldWrite,
       maxChecks: maxChecksOpt,
+      includeSkillRead: !noSkillReadFlag,
+      requireSkillRead: requireSkillReadFlag,
       suggestChecks: suggestChecksFlag
     });
     if (jsonFlag) {
@@ -1458,6 +1541,11 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     console.log(`[${report.status.toUpperCase()}] ${report.skillId} — ${report.summary}`);
     for (const c of report.checks) {
       console.log(`  ${c.status.toUpperCase().padEnd(12)} | ${c.kind}:${c.type} | ${c.id} — ${c.evidence}`);
+    }
+    if (report.skippedCommandCount > 0) {
+      console.log(
+        `  WARNING: ${report.skippedCommandCount} engine command check(s) were SKIPPED (not executed). Exit 2 = UNVERIFIABLE (NOT passed) — re-run with --run-commands to execute them.`
+      );
     }
   }
   process.exit(report.status === "pass" ? 0 : report.status === "unverifiable" ? 2 : 1);

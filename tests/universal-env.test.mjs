@@ -9,8 +9,11 @@ import { fileURLToPath } from "node:url";
 import * as contractsMod from "../src/contracts.mjs";
 import * as installerMod from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
-import { estimateTokens } from "../src/capsule.mjs";
+import { estimateTokens, SEARCH_FIRST_VERSION } from "../src/capsule.mjs";
 import { auditSkillBundle } from "../src/auditor.mjs";
+import { scanCapabilities } from "../src/indexer.mjs";
+import { matchCapabilities } from "../src/matcher.mjs";
+import { resolveSkillFile } from "../src/recall.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const CLI_PATH = path.join(REPO_ROOT, "bin", "search-first.mjs");
@@ -534,4 +537,208 @@ test("UNIV8: `contract from-rules` rejects unsafe/placeholder/secret directives 
   const textSug = runCli(["contract", "from-rules", proseFile, "--suggest-checks"]);
   assert.equal(textSug.status, 0);
   assert.ok(textSug.stdout.includes("Suggested check templates") && textSug.stdout.includes("ffprobe") && textSug.stdout.includes("engine=1, attested=3"));
+});
+
+test("UNIV9: Standalone CI `contract from-rules` defaults `skill_read` to required=false, supports --no-skill-read/--require-skill-read, and warns on skipped commands", (t) => {
+  const { base, projDir, runCli } = makeEnv(t);
+  const outDir = path.join(base, "ci-skills");
+  const rulesFile = path.join(base, "CI_RULES.md");
+  fs.writeFileSync(
+    rulesFile,
+    [
+      "## Gate Check",
+      "- Output file must exist.",
+      "  - file: `out/ok.txt`",
+      "- Check script must print GATE_OK.",
+      "  - cmd: `node -e \"console.log('GATE_OK')\"`",
+      "  - matches: `^GATE_OK$`"
+    ].join("\n"),
+    "utf8"
+  );
+  fs.mkdirSync(path.join(projDir, "out"), { recursive: true });
+  fs.writeFileSync(path.join(projDir, "out", "ok.txt"), "hello", "utf8");
+
+  // 1. Default from-rules: skill-loaded present with required: false -> standalone CI --run-commands exits 0!
+  const convDefault = runCli(["contract", "from-rules", rulesFile, "--out-dir", outDir, "--yes", "--json"]);
+  assert.equal(convDefault.status, 0, convDefault.stderr);
+  const skillDefault = JSON.parse(convDefault.stdout).skills[0];
+  const srCheck = skillDefault.proposedContract.verify.find((v) => v.type === "skill_read");
+  assert.ok(srCheck, "Default from-rules must keep skill_read visible");
+  assert.equal(srCheck.required, false, "Default skill_read must be required: false for standalone CI");
+
+  const ciPass = runCli(["verify-contract", skillDefault.targetFile, "--cwd", projDir, "--run-commands", "--json"]);
+  assert.equal(ciPass.status, 0, `Standalone CI verify-contract must pass (exit 0), got ${ciPass.status}: ${ciPass.stdout}\n${ciPass.stderr}`);
+  const ciReport = JSON.parse(ciPass.stdout);
+  assert.equal(ciReport.status, "pass");
+  assert.equal(ciReport.skippedCommandCount, 0);
+
+  // 2. Without --run-commands -> exits 2, skippedCommandCount > 0, loud warning banner in text output
+  const freshRules = path.join(base, "CI_RULES_FRESH.md");
+  const freshOut = path.join(base, "ci-skills-fresh");
+  fs.writeFileSync(
+    freshRules,
+    [
+      "## Unrun Gate",
+      "- Unrun command check.",
+      "  - cmd: `node -e \"console.log('UNRUN_OK')\"`",
+      "  - matches: `^UNRUN_OK$`"
+    ].join("\n"),
+    "utf8"
+  );
+  const convFresh = runCli(["contract", "from-rules", freshRules, "--out-dir", freshOut, "--yes", "--json"]);
+  assert.equal(convFresh.status, 0, convFresh.stderr);
+  const freshTarget = JSON.parse(convFresh.stdout).skills[0].targetFile;
+  const skippedJsonRes = runCli(["verify-contract", freshTarget, "--cwd", projDir, "--json"]);
+  assert.equal(skippedJsonRes.status, 2);
+  assert.equal(JSON.parse(skippedJsonRes.stdout).skippedCommandCount, 1);
+  const skippedTextRes = runCli(["verify-contract", freshTarget, "--cwd", projDir]);
+  assert.equal(skippedTextRes.status, 2);
+  assert.match(skippedTextRes.stdout, /WARNING:\s+1 engine command check\(s\) were SKIPPED/i);
+  assert.match(skippedTextRes.stdout, /Exit 2 = UNVERIFIABLE \(NOT passed\)/i);
+
+  // 3. --no-skill-read omits skill_read completely
+  const noSrRes = runCli(["contract", "from-rules", rulesFile, "--no-skill-read", "--json"]);
+  assert.equal(noSrRes.status, 0, noSrRes.stderr);
+  const noSrVerify = JSON.parse(noSrRes.stdout).skills[0].proposedContract.verify;
+  assert.equal(noSrVerify.some((v) => v.type === "skill_read"), false, "--no-skill-read must omit skill_read");
+
+  // 4. --require-skill-read emits required: true -> standalone run without skill_read event exits 2
+  const reqOut = path.join(base, "ci-skills-req");
+  const reqSrRes = runCli(["contract", "from-rules", rulesFile, "--require-skill-read", "--out-dir", reqOut, "--yes", "--json"]);
+  assert.equal(reqSrRes.status, 0, reqSrRes.stderr);
+  const reqSkill = JSON.parse(reqSrRes.stdout).skills[0];
+  assert.equal(reqSkill.proposedContract.verify.find((v) => v.type === "skill_read")?.required, true);
+  const reqVerify = runCli(["verify-contract", reqSkill.targetFile, "--cwd", projDir, "--run-commands", "--json"]);
+  assert.equal(reqVerify.status, 2, "--require-skill-read must keep standalone CI unverifiable (exit 2) without skill_read");
+
+  // 5. Mutual exclusion
+  const bothRes = runCli(["contract", "from-rules", rulesFile, "--no-skill-read", "--require-skill-read"]);
+  assert.notEqual(bothRes.status, 0, "Passing both --no-skill-read and --require-skill-read must fail");
+});
+
+test("UNIV10: Subcommand `--help` / `-h` and `help <subcommand>` exit 0 with focused usage while `run --` forwards `--help` to child", (t) => {
+  const { runCli } = makeEnv(t);
+  for (const args of [
+    ["up", "--help"],
+    ["up", "-h"],
+    ["help", "up"],
+    ["contract", "--help"],
+    ["verify-contract", "--help"],
+    ["doctor", "--help"]
+  ]) {
+    const r = runCli(args);
+    assert.equal(r.status, 0, `Expected exit 0 for ${args.join(" ")}, got ${r.status}: ${r.stderr}`);
+    assert.match(r.stdout, /Usage:/i, `Expected Usage help for ${args.join(" ")}`);
+    assert.doesNotMatch(r.stderr, /Invalid target or option/i);
+  }
+
+  // Ensure `--help` after `--` in `search-first run` goes to child process (use `--` for node -e too)
+  const child = runCli(["run", "--", process.execPath, "-e", "console.log('CHILD_ARG=' + process.argv[1])", "--", "--help"]);
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /CHILD_ARG=--help/);
+});
+
+test("UNIV11: Version stays synced across all metadata files and `doctor` prints WARN (not OK) when over customization budget", (t) => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"));
+  const rules = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "skills", "search-first", "hook", "skill-rules.json"), "utf8"));
+  const skillMd = fs.readFileSync(path.join(REPO_ROOT, "skills", "search-first", "SKILL.md"), "utf8");
+  const pyproject = fs.readFileSync(path.join(REPO_ROOT, "python", "pyproject.toml"), "utf8");
+  const pyClient = fs.readFileSync(path.join(REPO_ROOT, "python", "search_first", "client.py"), "utf8");
+  const cargoToml = fs.readFileSync(path.join(REPO_ROOT, "rust", "search-first-accel", "Cargo.toml"), "utf8");
+
+  assert.equal(SEARCH_FIRST_VERSION, pkg.version);
+  assert.equal(rules.version, pkg.version, "skill-rules.json version drifted from package.json");
+  assert.match(skillMd, new RegExp(`#\\s+Search First\\s+\\(v${pkg.version.replace(/\./g, "\\.")}\\b`));
+  assert.match(pyproject, new RegExp(`^version\\s*=\\s*"${pkg.version.replace(/\./g, "\\.")}"`, "m"));
+  assert.match(pyClient, new RegExp(`SEARCH_FIRST_SDK_VERSION\\s*=\\s*"${pkg.version.replace(/\./g, "\\.")}"`));
+  assert.match(cargoToml, new RegExp(`^version\\s*=\\s*"${pkg.version.replace(/\./g, "\\.")}"`, "m"));
+
+  // Trigger over-budget in fake home (>20,000 estimated tokens in ~/.gemini/config/skills)
+  const { homeDir, runCli } = makeEnv(t);
+  const bloatedRoot = path.join(homeDir, ".gemini", "config", "skills");
+  fs.mkdirSync(bloatedRoot, { recursive: true });
+  const bigDesc = "Specialized workflow for testing token budget overflow ".repeat(14).slice(0, 720);
+  for (let i = 0; i < 110; i++) {
+    const sd = path.join(bloatedRoot, `bloated-skill-${i}`);
+    fs.mkdirSync(sd, { recursive: true });
+    fs.writeFileSync(path.join(sd, "SKILL.md"), `---\nname: bloated-skill-${i}\ndescription: ${JSON.stringify(bigDesc)}\n---\n\n# Bloated ${i}\n`, "utf8");
+  }
+
+  const doc = runDoctor({ homeDir });
+  const budgetCheck = doc.checks.find((c) => c.name === "customization-budget");
+  assert.ok(budgetCheck, "Expected customization-budget check");
+  assert.equal(budgetCheck.level, "warn");
+  assert.equal(budgetCheck.advisory, true);
+  assert.match(budgetCheck.detail, /^OVER BUDGET:/);
+
+  const cliDoc = runCli(["doctor"]);
+  assert.match(cliDoc.stdout, /^WARN\s+\|\s+customization-budget\s+\|\s+OVER BUDGET:/m);
+  assert.doesNotMatch(cliDoc.stdout, /^OK\s+\|\s+customization-budget\s+\|\s+OVER BUDGET:/m);
+});
+
+test("UNIV12: Indexer discovers depth-2 nested skills, cross-root global symlinks (blocking escapes), and bridges Arabic store/reels/segmentation", (t) => {
+  const { base, homeDir, projDir } = makeEnv(t);
+  const museSkills = path.join(homeDir, ".muse", "skills");
+  const agentsSkills = path.join(homeDir, ".agents", "skills");
+  const outsideDir = path.join(base, "outside-secret");
+  fs.mkdirSync(museSkills, { recursive: true });
+  fs.mkdirSync(agentsSkills, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+
+  // Depth-2 nested category skills under ~/.muse/skills/<category>/<skill>/SKILL.md
+  const nestedSpecs = [
+    ["marketing", "customer-segmentation", "Customer segmentation using RFM cohorts and CRM audience clustering."],
+    ["ecommerce", "store-ops", "Ecommerce store operations for Shopify orders, inventory, and sales conversion."],
+    ["video", "reels-editor", "Short-form Instagram and TikTok reels video editing with Remotion."]
+  ];
+  for (const [cat, slug, desc] of nestedSpecs) {
+    const d = path.join(museSkills, cat, slug);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), `---\nname: ${slug}\ndescription: ${JSON.stringify(desc)}\n---\n\n# ${slug}\n\n${desc}\n`, "utf8");
+  }
+  // Must NOT recurse into references/
+  const ignoredRef = path.join(museSkills, "ecommerce", "store-ops", "references", "subref");
+  fs.mkdirSync(ignoredRef, { recursive: true });
+  fs.writeFileSync(path.join(ignoredRef, "SKILL.md"), "---\nname: should-ignore-ref\ndescription: \"ignore\"\n---\n", "utf8");
+
+  // Target inside another genuine global skill root (~/.agents/skills/linked-global)
+  const targetGlobal = path.join(agentsSkills, "linked-global");
+  fs.mkdirSync(targetGlobal, { recursive: true });
+  fs.writeFileSync(path.join(targetGlobal, "SKILL.md"), "---\nname: linked-global\ndescription: \"Cross-root global skill.\"\n---\n\n# Linked Global\n", "utf8");
+  fs.writeFileSync(path.join(outsideDir, "SKILL.md"), "---\nname: escaped-secret\ndescription: \"Should never be indexed.\"\n---\n", "utf8");
+
+  let createdGlobalLink = false;
+  let createdEscapeLink = false;
+  try {
+    fs.symlinkSync(targetGlobal, path.join(museSkills, "linked-global-alias"), process.platform === "win32" ? "junction" : "dir");
+    createdGlobalLink = true;
+  } catch { /* OS without symlink permission */ }
+  try {
+    fs.symlinkSync(outsideDir, path.join(museSkills, "escaped-alias"), process.platform === "win32" ? "junction" : "dir");
+    createdEscapeLink = true;
+  } catch { /* OS without symlink permission */ }
+
+  const idx = scanCapabilities({ homeDir, cwd: projDir });
+  const ids = new Set(idx.docs.map((d) => d.id));
+  for (const [, slug] of nestedSpecs) {
+    assert.ok(ids.has(slug), `Expected nested skill "${slug}" to be indexed`);
+    const doc = idx.docs.find((d) => d.id === slug);
+    const resolved = resolveSkillFile(slug, { docPath: doc.path, homeDir, cwd: projDir });
+    assert.ok(resolved && fs.existsSync(resolved), `Expected nested skill "${slug}" to resolve cleanly`);
+  }
+  assert.equal(ids.has("should-ignore-ref"), false, "Must not treat references/ subdirs as skills");
+  if (createdGlobalLink) {
+    assert.ok(ids.has("linked-global"), "Cross-root global skill symlink target must be indexed");
+  }
+  if (createdEscapeLink) {
+    assert.equal(ids.has("escaped-secret"), false, "Symlink escaping allowed global skill roots must be blocked");
+  }
+
+  // Arabic query covering store + reels + customer segmentation
+  const rulesConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "skills", "search-first", "hook", "skill-rules.json"), "utf8"));
+  const res = matchCapabilities("شغل المتجر والريلز وتقسيم العملاء", { rulesConfig, bm25Index: idx });
+  const picked = res.candidates.map((c) => c.id);
+  assert.ok(picked.includes("customer-segmentation"), `Expected customer-segmentation in ${JSON.stringify(picked)}`);
+  assert.ok(picked.includes("store-ops"), `Expected store-ops in ${JSON.stringify(picked)}`);
+  assert.ok(picked.includes("reels-editor"), `Expected reels-editor in ${JSON.stringify(picked)}`);
 });

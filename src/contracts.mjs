@@ -1651,6 +1651,7 @@ export function verifySkillContract(
               kind: "engine",
               type: item.type,
               required: item.required !== false,
+              skipped: true,
               status: "unverifiable",
               evidence: workspaceOrigin && !workspaceTrusted
                 ? "Untrusted workspace skill command not executed; run 'search-first trust' first."
@@ -1723,10 +1724,11 @@ export function verifySkillContract(
   const requiredChecks = checks.filter((c) => c.required !== false);
   const failed = requiredChecks.filter((c) => c.status === "fail");
   const unverifiable = requiredChecks.filter((c) => c.status === "unverifiable");
+  const skippedCommandCount = checks.filter((c) => c.skipped === true).length;
   const status =
     failed.length > 0
       ? "fail"
-      : unverifiable.length > 0 || checks.length === 0
+      : unverifiable.length > 0 || checks.length === 0 || (requiredChecks.length === 0 && checks.every((c) => c.status !== "pass"))
         ? "unverifiable"
         : "pass";
   const passedCount = checks.filter((c) => c.status === "pass").length;
@@ -1741,6 +1743,7 @@ export function verifySkillContract(
       passedCount,
       failedCount: failed.length,
       unverifiableCount: unverifiable.length,
+      skippedCommandCount,
       sessionId
     });
   }
@@ -1753,12 +1756,14 @@ export function verifySkillContract(
     contractHash: parsed.contractHash || null,
     skillHash: parsed.skillHash || null,
     status,
+    skippedCommandCount,
     checks,
     pendingVerifyItems: checks.filter((c) => c.status !== "pass").map((c) => ({
       skillId: resolvedId,
       id: c.id,
       kind: c.kind,
       type: c.type,
+      required: c.required !== false,
       status: c.status,
       prompt: c.prompt || null
     })),
@@ -3139,6 +3144,7 @@ export function convertProseRulesToSkillContracts(
     write = false,
     maxChecks = 25,
     includeSkillRead = true,
+    requireSkillRead = false,
     suggestChecks = false
   } = {}
 ) {
@@ -3269,7 +3275,7 @@ export function convertProseRulesToSkillContracts(
 
     const verify = [];
     if (includeSkillRead) {
-      verify.push({ id: "skill-loaded", kind: "engine", type: "skill_read", required: true });
+      verify.push({ id: "skill-loaded", kind: "engine", type: "skill_read", required: Boolean(requireSkillRead) });
       structured.seenVerifyIds.add("skill-loaded");
     }
     for (const item of structured.verifyItems) {

@@ -444,6 +444,11 @@ export function extractBodyKeywords(
   return out;
 }
 
+const NESTED_CATEGORY_SKIP = new Set([
+  ".git", "node_modules", "references", "scripts", "assets",
+  "engine", "hook", "evals", "tests", "__pycache__", ".venv", "dist", "build"
+]);
+
 export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { includeWorkspace = false } = {}) {
   const roots = [
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "config", "skills") },
@@ -457,6 +462,15 @@ export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { 
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".codeium", "windsurf", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".muse", "skills") },
+    { kind: "skill", scope: "vault", dir: path.join(homeDir, ".muse", "skill-vault") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".codex", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".cline", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".roo", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".kilocode", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".opencode", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".copilot", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".goose", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".kiro", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".trae", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".continue", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".junie", "skills") },
@@ -534,7 +548,8 @@ function addSkillDir(
   prefix = "",
   vaultOriginals = null,
   pluginMetaText = "",
-  cacheCtx = null
+  cacheCtx = null,
+  allowedGlobalRealRoots = []
 ) {
   if (!fs.existsSync(dirPath)) return [];
   let realDirPath = "";
@@ -571,20 +586,74 @@ function addSkillDir(
     const candidateFile = path.join(dirPath, entry.name, "SKILL.md");
     if (!isSym) {
       const lst = fs.lstatSync(candidateFile, { throwIfNoEntry: false });
-      if (!lst) continue;
-      if (lst.isFile() && !lst.isSymbolicLink()) {
-        targets.push({
-          entryName: entry.name,
-          candidateFile,
-          realCandidate: path.join(realDirPath, entry.name, "SKILL.md"),
-          fileStat: lst,
-          dirPathOfSkill: path.join(realDirPath, entry.name)
-        });
+      if (lst) {
+        if (lst.isFile() && !lst.isSymbolicLink()) {
+          targets.push({
+            entryName: entry.name,
+            relPath: entry.name,
+            candidateFile,
+            realCandidate: path.join(realDirPath, entry.name, "SKILL.md"),
+            fileStat: lst,
+            dirPathOfSkill: path.join(realDirPath, entry.name)
+          });
+        } else {
+          targets.push({
+            entryName: entry.name,
+            relPath: entry.name,
+            candidateFile,
+            realCandidate: null,
+            fileStat: null,
+            dirPathOfSkill: null
+          });
+        }
         continue;
       }
+      // Depth-2 nested category folder support: `<dirPath>/<category>/<skill>/SKILL.md`
+      if (!entry.name.startsWith(".") && !NESTED_CATEGORY_SKIP.has(entry.name.toLowerCase())) {
+        const categoryDir = path.join(dirPath, entry.name);
+        let subEntries = [];
+        try {
+          subEntries = fs.readdirSync(categoryDir, { withFileTypes: true });
+        } catch {
+          subEntries = [];
+        }
+        for (const sub of subEntries) {
+          const subIsDir = sub.isDirectory();
+          const subIsSym = sub.isSymbolicLink();
+          if (!subIsDir && !subIsSym) continue;
+          if (sub.name.startsWith(".") || NESTED_CATEGORY_SKIP.has(sub.name.toLowerCase())) continue;
+          const subFile = path.join(categoryDir, sub.name, "SKILL.md");
+          const relPath = `${entry.name}/${sub.name}`;
+          if (!subIsSym) {
+            const subLst = fs.lstatSync(subFile, { throwIfNoEntry: false });
+            if (!subLst) continue;
+            if (subLst.isFile() && !subLst.isSymbolicLink()) {
+              targets.push({
+                entryName: sub.name,
+                relPath,
+                candidateFile: subFile,
+                realCandidate: path.join(realDirPath, entry.name, sub.name, "SKILL.md"),
+                fileStat: subLst,
+                dirPathOfSkill: path.join(realDirPath, entry.name, sub.name)
+              });
+              continue;
+            }
+          }
+          targets.push({
+            entryName: sub.name,
+            relPath,
+            candidateFile: subFile,
+            realCandidate: null,
+            fileStat: null,
+            dirPathOfSkill: null
+          });
+        }
+      }
+      continue;
     }
     targets.push({
       entryName: entry.name,
+      relPath: entry.name,
       candidateFile,
       realCandidate: null,
       fileStat: null,
@@ -592,17 +661,22 @@ function addSkillDir(
     });
   }
 
+  // Strictly isolate workspace symlink containment to `realDirPath`;
+  // allow global skill roots to symlink to other genuine configured global skill roots.
+  const allowedRootsForCheck =
+    scope === "workspace" ? [realDirPath] : [realDirPath, ...allowedGlobalRealRoots];
+
   for (const item of targets) {
     const { entryName, candidateFile } = item;
-    // Enforce realpath containment so symlinked SKILL.md files cannot read outside dirPath!
-    const safeFile = item.realCandidate || resolveSafeSkillPath(candidateFile, [realDirPath]);
+    // Enforce realpath containment so symlinked SKILL.md files cannot escape allowed skill roots!
+    const safeFile = item.realCandidate || resolveSafeSkillPath(candidateFile, allowedRootsForCheck);
     if (!safeFile) continue;
     try {
       const st = item.fileStat || fs.statSync(safeFile);
       const skillFolder = item.dirPathOfSkill || path.dirname(safeFile);
       const compactPath =
         scope === "workspace"
-          ? `.agents/skills/${entryName}/SKILL.md`
+          ? `.agents/skills/${item.relPath || entryName}/SKILL.md`
           : encodeCompactPath(candidateFile, homeDir, { isSkill: true });
 
       let origRaw = "";
@@ -817,14 +891,40 @@ export function scanCapabilities({
     ...extraDirs.map((dir) => ({ kind: "skill", scope: "custom", dir })),
     ...(isolated ? [] : defaultScanRoots(homeDir, cwd, { includeWorkspace }))
   ];
+  const pluginsRoot = path.join(homeDir, ".gemini", "config", "plugins");
+  const allowedGlobalRealRoots = [];
+  const seenRealRootKeys = new Set();
+  for (const candidateRoot of [...roots.filter((r) => r.scope !== "workspace").map((r) => r.dir), pluginsRoot]) {
+    if (!candidateRoot || !fs.existsSync(candidateRoot)) continue;
+    try {
+      const rr = fs.realpathSync(candidateRoot);
+      const rk = process.platform === "win32" ? rr.toLowerCase() : rr;
+      if (!seenRealRootKeys.has(rk)) {
+        seenRealRootKeys.add(rk);
+        allowedGlobalRealRoots.push(rr);
+      }
+    } catch {
+      // ignore unreadable root
+    }
+  }
 
   // 1. Standalone Skills
   for (const root of roots) {
-    addSkillDir(root.dir, root.scope, seen, seenFingerprints, homeDir, "", vaultOriginals, "", cacheCtx);
+    addSkillDir(
+      root.dir,
+      root.scope,
+      seen,
+      seenFingerprints,
+      homeDir,
+      "",
+      vaultOriginals,
+      "",
+      cacheCtx,
+      allowedGlobalRealRoots
+    );
   }
 
   // 2. Installed Plugins (`~/.gemini/config/plugins/<plugin>/`)
-  const pluginsRoot = path.join(homeDir, ".gemini", "config", "plugins");
   if (fs.existsSync(pluginsRoot)) {
     try {
       for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
@@ -859,7 +959,8 @@ export function scanCapabilities({
           entry.name,
           vaultOriginals,
           pluginMetaText,
-          cacheCtx
+          cacheCtx,
+          allowedGlobalRealRoots
         );
 
         if (manifest) {
