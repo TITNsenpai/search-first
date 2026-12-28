@@ -74,6 +74,17 @@ class SearchFirstPythonSdkTests(unittest.TestCase):
         self.assertTrue(audit_check["ok"])
         self.assertTrue(audit_check["sealed"])
 
+        integ = cli.integrate(server_name="custom-py-agent")
+        self.assertIn("custom-py-agent", integ["mcpServer"]["mcpServersJson"]["mcpServers"])
+        self.assertLessEqual(integ["standingRuleTokens"], 200)
+
+        rules_md = self.cwd / "RULES.md"
+        rules_md.write_text("## اللودنس والصوت\n- ضبط الصوت عند -14 LUFS قبل التصدير.\n", encoding="utf-8")
+        draft = cli.contract_from_rules(rules_md)
+        self.assertFalse(draft["written"])
+        self.assertEqual(len(draft["skills"]), 1)
+        self.assertTrue(draft["skills"][0]["validation"]["valid"])
+
     def test_persistent_mcp_stdio_client_roundtrip(self) -> None:
         with SearchFirstMcpClient(cwd=self.cwd, home_dir=self.home_dir, data_dir=self.data_dir) as mcp:
             tools = mcp.list_tools()

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-SEARCH_FIRST_SDK_VERSION = "16.1.0"
+SEARCH_FIRST_SDK_VERSION = "16.2.0"
 
 _ADAPTER_SKILL_SUBDIRS: Tuple[Tuple[str, ...], ...] = (
     (".gemini", "config", "skills", "search-first"),
@@ -77,22 +77,66 @@ def _effective_home(home_dir: Optional[Union[str, Path]] = None) -> Path:
     return Path.home().resolve()
 
 
+def _candidate_bundle_roots(
+    home: Path,
+    cwd: Optional[Union[str, Path]] = None,
+) -> List[Path]:
+    roots: List[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        key = str(p).lower() if os.name == "nt" else str(p)
+        if key not in seen:
+            seen.add(key)
+            roots.append(p)
+
+    for parts in _ADAPTER_SKILL_SUBDIRS:
+        _add(home.joinpath(*parts))
+
+    manifest_path = home / ".search-first-install.json"
+    if manifest_path.is_file():
+        try:
+            man = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for ag in man.get("installedAgents") or ():
+                sd = ag.get("skillsDir") if isinstance(ag, dict) else None
+                if isinstance(sd, str) and sd.strip():
+                    _add(Path(sd).expanduser().resolve() / "search-first")
+        except Exception:
+            pass
+
+    env_dirs = os.environ.get("SEARCH_FIRST_SKILLS_DIR", "").strip()
+    if env_dirs:
+        sep_chars = [";", ","] if os.name == "nt" else [":", ";", ","]
+        buf = [env_dirs]
+        for sc in sep_chars:
+            buf = [part for chunk in buf for part in chunk.split(sc)]
+        for raw_d in buf:
+            if raw_d.strip():
+                _add(Path(raw_d.strip()).expanduser().resolve() / "search-first")
+
+    if cwd is not None:
+        _add(Path(cwd).resolve() / ".agents" / "skills" / "search-first")
+
+    return roots
+
+
 def resolve_cli_runner(
     *,
     cli_path: Optional[Union[str, Path]] = None,
     home_dir: Optional[Union[str, Path]] = None,
+    cwd: Optional[Union[str, Path]] = None,
     node_bin: Optional[str] = None,
 ) -> List[str]:
     """
     Resolves the command prefix used to invoke `search-first` deterministically:
       1. Explicit `cli_path` or `SEARCH_FIRST_BIN` environment variable
       2. Sibling repository checkout (`../../bin/search-first.mjs`)
-      3. Installed adapter bundle (`<home>/<harness>/skills/search-first/bin/search-first.mjs`)
+      3. Installed adapter bundle (known harnesses, custom manifest adapters, or `<cwd>/.agents/skills/search-first`)
       4. Standalone launcher (`~/.local/bin/search-first[.cmd]`) or `search-first` on PATH
     """
     explicit = cli_path or os.environ.get("SEARCH_FIRST_BIN")
     if explicit:
-        p = Path(explicit).resolve()
+        p = Path(explicit).expanduser().resolve()
         if not p.exists():
             raise SearchFirstError(f"Configured search-first entrypoint does not exist: {p}")
         if p.suffix.lower() in (".mjs", ".js", ".cjs"):
@@ -104,8 +148,8 @@ def resolve_cli_runner(
         return [_resolve_node_bin(node_bin), str(repo_cli)]
 
     home = _effective_home(home_dir)
-    for parts in _ADAPTER_SKILL_SUBDIRS:
-        bundled_cli = home.joinpath(*parts, "bin", "search-first.mjs")
+    for bundle_root in _candidate_bundle_roots(home, cwd):
+        bundled_cli = bundle_root / "bin" / "search-first.mjs"
         if bundled_cli.is_file():
             return [_resolve_node_bin(node_bin), str(bundled_cli)]
 
@@ -127,11 +171,12 @@ def resolve_mcp_entry(
     *,
     mcp_entry_path: Optional[Union[str, Path]] = None,
     home_dir: Optional[Union[str, Path]] = None,
+    cwd: Optional[Union[str, Path]] = None,
 ) -> Path:
     """Resolves `mcp_entry.mjs` from an explicit path, source checkout, or installed adapter."""
     explicit = mcp_entry_path or os.environ.get("SEARCH_FIRST_MCP_ENTRY")
     if explicit:
-        p = Path(explicit).resolve()
+        p = Path(explicit).expanduser().resolve()
         if not p.is_file():
             raise SearchFirstError(f"Configured mcp_entry.mjs does not exist: {p}")
         return p
@@ -141,8 +186,8 @@ def resolve_mcp_entry(
         return repo_mcp
 
     home = _effective_home(home_dir)
-    for parts in _ADAPTER_SKILL_SUBDIRS:
-        bundled = home.joinpath(*parts, "engine", "mcp_entry.mjs")
+    for bundle_root in _candidate_bundle_roots(home, cwd):
+        bundled = bundle_root / "engine" / "mcp_entry.mjs"
         if bundled.is_file():
             return bundled
 
@@ -170,7 +215,12 @@ class SearchFirstClient:
         self.cwd = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
         self.home_dir = Path(home_dir).resolve() if home_dir is not None else None
         self.data_dir = Path(data_dir).resolve() if data_dir is not None else None
-        self.runner = resolve_cli_runner(cli_path=cli_path, home_dir=self.home_dir, node_bin=node_bin)
+        self.runner = resolve_cli_runner(
+            cli_path=cli_path,
+            home_dir=self.home_dir,
+            cwd=self.cwd,
+            node_bin=node_bin,
+        )
         self.timeout = timeout
 
     def _build_env(self) -> Dict[str, str]:
@@ -357,6 +407,35 @@ class SearchFirstClient:
             cmd.extend(["--agent", a])
         return self.invoke(cmd, allowed_exit_codes=(0, 1))
 
+    def integrate(self, *, server_name: str = "search-first") -> Dict[str, Any]:
+        res = self.invoke(["integrate", "--format", "json", "--name", server_name])
+        return json.loads(res.stdout)
+
+    def contract_from_rules(
+        self,
+        rules_file: Union[str, Path],
+        *,
+        out_dir: Optional[Union[str, Path]] = None,
+        single: bool = False,
+        prefix: Optional[str] = None,
+        write: bool = False,
+    ) -> Dict[str, Any]:
+        rf = Path(rules_file).expanduser()
+        abs_rf = rf.resolve() if rf.is_absolute() else (self.cwd / rf).resolve()
+        cmd: List[str] = ["contract", "from-rules", str(abs_rf), "--json"]
+        if out_dir is not None:
+            od = Path(out_dir).expanduser()
+            abs_od = od.resolve() if od.is_absolute() else (self.cwd / od).resolve()
+            cmd.extend(["--out-dir", str(abs_od)])
+        if single:
+            cmd.append("--single")
+        if prefix:
+            cmd.extend(["--prefix", prefix])
+        if write:
+            cmd.append("--yes")
+        res = self.invoke(cmd)
+        return json.loads(res.stdout)
+
 
 class SearchFirstMcpClient:
     """
@@ -377,7 +456,11 @@ class SearchFirstMcpClient:
         self.home_dir = Path(home_dir).resolve() if home_dir is not None else None
         self.data_dir = Path(data_dir).resolve() if data_dir is not None else None
         self.node_bin = _resolve_node_bin(node_bin)
-        self.entry_path = resolve_mcp_entry(mcp_entry_path=mcp_entry_path, home_dir=self.home_dir)
+        self.entry_path = resolve_mcp_entry(
+            mcp_entry_path=mcp_entry_path,
+            home_dir=self.home_dir,
+            cwd=self.cwd,
+        )
         self._proc: Optional[subprocess.Popen[str]] = None
         self._lock = threading.Lock()
         self._req_id = 0

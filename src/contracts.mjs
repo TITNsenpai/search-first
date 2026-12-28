@@ -16,8 +16,10 @@ import os from "os";
 import { sandbox } from "./sandbox.mjs";
 import { spawnSync } from "child_process";
 import {
+  isValidSkillSlug,
   isSafeRegexPattern,
   sha256Text,
+  writeAtomicSecure,
   resolveSafeSkillPath,
   evaluateDestructiveToolCall,
   appendAuditEvent,
@@ -2074,6 +2076,15 @@ function extractDraftExtensions(text) {
   return exts;
 }
 
+function normalizeArabicAttachedLam(phrase) {
+  return String(phrase || "")
+    .replace(/^لل(?=[\u0600-\u06FF]{2,})/u, "ال")
+    .replace(/^ل(?=[\u0600-\u06FF]{3,})/u, "");
+}
+
+const ARABIC_NEG_LINE_RE =
+  /^\s*[-*•]?\s*(?:\*\*(?:when\s+not\s+to\s+use|not\s+for|do\s+not\s+use|متى\s+لا\s+تستخدم|ممنوع)\*\*[:\s-]*|(?:do\s+not|don'?t)\s+use\b|not\s+for\b|avoid\b|(?:لا\s+تستخدم(?:ها|ه)?|ممنوع|تجنب|غير\s+مخصص(?:ة)?)(?=$|\s|[:،,.!?؟-]))/iu;
+
 function extractNegativePhrases(text) {
   const out = [];
   const lines = String(text || "").split(/\r?\n/);
@@ -2081,15 +2092,21 @@ function extractNegativePhrases(text) {
     if (containsRawSecret(rawLine)) continue;
     const cleaned = rawLine
       .replace(/^\s*[-*•]\s+/, "")
-      .replace(/^\s*\*\*(?:when\s+not\s+to\s+use|not\s+for|do\s+not\s+use)\*\*[:\s-]*/i, "")
+      .replace(/^\s*\*\*(?:when\s+not\s+to\s+use|not\s+for|do\s+not\s+use|متى\s+لا\s+تستخدم|ممنوع)\*\*[:\s-]*/iu, "")
       .replace(/^\s*(?:do\s+not|don'?t)\s+use(?:\s+(?:this\s+skill\s+)?(?:for|when|with|on))?[:\s-]*/i, "")
       .replace(/^\s*(?:not\s+for|avoid(?:\s+using)?(?:\s+for)?)[:\s-]*/i, "")
-      .replace(/[.!?]+$/, "")
+      .replace(
+        /^\s*(?:لا\s+تستخدم(?:ها|ه)?|ممنوع(?:\s+استخدام(?:ها|ه)?)?|تجنب(?:\s+استخدام(?:ها|ه)?)?|غير\s+مخصص(?:ة)?)(?:\s+(?:في|عند|مع|على|لـ)|\s+(?=ل[\u0600-\u06FF]{2,}))?[:\s-]*/iu,
+        ""
+      )
+      .replace(/[.!?؟]+$/, "")
       .trim();
     if (!cleaned || cleaned.length < 3 || cleaned.startsWith("```")) continue;
-    const parts = cleaned.split(/\s*(?:,|;|\bor\b|،|أو)\s*/i);
+    const parts = cleaned.split(/\s*(?:,|;|\bor\b|،|أو)\s*/iu);
     for (const part of parts) {
-      const phrase = part.replace(/^["'`]+|["'`]+$/g, "").replace(/^(?:the|a|an)\s+/i, "").trim();
+      const phrase = normalizeArabicAttachedLam(
+        part.replace(/^["'`]+|["'`]+$/g, "").replace(/^(?:the|a|an)\s+/i, "").trim()
+      );
       if (phrase.length >= 3 && phrase.length <= 48) {
         pushUniqueCapped(out, phrase, 6);
       }
@@ -2100,12 +2117,17 @@ function extractNegativePhrases(text) {
 
 function extractInlineNegativeClauses(text) {
   const out = [];
-  const re = /(?:do\s+not\s+use|don'?t\s+use|when\s+not\s+to\s+use|not\s+for)\s+(?:this\s+skill\s+)?(?:for|when|with|on|:)\s*([^\n.]+)/gi;
-  let m;
-  while ((m = re.exec(String(text || ""))) !== null) {
-    if (containsRawSecret(m[0])) continue;
-    for (const p of extractNegativePhrases(m[1])) {
-      pushUniqueCapped(out, p, 6);
+  const patterns = [
+    /(?:do\s+not\s+use|don'?t\s+use|when\s+not\s+to\s+use|not\s+for)\s+(?:this\s+skill\s+)?(?:for|when|with|on|:)\s*([^\n.]+)/gi,
+    /(?:لا\s+تستخدم(?:ها|ه)?|ممنوع(?:\s+استخدام(?:ها|ه)?)?|تجنب(?:\s+استخدام(?:ها|ه)?)?|غير\s+مخصص(?:ة)?)\s+(?:(?:في|عند|مع|على|لـ|:)\s*([^\n.؟]+)|(ل[\u0600-\u06FF][^\n.؟]*))/giu
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(String(text || ""))) !== null) {
+      if (containsRawSecret(m[0])) continue;
+      for (const p of extractNegativePhrases(m[1] || m[2] || "")) {
+        pushUniqueCapped(out, p, 6);
+      }
     }
   }
   return out;
@@ -2428,5 +2450,280 @@ export function draftSkillContract(rawContent, { skillId = null, filePath = null
       warnings: checked.warnings
     },
     reviewNotes
+  };
+}
+
+const ARABIC_TRANSLIT_MAP = {
+  ا: "a", أ: "a", إ: "i", آ: "a", ء: "",
+  ب: "b", ت: "t", ة: "h", ث: "th", ج: "j",
+  ح: "h", خ: "kh", د: "d", ذ: "dh", ر: "r",
+  ز: "z", س: "s", ش: "sh", ص: "s", ض: "d",
+  ط: "t", ظ: "z", ع: "a", غ: "gh", ف: "f",
+  ق: "q", ك: "k", ل: "l", م: "m", ن: "n",
+  ه: "h", و: "w", ؤ: "w", ي: "y", ى: "y", ئ: "y"
+};
+
+function transliterateArabicToAsciiSlug(input) {
+  const clean = String(input || "")
+    .normalize("NFKC")
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "");
+  let buf = "";
+  for (const ch of clean) {
+    if (/[a-zA-Z0-9]/.test(ch)) buf += ch.toLowerCase();
+    else if (Object.prototype.hasOwnProperty.call(ARABIC_TRANSLIT_MAP, ch)) buf += ARABIC_TRANSLIT_MAP[ch];
+    else buf += " ";
+  }
+  return buf
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2)
+    .slice(0, 5)
+    .join("-")
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function slugifyRuleSectionHeading(heading, { prefix = "", seenSlugs = new Set(), index = 1 } = {}) {
+  const raw = String(heading || "").trim();
+  const parenMatch = raw.match(/\(([A-Za-z][A-Za-z0-9 _/-]{3,})\)/);
+  let baseSlug = "";
+  if (parenMatch) {
+    baseSlug = parenMatch[1].toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  }
+  if (!baseSlug || baseSlug.length < 3) {
+    const hasArabic = /[\u0600-\u06FF]/.test(raw);
+    const latinOnly = raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    baseSlug = !hasArabic && latinOnly.length >= 3 ? latinOnly : transliterateArabicToAsciiSlug(raw);
+  }
+  if (!baseSlug || baseSlug.length < 2) baseSlug = `rule-section-${index}`;
+  const cleanPrefix = String(prefix || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const combined = (cleanPrefix ? `${cleanPrefix}-${baseSlug}` : baseSlug)
+    .replace(/-+/g, "-")
+    .slice(0, 58)
+    .replace(/^-+|-+$/g, "");
+  let candidate = isValidSkillSlug(combined) && !combined.includes("--") ? combined : `rule-${index}`;
+  let suffix = 2;
+  while (seenSlugs.has(candidate)) {
+    const stem = combined.slice(0, 54).replace(/-+$/g, "") || `rule-${index}`;
+    candidate = `${stem}-${suffix++}`;
+  }
+  seenSlugs.add(candidate);
+  return candidate;
+}
+
+function extractBilingualHeadingKeywords(heading, bodyText) {
+  const kws = [];
+  const rawH = String(heading || "").replace(/^#+\s*/, "").trim();
+  if (!rawH) return kws;
+  const noParen = rawH.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  if (noParen.length >= 3 && noParen.length <= 64) pushUniqueCapped(kws, noParen, 8);
+  const paren = rawH.match(/\(([^)]{3,64})\)/);
+  if (paren) pushUniqueCapped(kws, paren[1].replace(/[-_]+/g, " ").trim(), 8);
+  if (rawH !== noParen && rawH.length <= 64) pushUniqueCapped(kws, rawH, 8);
+
+  // Extract distinctive Arabic & technical terms from heading + body bullets (e.g. اللودنس, الكونتراست, LUFS, WCAG)
+  const arStop = new Set(["التأكد", "التحقق", "مراجعة", "جميع", "قبل", "بعد", "على", "إلى", "بدون", "ممنوع", "تستخدم", "معايير", "قواعد", "فحص", "ضبط"]);
+  const words = `${noParen}\n${String(bodyText || "")}`
+    .replace(/```[\s\S]*?```/g, " ")
+    .match(/[\u0600-\u06FF]{4,}|[A-Z]{3,}[A-Z0-9-]*/g) || [];
+  for (const w of words) {
+    if (arStop.has(w)) continue;
+    pushUniqueCapped(kws, w, 8);
+    if (w.startsWith("ال") && w.length >= 6) pushUniqueCapped(kws, w.slice(2), 8);
+  }
+  return kws;
+}
+
+/**
+ * Deterministically converts a prose Markdown rules document (e.g. `PRODUCTION_RULES.md`,
+ * `AGENTS.md`, checklists) into one or more portable `SKILL.md` bundles with machine-checkable
+ * `yaml contract` blocks.
+ *
+ * Non-negotiable safety rule:
+ *   Preview-only by default (`write = false`). Never writes files unless `write === true`
+ *   AND `outDir` is explicitly provided after human approval.
+ */
+function sanitizeRuleHeadingText(rawHeading, fallbackLabel = "Rule Section") {
+  const safe = redactSecretsAndPII(String(rawHeading || ""))
+    .replace(/\[REDACTED(?:_[A-Z0-9_]+)?\]/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return safe || fallbackLabel;
+}
+
+export function convertProseRulesToSkillContracts(
+  rawMarkdown,
+  { filePath = null, prefix = "", single = false, outDir = null, write = false } = {}
+) {
+  // Strip multiline PEM private key blocks BEFORE splitting lines so base64 bodies never survive without headers!
+  const raw = String(rawMarkdown || "")
+    .replace(/^\uFEFF/, "")
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, "");
+  const lines = raw.split(/\r?\n/);
+  const defaultTitle = sanitizeRuleHeadingText(
+    filePath ? path.basename(filePath, path.extname(filePath)) : "production-rules",
+    "production-rules"
+  );
+  let docTitle = defaultTitle;
+  const h2Blocks = [];
+  let current = null;
+  let inFence = false;
+  const preambleLines = [];
+
+  for (const line of lines) {
+    if (/^\s*(`{3,}|~{3,})/.test(line)) inFence = !inFence;
+    if (!inFence) {
+      const h1 = line.match(/^#\s+(.+)$/);
+      if (h1 && !current && docTitle === defaultTitle) {
+        docTitle = sanitizeRuleHeadingText(h1[1].trim(), defaultTitle);
+        continue;
+      }
+      const h2 = !single && line.match(/^##\s+(.+)$/);
+      if (h2) {
+        if (current) h2Blocks.push(current);
+        current = { heading: sanitizeRuleHeadingText(h2[1].trim(), "Rule Section"), lines: [] };
+        continue;
+      }
+    }
+    if (current) current.lines.push(line);
+    else preambleLines.push(line);
+  }
+  if (current) h2Blocks.push(current);
+
+  const sections =
+    h2Blocks.length > 0
+      ? h2Blocks
+      : [{ heading: docTitle, lines: preambleLines }];
+
+  const seenSlugs = new Set();
+  const skills = [];
+  const writtenFiles = [];
+  const safeOutRoot = outDir ? path.resolve(outDir) : null;
+
+  sections.forEach((sec, idx) => {
+    const bodyRaw = sec.lines.join("\n").trim();
+    if (!bodyRaw) return;
+    const safeHeading = sanitizeRuleHeadingText(sec.heading, `Rule Section ${idx + 1}`);
+    const skillId = slugifyRuleSectionHeading(safeHeading, { prefix, seenSlugs, index: idx + 1 });
+    const safeLines = sec.lines
+      .filter((l) => !containsRawSecret(l))
+      .map((l) => redactSecretsAndPII(l));
+    const positiveLines = safeLines.filter((l) => !ARABIC_NEG_LINE_RE.test(l));
+    const positiveBody = positiveLines.join("\n").trim();
+    const cleanSectionBody = safeLines.join("\n").trim();
+    const firstBullet = positiveLines
+      .map((l) => l.trim().replace(/^[-*•]\s+|^\d+\.\s+/, "").replace(/[`*_]/g, "").trim())
+      .find((l) => l && !l.startsWith("#") && !l.startsWith("```") && l.length >= 10);
+    const rawDesc = firstBullet
+      ? `${safeHeading} — ${firstBullet}`
+      : `${safeHeading} rules and verification contract.`;
+    const description = rawDesc.replace(/\s+/g, " ").slice(0, 200);
+
+    const positiveBulletsForVerify = positiveLines
+      .filter((l) => /^\s*(?:[-*•]|\d+\.)\s+/.test(l))
+      .join("\n");
+    const syntheticBody = /^###\s+/m.test(cleanSectionBody)
+      ? `# ${safeHeading}\n\n## Rules\n\n${cleanSectionBody}`
+      : `# ${safeHeading}\n\n## Rules\n\n${cleanSectionBody}\n\n## Verification\n\n${positiveBulletsForVerify || `- Verify ${safeHeading} compliance.`}`;
+
+    const syntheticSkillWithoutContract = [
+      "---",
+      `name: ${skillId}`,
+      `description: ${JSON.stringify(description)}`,
+      "---",
+      "",
+      syntheticBody
+    ].join("\n");
+
+    const draft = draftSkillContract(syntheticSkillWithoutContract, { skillId, filePath });
+    const extraKeywords = extractBilingualHeadingKeywords(safeHeading, positiveBody);
+    const mergedKeywords = [];
+    for (const kw of [...extraKeywords, ...(draft.proposedContract.triggers?.keywords || [])]) {
+      pushUniqueCapped(mergedKeywords, kw, 8);
+    }
+    const negativeLines = extractInlineNegativeClauses(cleanSectionBody);
+    for (const rawL of safeLines) {
+      if (ARABIC_NEG_LINE_RE.test(rawL)) {
+        for (const np of extractNegativePhrases(rawL)) negativeLines.push(np);
+      }
+    }
+    const mergedAnti = [...(draft.proposedContract.anti_triggers?.keywords || [])];
+    for (const ak of negativeLines) pushUniqueCapped(mergedAnti, ak, 6);
+
+    // Filter out negative lines & anti-trigger tokens (including ال-stripped variants) from positive triggers
+    const antiPhraseLower = mergedAnti.map((a) => a.toLowerCase());
+    const antiTokenLower = new Set();
+    for (const ap of antiPhraseLower) {
+      antiTokenLower.add(ap);
+      for (const tok of ap.split(/\s+/)) {
+        if (tok.length >= 3) {
+          antiTokenLower.add(tok);
+          if (tok.startsWith("ال") && tok.length >= 5) antiTokenLower.add(tok.slice(2));
+        }
+      }
+    }
+    const cleanTriggers = mergedKeywords.filter((k) => {
+      const lk = k.toLowerCase();
+      if (antiTokenLower.has(lk)) return false;
+      if (lk.startsWith("ال") && antiTokenLower.has(lk.slice(2))) return false;
+      return !ARABIC_NEG_LINE_RE.test(k);
+    });
+
+    const updatedContract = {
+      ...draft.proposedContract,
+      triggers: {
+        ...draft.proposedContract.triggers,
+        keywords: cleanTriggers.length > 0 ? cleanTriggers : [skillId.replace(/-/g, " ")]
+      },
+      anti_triggers: {
+        ...draft.proposedContract.anti_triggers,
+        keywords: mergedAnti
+      }
+    };
+
+    const checked = validateContract(updatedContract, { skillId });
+    const yamlBlock = serializeContractYamlBlock(checked.contract);
+    const skillMarkdown = `${syntheticSkillWithoutContract}\n\n${yamlBlock}\n`;
+    const roundTrip = parseSkillContract(skillMarkdown, { skillId });
+
+    let targetFile = safeOutRoot ? path.join(safeOutRoot, skillId, "SKILL.md") : null;
+    if (write && safeOutRoot && targetFile) {
+      const normRoot = (process.platform === "win32" ? safeOutRoot.toLowerCase() : safeOutRoot) + path.sep;
+      const normTarget = process.platform === "win32" ? targetFile.toLowerCase() : targetFile;
+      if (!isValidSkillSlug(skillId) || !normTarget.startsWith(normRoot)) {
+        throw new Error(`Unsafe generated skill destination for "${skillId}"`);
+      }
+      writeAtomicSecure(targetFile, skillMarkdown);
+      writtenFiles.push(targetFile);
+    }
+
+    skills.push({
+      skillId,
+      heading: safeHeading,
+      targetFile,
+      proposedContract: checked.contract,
+      yamlBlock,
+      skillMarkdown,
+      validation: {
+        valid: checked.valid && roundTrip.valid,
+        errors: [...checked.errors, ...roundTrip.errors].filter((v, i, a) => a.indexOf(v) === i),
+        warnings: checked.warnings
+      }
+    });
+  });
+
+  return {
+    sourceFile: filePath || null,
+    draftOnly: !Boolean(write && safeOutRoot),
+    written: Boolean(write && safeOutRoot && writtenFiles.length > 0),
+    requiresHumanApproval: !Boolean(write && safeOutRoot),
+    outDir: safeOutRoot,
+    writtenFiles,
+    skills
   };
 }

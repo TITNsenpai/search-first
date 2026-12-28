@@ -16,7 +16,7 @@ import { matchCapabilities } from "./matcher.mjs";
 import { detectWorkspaceContext } from "./context.mjs";
 import { loadLearnedRules, loadUsageMemory } from "./memory.mjs";
 import { readOutcomeEvents } from "./outcomes.mjs";
-import { resolveSkillFile } from "./recall.mjs";
+import { discoverDynamicSkillDirs, resolveSkillFile } from "./recall.mjs";
 import { analyzeCustomizationBudget } from "./vault.mjs";
 import {
   buildTaskState,
@@ -39,8 +39,9 @@ function loadJsonSafe(filePath) {
   }
 }
 
-function resolveHookDir(homeDir, dataDir) {
+function resolveHookDir(homeDir, dataDir, cwd = null) {
   if (dataDir && fs.existsSync(dataDir)) return dataDir;
+  const dynamicHooks = discoverDynamicSkillDirs(homeDir).map((d) => path.join(d, "search-first", "hook"));
   const candidates = [
     path.join(homeDir, ".gemini", "config", "skills", "search-first", "hook"),
     path.join(homeDir, ".claude", "skills", "search-first", "hook"),
@@ -54,7 +55,9 @@ function resolveHookDir(homeDir, dataDir) {
     path.join(homeDir, ".junie", "skills", "search-first", "hook"),
     path.join(homeDir, ".openhands", "skills", "search-first", "hook"),
     path.join(homeDir, ".aider-desk", "skills", "search-first", "hook"),
-    path.join(homeDir, ".openclaw", "skills", "search-first", "hook")
+    path.join(homeDir, ".openclaw", "skills", "search-first", "hook"),
+    ...dynamicHooks,
+    ...(cwd ? [path.join(cwd, ".agents", "skills", "search-first", "hook")] : [])
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
@@ -76,7 +79,7 @@ export function buildHandoffPacket({
   attestations = {},
   bm25Index = null
 } = {}) {
-  const hookDir = resolveHookDir(homeDir, dataDir);
+  const hookDir = resolveHookDir(homeDir, dataDir, cwd);
   const rulesConfig = loadJsonSafe(path.join(hookDir, "skill-rules.json"));
   const learnedRules = loadLearnedRules(path.join(hookDir, "learned-rules.json"));
   const usageMemory = loadUsageMemory(path.join(hookDir, "usage-memory.json"));

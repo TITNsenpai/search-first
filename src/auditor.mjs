@@ -249,16 +249,23 @@ const CLI_COMMAND_FLAGS = {
   "--version": [],
   "-v": [],
   help: [],
-  up: ["--agent", "--dry-run", "--preview", "--yes", "--fallback-tier-c"],
-  install: ["--agent", "--dry-run", "--preview", "--yes", "--fallback-tier-c"],
-  uninstall: ["--dry-run", "--exact"],
-  undo: ["--yes", "--dry-run"],
+  up: [
+    "--agent", "--dry-run", "--preview", "--yes", "--fallback-tier-c", "--no-fallback",
+    "--here", "--workspace", "--workspace-only", "--name", "--skills-dir", "--rules-file", "--mcp-config"
+  ],
+  install: [
+    "--agent", "--dry-run", "--preview", "--yes", "--fallback-tier-c", "--no-fallback",
+    "--here", "--workspace", "--workspace-only", "--name", "--skills-dir", "--rules-file", "--mcp-config"
+  ],
+  uninstall: ["--dry-run", "--exact", "--here", "--workspace", "--workspace-only"],
+  undo: ["--yes", "--dry-run", "--here", "--workspace", "--workspace-only"],
   doctor: ["--agent"],
   status: [],
   tokens: [],
   sync: [],
   init: ["--dry-run"],
-  mcp: [],
+  mcp: ["--print-config"],
+  integrate: ["--format", "--name", "--json"],
   test: ["--explain", "--json"],
   eval: [
     "--offline", "--json", "--activation", "--dry-run", "--scale", "--setups",
@@ -279,7 +286,7 @@ const CLI_COMMAND_FLAGS = {
   costs: [],
   dashboard: ["--out", "--replace"],
   sandbox: ["--input"],
-  contract: ["--dir", "--strict", "--json"],
+  contract: ["--dir", "--strict", "--json", "--out-dir", "--single", "--prefix", "--yes", "--dry-run"],
   "verify-contract": ["--session", "--cwd", "--attest", "--run-commands", "--sandbox", "--input", "--json"],
   run: ["--session", "--cwd"],
   "verify-evidence": [
@@ -443,10 +450,11 @@ export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}
   const strictWarnings = [];
   let securityFindings = [];
   if (!skillDir || !fs.existsSync(skillDir)) {
-    return { ok: false, defects: ["missing-skill-dir"], strictWarnings, securityFindings };
+    return { ok: false, healthy: false, defects: ["missing-skill-dir"], strictWarnings, securityFindings };
   }
 
-  const resolvedSkillDir = path.resolve(skillDir);
+  const rawResolved = path.resolve(skillDir);
+  const resolvedSkillDir = fs.statSync(rawResolved).isFile() ? path.dirname(rawResolved) : rawResolved;
   const normDirKey = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
   const rootPrefix = normDirKey(resolvedSkillDir) + path.sep;
   const mdFiles = [];
@@ -643,7 +651,7 @@ export function auditSkillBundle(skillDir, { maxDepth = 4, strict = false } = {}
   if (strict) defects.push(...bundleChecks);
   else strictWarnings.push(...bundleChecks);
 
-  return { ok: defects.length === 0, defects, strictWarnings, securityFindings };
+  return { ok: defects.length === 0, healthy: defects.length === 0, defects, strictWarnings, securityFindings };
 }
 
 /**

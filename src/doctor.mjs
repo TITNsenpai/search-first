@@ -6,7 +6,13 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { execFileSync } from "child_process";
-import { detectAgents, AGENT_CAPABILITY_TIERS, INSTALL_MANIFEST_NAME } from "./installer.mjs";
+import {
+  detectAgents,
+  buildWorkspaceAdapterSpec,
+  hasActiveWorkspaceInstall,
+  AGENT_CAPABILITY_TIERS,
+  INSTALL_MANIFEST_NAME
+} from "./installer.mjs";
 import { auditGlobalRules } from "./auditor.mjs";
 import { analyzeCustomizationBudget } from "./vault.mjs";
 import { lintSkillContracts } from "./contracts.mjs";
@@ -53,29 +59,62 @@ function probeHook(hookPath, stdinPayload, homeDir, validateFn) {
   }
 }
 
-export function runDoctor({ homeDir = os.homedir(), dataDir, onlyAgents = null } = {}) {
+export function runDoctor({
+  homeDir = os.homedir(),
+  cwd = process.cwd(),
+  dataDir,
+  onlyAgents = null,
+  workspaceOnly = false,
+  customAdapters = []
+} = {}) {
   const checks = [];
-  let agents = detectAgents(homeDir, { onlyAgents });
-  if (!onlyAgents?.length) {
-    const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
-    if (fs.existsSync(manifestPath)) {
+  let agents = [];
+  if (workspaceOnly) {
+    agents = cwd ? [buildWorkspaceAdapterSpec(cwd)] : [];
+  } else if (Array.isArray(customAdapters) && customAdapters.length > 0) {
+    agents = detectAgents(homeDir, { cwd, customAdapters });
+  } else if (onlyAgents?.length) {
+    agents = detectAgents(homeDir, { onlyAgents, cwd });
+  } else {
+    const manifestPath = homeDir ? path.join(homeDir, INSTALL_MANIFEST_NAME) : null;
+    let manifestInstalled = [];
+    if (manifestPath && fs.existsSync(manifestPath)) {
       try {
         const man = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
         if (Array.isArray(man?.installedAgents) && man.installedAgents.length > 0) {
-          agents = man.installedAgents;
+          manifestInstalled = man.installedAgents;
         }
       } catch {
         // ignore invalid manifest
+      }
+    }
+    if (manifestInstalled.length > 0) {
+      agents = [...manifestInstalled];
+      if (cwd && hasActiveWorkspaceInstall(cwd) && !agents.some((a) => a.id === "workspace")) {
+        agents.push(buildWorkspaceAdapterSpec(cwd));
+      }
+    } else {
+      const detectedHome = detectAgents(homeDir);
+      const anyHomeInstalled = detectedHome.some((a) =>
+        fs.existsSync(path.join(a.skillsDir, "search-first", "SKILL.md"))
+      );
+      if (!anyHomeInstalled && cwd && hasActiveWorkspaceInstall(cwd)) {
+        agents = [buildWorkspaceAdapterSpec(cwd)];
+      } else {
+        agents = detectedHome;
       }
     }
   }
   const effectiveDataDir =
     dataDir ||
     (agents[0]?.skillsDir ? path.join(agents[0].skillsDir, "search-first", "hook") : null);
+  const unconfiguredUniversal = !onlyAgents?.length && !workspaceOnly && agents.length === 0;
   checks.push({
     name: "detected-agents",
-    ok: agents.length > 0,
-    detail: agents.length ? agents.map((a) => `${a.id}(${a.tier || "C"})`).join(", ") : "none"
+    ok: agents.length > 0 || unconfiguredUniversal,
+    detail: agents.length
+      ? agents.map((a) => `${a.id}(${a.tier || "C"})`).join(", ")
+      : "universal-cli(D) — works standalone in ANY environment; run 'search-first up', 'search-first up --here', or 'search-first up --skills-dir <dir> --rules-file <file>' to bind an agent"
   });
 
   for (const a of agents) {

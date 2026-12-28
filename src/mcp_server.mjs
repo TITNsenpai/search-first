@@ -35,6 +35,7 @@ import {
 import { detectWorkspaceContext } from "./context.mjs";
 import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillPenalty, recordSkillUsage } from "./memory.mjs";
 import {
+  discoverDynamicSkillDirs,
   resolveSkillFile,
   extractSkillCore,
   extractSkillVerification,
@@ -875,8 +876,9 @@ export function confidence(docs, byId) {
   return { score, ...(gap <= 0.07 && b ? { ask: [a.id, b.id] } : {}) };
 }
 
-export function resolveDataPaths({ homeDir = os.homedir(), dataDir = null } = {}) {
+export function resolveDataPaths({ homeDir = os.homedir(), cwd = process.cwd(), dataDir = null } = {}) {
   if (dataDir) return dataDir;
+  const dynamicHooks = discoverDynamicSkillDirs(homeDir).map((d) => path.join(d, "search-first", "hook"));
   const candidates = [
     path.join(homeDir, ".gemini", "config", "skills", "search-first", "hook"),
     path.join(homeDir, ".claude", "skills", "search-first", "hook"),
@@ -890,14 +892,16 @@ export function resolveDataPaths({ homeDir = os.homedir(), dataDir = null } = {}
     path.join(homeDir, ".junie", "skills", "search-first", "hook"),
     path.join(homeDir, ".openhands", "skills", "search-first", "hook"),
     path.join(homeDir, ".aider-desk", "skills", "search-first", "hook"),
-    path.join(homeDir, ".openclaw", "skills", "search-first", "hook")
+    path.join(homeDir, ".openclaw", "skills", "search-first", "hook"),
+    ...dynamicHooks,
+    ...(cwd ? [path.join(cwd, ".agents", "skills", "search-first", "hook")] : [])
   ];
   const existing = candidates.filter((dir) => fs.existsSync(dir));
   return existing.find((dir) => fs.existsSync(path.join(dir, "..", "SKILL.md"))) || existing[0] || candidates[0];
 }
 
 export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defaultCwd = process.cwd(), index = null } = {}) {
-  const hookDir = resolveDataPaths({ homeDir, dataDir });
+  const hookDir = resolveDataPaths({ homeDir, cwd: defaultCwd, dataDir });
   const rulesPath = path.join(hookDir, "skill-rules.json");
   const learnedPath = path.join(hookDir, "learned-rules.json");
   const usagePath = path.join(hookDir, "usage-memory.json");
@@ -931,6 +935,74 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       // ignore write errors
     }
     return cachedIndex;
+  }
+
+  function stripUntrustedWorkspaceDocs(rawIdx) {
+    const rawDocs = Array.isArray(rawIdx?.docs) ? rawIdx.docs : [];
+    if (!rawDocs.some((d) => d?.workspaceOrigin && d.id !== "search-first")) return rawIdx;
+    const indexRemap = new Map();
+    const cleanDocs = [];
+    rawDocs.forEach((d, oldIdx) => {
+      if (d?.workspaceOrigin && d.id !== "search-first") return;
+      indexRemap.set(oldIdx, cleanDocs.length);
+      cleanDocs.push(d);
+    });
+    const cleanPostings = {};
+    for (const [term, plist] of Object.entries(rawIdx?.postings || {})) {
+      if (!Array.isArray(plist)) continue;
+      const nextList = [];
+      for (let i = 0; i < plist.length; i += 2) {
+        const mapped = indexRemap.get(plist[i]);
+        if (mapped !== undefined) nextList.push(mapped, plist[i + 1]);
+      }
+      if (nextList.length > 0) cleanPostings[term] = nextList;
+    }
+    return {
+      ...rawIdx,
+      docCount: cleanDocs.length,
+      docs: cleanDocs,
+      postings: cleanPostings
+    };
+  }
+
+  function getIndexWithTrustedWorkspace(cwd) {
+    const baseIdx = stripUntrustedWorkspaceDocs(getOrBuildIndex(cwd));
+    if (!cwd || !isWorkspaceTrusted(trustPath, cwd)) return baseIdx;
+    const baseDocs = Array.isArray(baseIdx?.docs) ? baseIdx.docs : [];
+    const globalIds = new Set(baseDocs.map((d) => d.id));
+    const overlay = scanWorkspaceOverlay(cwd, { globalIds }).filter(
+      (d) =>
+        d &&
+        d.id !== "search-first" &&
+        d.id !== "workspace:search-first" &&
+        !globalIds.has(d.id)
+    );
+    if (overlay.length === 0) return baseIdx;
+    const mergedDocs = [...baseDocs];
+    const mergedPostings = { ...(baseIdx?.postings || {}) };
+    const touchedTerms = new Set();
+    for (const rawDoc of overlay) {
+      const di = mergedDocs.length;
+      const toks = Array.isArray(rawDoc.tokens) ? rawDoc.tokens : [];
+      const tfMap = new Map();
+      for (const t of toks) tfMap.set(t, (tfMap.get(t) || 0) + 1);
+      const { tokens: _omitTokens, ...cleanDoc } = rawDoc;
+      void _omitTokens;
+      mergedDocs.push({ ...cleanDoc, len: toks.length || 20 });
+      for (const [term, tf] of tfMap.entries()) {
+        if (!touchedTerms.has(term)) {
+          touchedTerms.add(term);
+          mergedPostings[term] = Array.isArray(mergedPostings[term]) ? [...mergedPostings[term]] : [];
+        }
+        mergedPostings[term].push(di, tf);
+      }
+    }
+    return {
+      ...baseIdx,
+      docCount: mergedDocs.length,
+      docs: mergedDocs,
+      postings: mergedPostings
+    };
   }
 
   function handleToolCall(name, args = {}) {
@@ -1239,7 +1311,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
     if (name === "search_capabilities") {
       const kindFilter = args.kind && args.kind !== "all" ? args.kind : null;
       const lim = Math.min(25, Math.max(1, Number(args.limit) || 3));
-      const idx = getOrBuildIndex(defaultCwd);
+      const idx = getIndexWithTrustedWorkspace(defaultCwd);
 
       const roleQueries = [];
       const seenRoleQ = new Set();
@@ -1455,8 +1527,10 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
           ]
         };
       }
+      const topDocTrusted =
+        !filteredMerged[0]?.workspaceOrigin || isWorkspaceTrusted(trustPath, defaultCwd);
       const topPreview =
-        !args.lean && !isScout && matches[0]?.kind === "skill" && matches[0].path
+        !args.lean && !isScout && topDocTrusted && matches[0]?.kind === "skill" && matches[0].path
           ? extractSkillCore(matches[0].path, { maxChars: 220, compact: true }) || null
           : null;
       const tie = roles?.find(r => r.confidence.ask)?.confidence.ask || decision.ask;

@@ -31,6 +31,7 @@ export {
   verifySkillContract,
   arbitrateConflicts,
   draftSkillContract,
+  convertProseRulesToSkillContracts,
   buildTaskState,
   evaluateContractFit
 } from "./contracts.mjs";
@@ -47,12 +48,18 @@ export {
   INSTALL_MANIFEST_NAME,
   AGENT_CAPABILITY_TIERS,
   TIER_C_STANDING_RULE_SNIPPET,
+  buildCustomAdapterSpec,
+  buildWorkspaceAdapterSpec,
+  hasActiveWorkspaceInstall,
+  buildIntegrationDescriptor,
   detectAgents,
   installAll,
   uninstallAll,
   initProject,
   linkOrJunctionSkillDir
 } from "./installer.mjs";
+
+export { discoverDynamicSkillDirs, splitEnvSkillDirs } from "./recall.mjs";
 
 export { runDoctor } from "./doctor.mjs";
 

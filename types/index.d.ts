@@ -341,12 +341,38 @@ export declare function draftSkillContract(
   options?: { skillId?: string; filePath?: string }
 ): {
   readonly skillId: string;
-  readonly filePath: string;
+  readonly filePath: string | null;
   readonly alreadyHasContract: boolean;
   readonly yamlBlock: string;
-  readonly contract: SkillContract;
+  readonly proposedContract: SkillContract;
   readonly validation: { readonly valid: boolean; readonly errors: readonly string[]; readonly warnings: readonly { readonly message: string }[] };
   readonly reviewNotes: readonly string[];
+};
+export declare function convertProseRulesToSkillContracts(
+  rawMarkdown: string,
+  options?: {
+    filePath?: string | null;
+    prefix?: string;
+    single?: boolean;
+    outDir?: string | null;
+    write?: boolean;
+  }
+): {
+  readonly sourceFile: string | null;
+  readonly draftOnly: boolean;
+  readonly written: boolean;
+  readonly requiresHumanApproval: boolean;
+  readonly outDir: string | null;
+  readonly writtenFiles: readonly string[];
+  readonly skills: readonly {
+    readonly skillId: string;
+    readonly heading: string;
+    readonly targetFile: string | null;
+    readonly proposedContract: SkillContract;
+    readonly yamlBlock: string;
+    readonly skillMarkdown: string;
+    readonly validation: { readonly valid: boolean; readonly errors: readonly string[]; readonly warnings: readonly { readonly message: string }[] };
+  }[];
 };
 export declare function buildTaskState(prompt: string, options?: { cwd?: string; files?: readonly string[]; recentErrors?: readonly string[] }): Record<string, unknown>;
 export declare function evaluateContractFit(contract: SkillContract, taskState: Record<string, unknown>): {
@@ -473,7 +499,9 @@ export declare function createMcpHandler(options?: {
 export declare function startMcpStdioServer(options?: { homeDir?: string; dataDir?: string | null; defaultCwd?: string }): void;
 export declare function rankCapabilities(query: string, index: CapabilityIndex, options?: Record<string, unknown>): CapabilityDoc[];
 export declare function confidence(ranked: readonly CapabilityDoc[], byId?: ReadonlyMap<string, unknown> | null): { readonly score: number; readonly ask?: readonly [string, string] };
-export declare function resolveDataPaths(options?: { homeDir?: string; dataDir?: string | null }): string;
+export declare function resolveDataPaths(options?: { homeDir?: string; cwd?: string; dataDir?: string | null }): string;
+export declare function splitEnvSkillDirs(rawValue?: string | null): string[];
+export declare function discoverDynamicSkillDirs(homeDir?: string): string[];
 
 export type LinkOrJunctionResult =
   | { readonly ok: true; readonly kind: "symlink" | "junction" | "existing-link" }
@@ -485,23 +513,61 @@ export interface DetectedAgent {
   readonly marker: string;
   readonly skillsDir: string;
   readonly rulesFile: string;
+  readonly mcpJson?: string;
   readonly isFallback?: boolean;
+  readonly isWorkspace?: boolean;
+  readonly isCustom?: boolean;
 }
+
+export interface CustomAdapterOptions {
+  name?: string;
+  skillsDir?: string | null;
+  rulesFile?: string | null;
+  mcpJson?: string | null;
+  homeDir?: string;
+  cwd?: string;
+}
+
+export declare function buildCustomAdapterSpec(options?: CustomAdapterOptions): DetectedAgent;
+export declare function buildWorkspaceAdapterSpec(cwd?: string): DetectedAgent;
+export declare function hasActiveWorkspaceInstall(cwd?: string): boolean;
+export declare function buildIntegrationDescriptor(options?: {
+  repoRoot?: string;
+  homeDir?: string;
+  cwd?: string;
+  dataDir?: string | null;
+  serverName?: string;
+}): Record<string, unknown>;
 
 export declare function detectAgents(
   homeDir?: string,
-  options?: { fallbackUnknownToTierC?: boolean; onlyAgents?: readonly string[] | null }
+  options?: {
+    fallbackUnknownToTierC?: boolean;
+    onlyAgents?: readonly string[] | null;
+    includeInstalled?: boolean;
+    cwd?: string | null;
+    includeWorkspace?: boolean;
+    workspaceOnly?: boolean;
+    customAdapters?: readonly (DetectedAgent | CustomAdapterOptions)[];
+  }
 ): DetectedAgent[];
 export declare function installAll(options: {
   repoRoot: string;
   homeDir?: string;
+  cwd?: string | null;
   dryRun?: boolean;
   onlyAgents?: readonly string[] | null;
   useAbsoluteNode?: boolean;
   fallbackUnknownToTierC?: boolean;
+  includeWorkspace?: boolean;
+  workspaceOnly?: boolean;
+  customAdapters?: readonly (DetectedAgent | CustomAdapterOptions)[];
 }): { readonly agents: readonly string[]; readonly agentDetails: readonly { readonly id: string; readonly tier: AgentTier; readonly isFallback: boolean }[]; readonly actions: readonly string[] };
 export declare function uninstallAll(options?: {
   homeDir?: string;
+  cwd?: string | null;
+  includeWorkspace?: boolean;
+  workspaceOnly?: boolean;
   dryRun?: boolean;
   exactRestoreNewFiles?: boolean;
 }): { readonly agents: readonly string[]; readonly actions: readonly string[] };
@@ -524,8 +590,11 @@ export interface DoctorCheck {
 
 export declare function runDoctor(options?: {
   homeDir?: string;
-  dataDir?: string;
+  cwd?: string;
+  dataDir?: string | null;
   onlyAgents?: readonly string[] | null;
+  workspaceOnly?: boolean;
+  customAdapters?: readonly (DetectedAgent | CustomAdapterOptions)[];
 }): { readonly healthy: boolean; readonly checks: readonly DoctorCheck[] };
 
 export interface CliDriftFinding {
@@ -545,6 +614,7 @@ export declare function auditSkillBundle(
   options?: { maxDepth?: number; strict?: boolean }
 ): {
   readonly ok: boolean;
+  readonly healthy: boolean;
   readonly defects: readonly string[];
   readonly strictWarnings: readonly string[];
   readonly securityFindings: readonly unknown[];

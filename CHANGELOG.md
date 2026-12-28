@@ -1,5 +1,20 @@
 # Changelog
 
+## [16.2.0] - 2026-12-28 — Universal Any-Environment Binding, Self-Wiring `integrate`, Prose Rules → Contracts & Symlink Canonicalization
+
+- **Universal Any-Environment Binding (`src/installer.mjs`, `src/doctor.mjs`, `src/indexer.mjs`, `src/recall.mjs`, `src/mcp_server.mjs`, `src/handoff.mjs`, `bin/search-first.mjs`):**
+  - Unknown hosts (outside the 24 pre-configured IDEs) now auto-install Universal `~/.agents/skills` + `~/AGENTS.md` on both `up` and `install` (`--no-fallback` to opt out), **and** auto-activate the current workspace (`<cwd>/.agents/skills/search-first` + `<cwd>/AGENTS.md`) whenever the project already has `AGENTS.md` or `.agents/`.
+  - Added `--here` / `--workspace` and `--workspace-only` (zero writes to `$HOME` for read-only/ephemeral containers), plus `--agent universal` alias.
+  - Added arbitrary custom agent binding via `--name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]` and environment variables (`SEARCH_FIRST_SKILLS_DIR`, `SEARCH_FIRST_RULES_FILE`, `SEARCH_FIRST_MCP_CONFIG`). Custom skill directories are persisted in `.search-first-install.json`, auto-indexed by `scanCapabilities`, auto-allowed by `resolveSkillFile`, auto-checked by `doctor` / `status` / `sync`, and 100% byte-for-byte reversible via `search-first undo --yes`.
+  - Fixed `search_capabilities` (and CLI `search-first search`) to merge trusted workspace `.agents/skills/*` overlays in memory after `search-first trust`, and updated `runDoctor` so unconfigured custom environments report actionable `universal-cli(D)` readiness instead of failing `detected-agents: none`.
+- **Self-Wiring Integration Endpoint (`search-first integrate`, `search-first mcp --print-config`):**
+  - Added `buildIntegrationDescriptor` and CLI `search-first integrate [--format all|json|prompt|mcp] [--name <id>]` emitting the `<=200`-token host-agnostic standing rule, universal `mcpServers` stdio JSON, and ESM/TypeScript/Python SDK endpoints for API and custom framework agents.
+- **Prose Rules → Verifiable Skill Contracts (`src/contracts.mjs`, `search-first contract from-rules`):**
+  - Added `convertProseRulesToSkillContracts` and CLI `search-first contract from-rules <RULES.md> [--out-dir <dir> --yes] [--single] [--prefix <slug>] [--json]` (plus Python `SearchFirstClient.contract_from_rules` and `integrate`). Splits English and Arabic prose rule documents by `##` headings, deterministically transliterates pure-Arabic headings into valid ASCII skill slugs while preserving Arabic/English trigger keywords and negative `anti_triggers`, extracts only real verification commands/files into `engine` checks and prose rules into `attested` checklist checks, and stays strictly preview-only unless `--yes` is passed.
+- **Symlinked/Junction Workspace Canonicalization (`src/security.mjs`, `src/project.mjs`, `src/outcomes.mjs`, `src/clarifier.mjs`):**
+  - Added `canonicalWorkspacePath` (`fs.realpathSync` with `path.isAbsolute` safety guard) unifying symlinked workspaces (such as macOS `/var/folders` → `/private/var/folders`) across `projectDir`, `outcomes.jsonl`, Tier 2 `t2-state.json`, workspace trust, and `readVerificationEvents` Evidence Receipts.
+- **Verification:** `npm test` **`216/216` passing (`0` fail)**; Python SDK tests passing (`-W error`); Rust `cargo test` `2/2` (`0` warnings); `eval --offline` `17/17` (`0` FP); zero runtime npm/pip/crate dependencies.
+
 ## [16.1.0] - 2026-12-27 — RED→GREEN Reproduction Proof, HMAC-SHA256 Audit Sealing, Strict Bundle Validator & Universal Launcher
 
 - **Deterministic `RED → GREEN` Reproduction Proof & Zero-Exit JIT Fix (`src/security.mjs`, `src/contracts.mjs`, `src/mcp_server.mjs`, `src/jit.mjs`, `hooks/*/post_tool_use.mjs`):**

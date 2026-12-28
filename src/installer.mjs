@@ -18,7 +18,19 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import crypto from "crypto";
-import { writeAtomicSecure } from "./security.mjs";
+import { fileURLToPath } from "url";
+import { isValidSkillSlug, writeAtomicSecure } from "./security.mjs";
+import { estimateTokens, SEARCH_FIRST_VERSION } from "./capsule.mjs";
+import { expandHomePath } from "./recall.mjs";
+
+const DEFAULT_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const RESERVED_CUSTOM_ADAPTER_IDS = new Set([
+  "antigravity",
+  "claude-code",
+  "workspace",
+  "universal",
+  "generic-tier-c"
+]);
 
 export const INSTALL_MANIFEST_NAME = ".search-first-install.json";
 
@@ -41,7 +53,7 @@ export const AGENT_CAPABILITY_TIERS = {
       "muse", "codex", "cline", "roo-code", "opencode",
       "trae", "continue", "junie", "openhands", "aider-desk", "openclaw",
       "copilot", "kiro", "pi", "goose", "qwen", "zed", "devin", "augment",
-      "generic-tier-c"
+      "generic-tier-c", "universal", "workspace"
     ],
     enforced: "deterministic CLI commands only when invoked (search, read --section capsule, jit, verify-contract, outcomes)",
     instructed: "compact standing rule (<=200 tokens), native skill search, visible loadout, JIT re-search, self-audit (no host hook gate)"
@@ -178,7 +190,66 @@ export function resolveNodeExecutable() {
   return exec && fs.existsSync(exec) ? exec.replace(/\\/g, "/") : "node";
 }
 
-export function detectAgents(homeDir = os.homedir(), { fallbackUnknownToTierC = false, onlyAgents = null } = {}) {
+export function buildCustomAdapterSpec({
+  name = "custom-agent",
+  skillsDir = null,
+  rulesFile = null,
+  mcpJson = null,
+  homeDir = os.homedir(),
+  cwd = process.cwd()
+} = {}) {
+  const rawName = String(name || "custom-agent").trim();
+  const baseSlug = isValidSkillSlug(rawName) ? rawName : "custom-agent";
+  const cleanId = RESERVED_CUSTOM_ADAPTER_IDS.has(baseSlug) ? `custom-${baseSlug}` : baseSlug;
+  const baseDir = cwd || homeDir || os.homedir();
+  const expandRel = (p) => path.resolve(baseDir, expandHomePath(String(p), homeDir));
+  const resolvedSkills = skillsDir ? expandRel(skillsDir) : path.join(baseDir, ".agents", "skills");
+  const resolvedRules = rulesFile ? expandRel(rulesFile) : path.join(baseDir, "AGENTS.md");
+  const resolvedMcp = mcpJson ? expandRel(mcpJson) : null;
+  return {
+    id: cleanId,
+    tier: resolvedMcp ? "B" : "C",
+    marker: resolvedSkills,
+    skillsDir: resolvedSkills,
+    rulesFile: resolvedRules,
+    ...(resolvedMcp ? { mcpJson: resolvedMcp } : {}),
+    isCustom: true
+  };
+}
+
+export function buildWorkspaceAdapterSpec(cwd = process.cwd()) {
+  const root = path.resolve(cwd);
+  return {
+    id: "workspace",
+    tier: "C",
+    marker: root,
+    skillsDir: path.join(root, ".agents", "skills"),
+    rulesFile: path.join(root, "AGENTS.md"),
+    isWorkspace: true
+  };
+}
+
+export function hasActiveWorkspaceInstall(cwd = process.cwd()) {
+  if (!cwd) return false;
+  return fs.existsSync(path.join(path.resolve(cwd), ".agents", "skills", "search-first", "SKILL.md"));
+}
+
+export function detectAgents(
+  homeDir = os.homedir(),
+  {
+    fallbackUnknownToTierC = false,
+    onlyAgents = null,
+    includeInstalled = false,
+    cwd = null,
+    includeWorkspace = false,
+    workspaceOnly = false,
+    customAdapters = []
+  } = {}
+) {
+  const effectiveCwd = cwd || (workspaceOnly || includeWorkspace ? process.cwd() : null);
+  if (workspaceOnly) {
+    return effectiveCwd ? [buildWorkspaceAdapterSpec(effectiveCwd)] : [];
+  }
   const clineDocs = path.join(homeDir, "Documents", "Cline");
   const clineDot = path.join(homeDir, ".cline");
   const agConfigDir = path.join(homeDir, ".gemini", "config");
@@ -376,13 +447,50 @@ export function detectAgents(homeDir = os.homedir(), { fallbackUnknownToTierC = 
     rulesFile: path.join(homeDir, "AGENTS.md"),
     isFallback: true
   };
+  const wsSpec = effectiveCwd ? buildWorkspaceAdapterSpec(effectiveCwd) : null;
+  const manifestAgents =
+    homeDir && (includeInstalled || onlyAgents?.length)
+      ? (loadInstallManifest(homeDir)?.installedAgents || []).filter((a) => a && a.id && a.skillsDir && !a.isWorkspace)
+      : [];
+  const normalizedOnly = onlyAgents?.length
+    ? onlyAgents.map((id) => (id === "universal" ? "generic-tier-c" : id))
+    : null;
+
+  const mergeUniqueById = (list) => {
+    const map = new Map();
+    for (const item of list) {
+      if (item && item.id && !map.has(item.id)) map.set(item.id, item);
+    }
+    return [...map.values()];
+  };
+
+  if (Array.isArray(customAdapters) && customAdapters.length > 0) {
+    const builtCustom = customAdapters.map((c) => (c.skillsDir && c.rulesFile && c.tier ? c : buildCustomAdapterSpec({ ...c, homeDir, cwd: effectiveCwd || process.cwd() })));
+    return mergeUniqueById([
+      ...builtCustom,
+      ...(includeWorkspace && wsSpec ? [wsSpec] : [])
+    ]);
+  }
+
   // An explicit target also works before the host's first launch.
-  if (onlyAgents?.length) {
-    return [...candidates, fallback].filter((a) => onlyAgents.includes(a.id));
+  if (normalizedOnly?.length) {
+    const pool = mergeUniqueById([...candidates, fallback, ...(wsSpec ? [wsSpec] : []), ...manifestAgents]);
+    return pool.filter((a) => normalizedOnly.includes(a.id));
   }
   const matched = candidates.filter((a) => fs.existsSync(a.marker));
-  if (!matched.length && fallbackUnknownToTierC && homeDir && fs.existsSync(homeDir)) return [fallback];
-  return matched;
+  const out = [...matched];
+  if (includeInstalled && manifestAgents.length > 0) {
+    for (const ma of manifestAgents) {
+      if (!out.some((x) => x.id === ma.id)) out.push(ma);
+    }
+  }
+  if (!out.length && fallbackUnknownToTierC && homeDir && fs.existsSync(homeDir)) {
+    out.push(fallback);
+  }
+  if (wsSpec && (includeWorkspace || (includeInstalled && hasActiveWorkspaceInstall(effectiveCwd)))) {
+    if (!out.some((x) => x.id === "workspace")) out.push(wsSpec);
+  }
+  return out;
 }
 
 function stripJsoncSafe(raw) {
@@ -532,15 +640,31 @@ function sha256Buffer(buf) {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
-function loadInstallManifest(homeDir) {
-  const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
-  if (!fs.existsSync(manifestPath)) return null;
+function loadManifestFile(manifestPath) {
+  if (!manifestPath || !fs.existsSync(manifestPath)) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch {
     return null;
   }
+}
+
+function getWorkspaceManifestPath(cwd) {
+  return path.join(path.resolve(cwd), ".agents", "skills", "search-first", "hook", INSTALL_MANIFEST_NAME);
+}
+
+function isRepoSourceSkillDir(skillDir) {
+  const parentRoot = path.resolve(skillDir, "..", "..");
+  return (
+    fs.existsSync(path.join(parentRoot, "src", "installer.mjs")) &&
+    fs.existsSync(path.join(parentRoot, "bin", "search-first.mjs")) &&
+    isSameResolvedPath(path.join(parentRoot, "skills", "search-first"), skillDir)
+  );
+}
+
+function loadInstallManifest(homeDir) {
+  return loadManifestFile(path.join(homeDir, INSTALL_MANIFEST_NAME));
 }
 
 function saveInstallManifest(homeDir, manifest) {
@@ -666,22 +790,45 @@ function bundleEngine(repoRoot, skillDst) {
 }
 
 export function installAll({
-  repoRoot,
+  repoRoot = DEFAULT_REPO_ROOT,
   homeDir = os.homedir(),
+  cwd = null,
   dryRun = false,
   onlyAgents = null,
   useAbsoluteNode = true,
-  fallbackUnknownToTierC = false
+  fallbackUnknownToTierC = false,
+  includeWorkspace = false,
+  workspaceOnly = false,
+  customAdapters = []
 } = {}) {
-  const agents = detectAgents(homeDir, { fallbackUnknownToTierC, onlyAgents });
+  const effectiveCwd = cwd || (workspaceOnly || includeWorkspace ? process.cwd() : null);
+  const autoActivateWorkspace =
+    Boolean(effectiveCwd) &&
+    !workspaceOnly &&
+    !onlyAgents?.length &&
+    (!Array.isArray(customAdapters) || customAdapters.length === 0) &&
+    fallbackUnknownToTierC &&
+    !isSameResolvedPath(effectiveCwd, repoRoot) &&
+    !isSameResolvedPath(effectiveCwd, homeDir) &&
+    (fs.existsSync(path.join(effectiveCwd, "AGENTS.md")) || fs.existsSync(path.join(effectiveCwd, ".agents"))) &&
+    detectAgents(homeDir).length === 0;
+
+  const agents = detectAgents(homeDir, {
+    fallbackUnknownToTierC,
+    onlyAgents,
+    cwd: effectiveCwd,
+    includeWorkspace: includeWorkspace || autoActivateWorkspace,
+    workspaceOnly,
+    customAdapters
+  });
   const actions = [];
   const skillSrc = resolveSkillSourceDir(repoRoot);
   const nodeBin = useAbsoluteNode ? resolveNodeExecutable() : "node";
   const quotedNode = nodeBin.includes(" ") ? `"${nodeBin}"` : nodeBin;
 
-  const existingManifest = !dryRun ? loadInstallManifest(homeDir) : null;
+  const existingManifest = !dryRun && !workspaceOnly ? loadInstallManifest(homeDir) : null;
   const manifest = {
-    version: "16.1.0",
+    version: SEARCH_FIRST_VERSION,
     updatedAt: new Date().toISOString(),
     files: { ...(existingManifest?.files || {}) },
     createdDirs: [...new Set(existingManifest?.createdDirs || [])],
@@ -691,28 +838,41 @@ export function installAll({
   const createdDirsSet = new Set(manifest.createdDirs);
   const touchedFiles = new Set();
   const resolvedHome = path.resolve(homeDir);
+  const resolvedWs = effectiveCwd ? path.resolve(effectiveCwd) : null;
 
-  const recordPreInstallDir = (dirPath) => {
-    if (!dirPath) return;
+  const existingWsManifest = !dryRun && resolvedWs ? loadManifestFile(getWorkspaceManifestPath(resolvedWs)) : null;
+  const wsManifest = {
+    version: SEARCH_FIRST_VERSION,
+    updatedAt: new Date().toISOString(),
+    files: { ...(existingWsManifest?.files || {}) },
+    createdDirs: [...new Set(existingWsManifest?.createdDirs || [])]
+  };
+  const wsCreatedDirsSet = new Set(wsManifest.createdDirs);
+  const wsTouchedFiles = new Set();
+
+  const recordPreInstallDir = (dirPath, { isWorkspaceTarget = false } = {}) => {
+    if (!dirPath || (!isWorkspaceTarget && workspaceOnly)) return;
+    const targetSet = isWorkspaceTarget ? wsCreatedDirsSet : createdDirsSet;
     let cur = path.resolve(dirPath);
-    while (cur && cur !== resolvedHome) {
+    while (cur) {
+      if (isSameResolvedPath(cur, resolvedHome) || (resolvedWs && isSameResolvedPath(cur, resolvedWs))) break;
       const parent = path.dirname(cur);
       if (parent === cur) break;
-      const normCur = process.platform === "win32" ? cur.toLowerCase() : cur;
-      const normHome = process.platform === "win32" ? resolvedHome.toLowerCase() : resolvedHome;
-      if (!normCur.startsWith(normHome + path.sep)) break;
-      if (!fs.existsSync(cur)) createdDirsSet.add(cur);
+      if (fs.existsSync(cur)) break;
+      targetSet.add(cur);
       cur = parent;
     }
   };
 
-  const recordPreInstallFile = (filePath) => {
-    if (!filePath) return;
+  const recordPreInstallFile = (filePath, { isWorkspaceTarget = false } = {}) => {
+    if (!filePath || (!isWorkspaceTarget && workspaceOnly)) return;
     const abs = path.resolve(filePath);
-    touchedFiles.add(abs);
-    if (!manifest.files[abs]) {
+    const targetManifest = isWorkspaceTarget ? wsManifest : manifest;
+    const targetTouched = isWorkspaceTarget ? wsTouchedFiles : touchedFiles;
+    targetTouched.add(abs);
+    if (!targetManifest.files[abs]) {
       const existed = fs.existsSync(abs);
-      manifest.files[abs] = {
+      targetManifest.files[abs] = {
         existed,
         originalBase64: existed ? fs.readFileSync(abs).toString("base64") : null,
         isJson: abs.toLowerCase().endsWith(".json"),
@@ -722,27 +882,33 @@ export function installAll({
   };
 
   for (const agent of agents) {
+    const isWsTarget = Boolean(agent.isWorkspace);
     const skillDst = path.join(agent.skillsDir, "search-first");
     const ruleBlock = agent.tier === "C" ? TIER_C_STANDING_RULE_SNIPPET : STANDING_RULE_BLOCK;
     actions.push(`[${agent.id} | Tier ${agent.tier}] skill -> ${skillDst}`);
     actions.push(`[${agent.id} | Tier ${agent.tier}] rule  -> ${agent.rulesFile}${agent.tier === "C" ? " (compact <=200 tok)" : ""}`);
 
     if (!dryRun) {
-      recordPreInstallDir(agent.skillsDir);
-      recordPreInstallDir(path.dirname(agent.rulesFile));
-      if (agent.hooksDir) recordPreInstallDir(agent.hooksDir);
-      if (agent.mcpJson) recordPreInstallDir(path.dirname(agent.mcpJson));
-      if (agent.hooksJson) recordPreInstallDir(path.dirname(agent.hooksJson));
-      if (agent.settingsJson) recordPreInstallDir(path.dirname(agent.settingsJson));
+      recordPreInstallDir(agent.skillsDir, { isWorkspaceTarget: isWsTarget });
+      recordPreInstallDir(path.dirname(agent.rulesFile), { isWorkspaceTarget: isWsTarget });
+      if (agent.hooksDir) recordPreInstallDir(agent.hooksDir, { isWorkspaceTarget: isWsTarget });
+      if (agent.mcpJson) recordPreInstallDir(path.dirname(agent.mcpJson), { isWorkspaceTarget: isWsTarget });
+      if (agent.hooksJson) recordPreInstallDir(path.dirname(agent.hooksJson), { isWorkspaceTarget: isWsTarget });
+      if (agent.settingsJson) recordPreInstallDir(path.dirname(agent.settingsJson), { isWorkspaceTarget: isWsTarget });
 
-      recordPreInstallFile(agent.rulesFile);
-      if (agent.hooksJson) recordPreInstallFile(agent.hooksJson);
-      if (agent.settingsJson) recordPreInstallFile(agent.settingsJson);
-      if (agent.mcpJson) recordPreInstallFile(agent.mcpJson);
+      recordPreInstallFile(agent.rulesFile, { isWorkspaceTarget: isWsTarget });
+      if (agent.hooksJson) recordPreInstallFile(agent.hooksJson, { isWorkspaceTarget: isWsTarget });
+      if (agent.settingsJson) recordPreInstallFile(agent.settingsJson, { isWorkspaceTarget: isWsTarget });
+      if (agent.mcpJson) recordPreInstallFile(agent.mcpJson, { isWorkspaceTarget: isWsTarget });
 
       copySkillBundle(skillSrc, skillDst);
       const engineDst = bundleEngine(repoRoot, skillDst);
       actions.push(`[${agent.id}] engine -> ${engineDst}`);
+      if (agent.isWorkspace) {
+        const hookGitignore = path.join(skillDst, "hook", ".gitignore");
+        fs.mkdirSync(path.dirname(hookGitignore), { recursive: true });
+        fs.writeFileSync(hookGitignore, "*\n!.gitignore\n!skill-rules.json\n", "utf8");
+      }
 
       upsertRuleBlock(agent.rulesFile, agent.isCursorMdc, ruleBlock);
 
@@ -894,24 +1060,42 @@ export function installAll({
         );
       }
 
-      const prevIdx = manifest.installedAgents.findIndex((x) => x.id === agent.id);
-      const agentSnap = {
-        id: agent.id,
-        tier: agent.tier,
-        skillsDir: agent.skillsDir,
-        rulesFile: agent.rulesFile,
-        ...(agent.altRulesFile ? { altRulesFile: agent.altRulesFile } : {}),
-        ...(agent.hooksDir ? { hooksDir: agent.hooksDir } : {}),
-        ...(agent.hooksJson ? { hooksJson: agent.hooksJson } : {}),
-        ...(agent.settingsJson ? { settingsJson: agent.settingsJson } : {}),
-        ...(agent.mcpJson ? { mcpJson: agent.mcpJson } : {})
-      };
-      if (prevIdx >= 0) manifest.installedAgents[prevIdx] = agentSnap;
-      else manifest.installedAgents.push(agentSnap);
+      if (!agent.isWorkspace && !workspaceOnly) {
+        const prevIdx = manifest.installedAgents.findIndex((x) => x.id === agent.id);
+        const agentSnap = {
+          id: agent.id,
+          tier: agent.tier,
+          marker: agent.marker || agent.skillsDir,
+          skillsDir: agent.skillsDir,
+          rulesFile: agent.rulesFile,
+          ...(agent.isCursorMdc ? { isCursorMdc: true } : {}),
+          ...(agent.isCustom ? { isCustom: true } : {}),
+          ...(agent.isFallback ? { isFallback: true } : {}),
+          ...(agent.altRulesFile ? { altRulesFile: agent.altRulesFile } : {}),
+          ...(agent.hooksDir ? { hooksDir: agent.hooksDir } : {}),
+          ...(agent.hooksJson ? { hooksJson: agent.hooksJson } : {}),
+          ...(agent.settingsJson ? { settingsJson: agent.settingsJson } : {}),
+          ...(agent.mcpJson ? { mcpJson: agent.mcpJson } : {})
+        };
+        if (prevIdx >= 0) manifest.installedAgents[prevIdx] = agentSnap;
+        else manifest.installedAgents.push(agentSnap);
+      }
     }
   }
 
-  if (agents.length > 0) {
+  if (!dryRun && resolvedWs && agents.some((a) => a.isWorkspace)) {
+    for (const abs of wsTouchedFiles) {
+      if (fs.existsSync(abs) && wsManifest.files[abs]) {
+        wsManifest.files[abs].sha256AfterInstall = sha256Buffer(fs.readFileSync(abs));
+      }
+    }
+    wsManifest.createdDirs = [...wsCreatedDirsSet];
+    wsManifest.updatedAt = new Date().toISOString();
+    writeAtomicSecure(getWorkspaceManifestPath(resolvedWs), JSON.stringify(wsManifest, null, 2) + "\n");
+  }
+
+  const nonWorkspaceAgents = agents.filter((a) => !a.isWorkspace);
+  if (nonWorkspaceAgents.length > 0 && !workspaceOnly) {
     const localBinDir = path.join(homeDir, ".local", "bin");
     const posixLauncher = path.join(localBinDir, "search-first");
     const winLauncher = path.join(localBinDir, "search-first.cmd");
@@ -920,7 +1104,7 @@ export function installAll({
       actions.push(`[cli] launcher -> ${process.platform === "win32" ? winLauncher : posixLauncher}`);
     }
     if (!dryRun) {
-      const primaryCliEntry = path.join(agents[0].skillsDir, "search-first", "bin", "search-first.mjs");
+      const primaryCliEntry = path.join(nonWorkspaceAgents[0].skillsDir, "search-first", "bin", "search-first.mjs");
       if (fs.existsSync(primaryCliEntry)) {
         recordPreInstallDir(localBinDir);
         fs.mkdirSync(localBinDir, { recursive: true });
@@ -1014,17 +1198,92 @@ export function initProject({ repoRoot, targetDir = process.cwd(), dryRun = fals
   return { targetDir, actions };
 }
 
-export function uninstallAll({ homeDir = os.homedir(), dryRun = false, exactRestoreNewFiles = false } = {}) {
-  const manifest = loadInstallManifest(homeDir);
-  // A targeted installation owns only the adapters in its manifest.
+export function buildIntegrationDescriptor({
+  repoRoot = DEFAULT_REPO_ROOT,
+  homeDir = os.homedir(),
+  cwd = process.cwd(),
+  dataDir = null,
+  serverName = "search-first"
+} = {}) {
+  const nodeExecutable = resolveNodeExecutable();
+  const activeAgents = detectAgents(homeDir, { includeInstalled: true, cwd });
+  const installedMcpCandidates = [
+    ...activeAgents.map((a) => path.join(a.skillsDir, "search-first", "engine", "mcp_entry.mjs")),
+    path.join(repoRoot, "src", "mcp_entry.mjs"),
+    path.join(repoRoot, "engine", "mcp_entry.mjs")
+  ];
+  const mcpEntry = (installedMcpCandidates.find((p) => fs.existsSync(p)) || installedMcpCandidates[1]).replace(/\\/g, "/");
+  const cliCandidates = [
+    path.join(homeDir, ".local", "bin", process.platform === "win32" ? "search-first.cmd" : "search-first"),
+    path.join(repoRoot, "bin", "search-first.mjs")
+  ];
+  const cliExecutable = (cliCandidates.find((p) => fs.existsSync(p)) || "search-first").replace(/\\/g, "/");
+  const safeName = isValidSkillSlug(String(serverName || "search-first")) ? String(serverName) : "search-first";
+  const mcpConfig = {
+    mcpServers: {
+      [safeName]: {
+        command: nodeExecutable,
+        args: [mcpEntry]
+      }
+    }
+  };
+  const tiers = [...new Set(activeAgents.map((a) => a.tier || "C"))].sort();
+  return {
+    version: SEARCH_FIRST_VERSION,
+    detectedEnvironments: activeAgents.map((a) => ({ id: a.id, tier: a.tier || "C", skillsDir: a.skillsDir, rulesFile: a.rulesFile })),
+    activeTier: tiers[0] || "C/D (Universal CLI + MCP ready)",
+    nodeExecutable,
+    cliExecutable,
+    dataDir: dataDir || null,
+    mcpServer: {
+      transport: "stdio",
+      command: nodeExecutable,
+      args: [mcpEntry],
+      mcpServersJson: mcpConfig
+    },
+    standingRuleSnippet: TIER_C_STANDING_RULE_SNIPPET,
+    standingRuleTokens: estimateTokens(TIER_C_STANDING_RULE_SNIPPET),
+    sdk: {
+      esm: 'import { scanCapabilities, matchCapabilities, verifySkillContract, createMcpHandler } from "search-first-agent";',
+      typescript: "Bundled strict declarations in search-first-agent/types/index.d.ts",
+      python: "from search_first import SearchFirstClient, SearchFirstMcpClient"
+    },
+    commands: {
+      universalInstall: "npx search-first-agent up",
+      workspaceOnlyInstall: "npx search-first-agent up --here --workspace-only",
+      customEnvironmentBind: "npx search-first-agent up --name <agent-id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]",
+      convertProseRulesToContracts: "npx search-first-agent contract from-rules <RULES.md> [--out-dir .agents/skills --yes]"
+    }
+  };
+}
+
+export function uninstallAll({
+  homeDir = os.homedir(),
+  cwd = null,
+  includeWorkspace = false,
+  workspaceOnly = false,
+  dryRun = false,
+  exactRestoreNewFiles = false
+} = {}) {
+  const effectiveCwd = cwd || (workspaceOnly || includeWorkspace ? process.cwd() : null);
+  const manifest = workspaceOnly ? null : loadInstallManifest(homeDir);
+  const wsManifest = effectiveCwd ? loadManifestFile(getWorkspaceManifestPath(effectiveCwd)) : null;
+  const shouldCleanWorkspace =
+    Boolean(effectiveCwd) && (workspaceOnly || includeWorkspace || Boolean(wsManifest));
   const onlyAgents = manifest?.installedAgents?.map((agent) => agent.id);
-  const agents = detectAgents(homeDir, { onlyAgents });
+  const agents = workspaceOnly
+    ? shouldCleanWorkspace
+      ? [buildWorkspaceAdapterSpec(effectiveCwd)]
+      : []
+    : manifest?.installedAgents?.length
+      ? [...manifest.installedAgents, ...(shouldCleanWorkspace ? [buildWorkspaceAdapterSpec(effectiveCwd)] : [])]
+      : detectAgents(homeDir, { onlyAgents, cwd: effectiveCwd, includeWorkspace: shouldCleanWorkspace });
   const actions = [];
 
-  const restoreFileFromManifest = (filePath, fallbackFn) => {
+  const restoreFileFromManifest = (filePath, fallbackFn, { isWorkspaceTarget = false } = {}) => {
     if (!filePath) return;
     const abs = path.resolve(filePath);
-    const snap = manifest?.files?.[abs];
+    const snap = (isWorkspaceTarget ? wsManifest : manifest)?.files?.[abs] || manifest?.files?.[abs];
     if (snap && fs.existsSync(abs)) {
       const curSha = sha256Buffer(fs.readFileSync(abs));
       if (curSha === snap.sha256AfterInstall) {
@@ -1043,27 +1302,36 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false, exactRest
   };
 
   for (const agent of agents) {
+    const isWsTarget = Boolean(agent.isWorkspace);
     const skillDst = path.join(agent.skillsDir, "search-first");
     if (fs.existsSync(skillDst)) {
       actions.push(`[${agent.id}] remove skill -> ${skillDst}`);
-      if (!dryRun) fs.rmSync(skillDst, { recursive: true, force: true });
+      if (!dryRun) {
+        if (isRepoSourceSkillDir(skillDst)) {
+          for (const extra of ["engine", "bin", "evals", "hooks", "package.json"]) {
+            fs.rmSync(path.join(skillDst, extra), { recursive: true, force: true });
+          }
+        } else {
+          fs.rmSync(skillDst, { recursive: true, force: true });
+        }
+      }
     }
     actions.push(`[${agent.id}] clean rule  -> ${agent.rulesFile}`);
     if (!dryRun) {
-      restoreFileFromManifest(agent.rulesFile, () => removeRuleBlock(agent.rulesFile));
+      restoreFileFromManifest(agent.rulesFile, () => removeRuleBlock(agent.rulesFile), { isWorkspaceTarget: isWsTarget });
       if (agent.altRulesFile && agent.altRulesFile !== agent.rulesFile) {
-        restoreFileFromManifest(agent.altRulesFile, () => removeRuleBlock(agent.altRulesFile));
+        restoreFileFromManifest(agent.altRulesFile, () => removeRuleBlock(agent.altRulesFile), { isWorkspaceTarget: isWsTarget });
       }
     }
 
     if (agent.mcpJson && fs.existsSync(agent.mcpJson)) {
       actions.push(`[${agent.id}] unregister mcp -> ${agent.mcpJson}`);
       if (!dryRun) {
-        restoreFileFromManifest(agent.mcpJson, () => removeMcpServerEntry(agent.mcpJson));
+        restoreFileFromManifest(agent.mcpJson, () => removeMcpServerEntry(agent.mcpJson), { isWorkspaceTarget: isWsTarget });
       }
     }
 
-    if (agent.id === "antigravity") {
+    if (agent.id === "antigravity" && agent.hooksDir) {
       for (const fname of ["search_first_pre_invocation.mjs", "search_first_post_tool_use.mjs"]) {
         const hookDst = path.join(agent.hooksDir, fname);
         if (fs.existsSync(hookDst)) {
@@ -1087,7 +1355,7 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false, exactRest
       }
     }
 
-    if (agent.id === "claude-code") {
+    if (agent.id === "claude-code" && agent.hooksDir) {
       for (const fname of ["search_first_user_prompt_submit.mjs", "search_first_post_tool_use.mjs", "search_first_pre_tool_use.mjs"]) {
         const hookDst = path.join(agent.hooksDir, fname);
         if (fs.existsSync(hookDst)) {
@@ -1160,11 +1428,17 @@ export function uninstallAll({ homeDir = os.homedir(), dryRun = false, exactRest
     }
   }
 
-  if (!dryRun && manifest) {
-    const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
-    if (fs.existsSync(manifestPath)) fs.rmSync(manifestPath, { force: true });
-    if (Array.isArray(manifest.createdDirs)) {
-      const sortedDirs = [...manifest.createdDirs].sort((a, b) => b.length - a.length);
+  if (!dryRun) {
+    if (manifest && !workspaceOnly) {
+      const manifestPath = path.join(homeDir, INSTALL_MANIFEST_NAME);
+      if (fs.existsSync(manifestPath)) fs.rmSync(manifestPath, { force: true });
+    }
+    const allCreatedDirs = [
+      ...(Array.isArray(manifest?.createdDirs) && !workspaceOnly ? manifest.createdDirs : []),
+      ...(Array.isArray(wsManifest?.createdDirs) && shouldCleanWorkspace ? wsManifest.createdDirs : [])
+    ];
+    if (allCreatedDirs.length > 0) {
+      const sortedDirs = [...new Set(allCreatedDirs)].sort((a, b) => b.length - a.length);
       for (const dir of sortedDirs) {
         try {
           if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) {

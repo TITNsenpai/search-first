@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v16.1.0)
+# search-first (v16.2.0)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -37,7 +37,11 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## What's New in v16.1.0 (and v16.0.0)
+## What's New in v16.2.0 (and v16.1.0 / v16.0.0)
+
+- **Universal Any-Environment Binding (`--here`, `--workspace-only`, `--skills-dir`, `--rules-file`, `--mcp-config`, `integrate`):** Works in **any** agent runtime, container, cloud sandbox, or custom framework — not just the 24 pre-configured IDEs. Unknown hosts automatically install Universal `~/.agents/skills` + `~/AGENTS.md` **and** auto-activate the current project workspace when `AGENTS.md` is present; `--here --workspace-only` runs cleanly inside read-only/ephemeral `$HOME` containers; `--name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]` (plus `SEARCH_FIRST_SKILLS_DIR`) binds arbitrary custom folder layouts (100% byte-for-byte reversible via `undo --yes`); `doctor` & `status` never fail with `detected-agents: none`; and `search-first integrate [--format json|prompt|mcp]` (plus `mcp --print-config`) prints ready-to-wire system-prompt, MCP JSON, and SDK descriptors.
+- **Prose Rules → Verifiable Skill Contracts (`contract from-rules <RULES.md>`):** Deterministically converts existing English or Arabic prose production rules (`PRODUCTION_RULES.md`, `AGENTS.md`, release checklists — including pure-Arabic headings and negative clauses) into portable `SKILL.md` bundles with machine-checkable `yaml contract` blocks (preview-only by default; writes only when `--out-dir <dir> --yes` is explicitly approved).
+- **macOS/POSIX Symlinked Workspace Canonicalization (`canonicalWorkspacePath`):** Unifies symlinked/junction workspace paths (such as macOS `/var` → `/private/var`) across `projectDir`, `outcomes.jsonl`, `t2-state.json`, and `readVerificationEvents` Evidence Receipts.
 
 - **Deterministic `RED → GREEN` reproduction proof (`red_then_green`, `--require-red-green`):** Proves a bugfix test failed first (`RED`), workspace code mutated (`workspaceDigest`), and the same check now passes against the current workspace (`GREEN`) — rejecting vacuous tests, flaky retries without code edits, and stale post-edit results (`unverified`, exit `2`). Also suppresses false `tool_failure` JIT capsules when commands exit `0` while printing error keywords in stdout.
 - **HMAC-SHA256 audit sealing & `version-drift` doctor check (`audit-log --verify`, `doctor`):** Seals every `audit-events.jsonl` entry with a per-directory `0o600` `audit.key` (`_sig`), refusing hand-edited (`fail`) or unsigned (`unverified`) audit records, and flags outdated installed agent bundles in `search-first doctor`.
@@ -147,15 +151,22 @@ See [SECURITY.md](./SECURITY.md) for the full enforced vs. instructed breakdown,
 ## Install
 
 ```bash
-# Preview first — never moves or edits your skills
+# 1. Auto-detect known IDEs OR install Universal ~/.agents/skills + ~/AGENTS.md (+ active workspace if AGENTS.md exists)
 npx search-first-agent up --dry-run
 npx search-first-agent up
 
-# Or from source
-git clone https://github.com/TITNsenpai/search-first.git
-cd search-first
-node ./bin/search-first.mjs up --dry-run
-npm run up
+# 2. Container / Cloud / Workspace-only agent (zero writes to $HOME)
+npx search-first-agent up --here --workspace-only
+
+# 3. Custom / In-House / Proprietary agent (bind ANY skills folder, rules file & optional MCP JSON)
+npx search-first-agent up --name my-agent --skills-dir ./skills --rules-file ./PRODUCTION_RULES.md --mcp-config ./mcp.json
+
+# 4. API / Framework / SDK agent (print system prompt <=200 tok, universal MCP JSON, or full self-wiring JSON)
+npx search-first-agent integrate --format json
+
+# 5. Convert existing prose production rules (English or Arabic) into verifiable SKILL.md contracts (preview first!)
+npx search-first-agent contract from-rules ./PRODUCTION_RULES.md
+npx search-first-agent contract from-rules ./PRODUCTION_RULES.md --out-dir ./.agents/skills --yes
 ```
 
 `up` performs a **read-only** audit, installs the right Tier A/B/C adapter (unknown homes receive `generic-tier-c`), records pre-install byte snapshots in `.search-first-install.json`, builds the index, and runs `doctor`. `search-first undo --yes` restores touched files **byte-for-byte**. `vault` and `merge` are separate opt-in commands requiring `--yes`.

@@ -20,10 +20,25 @@ import {
 } from "../src/clarifier.mjs";
 import { detectWorkspaceContext } from "../src/context.mjs";
 import { loadLearnedRules, loadUsageMemory, learnFromMiss, recordSkillUsage, recordSkillPenalty } from "../src/memory.mjs";
-import { AGENT_CAPABILITY_TIERS, detectAgents, installAll, uninstallAll, initProject } from "../src/installer.mjs";
+import {
+  AGENT_CAPABILITY_TIERS,
+  buildCustomAdapterSpec,
+  buildIntegrationDescriptor,
+  detectAgents,
+  installAll,
+  uninstallAll,
+  initProject
+} from "../src/installer.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { auditAllSkills, auditGlobalRules } from "../src/auditor.mjs";
-import { lintSkillContracts, verifySkillContract, parseSkillContract, arbitrateConflicts, draftSkillContract } from "../src/contracts.mjs";
+import {
+  lintSkillContracts,
+  verifySkillContract,
+  parseSkillContract,
+  arbitrateConflicts,
+  draftSkillContract,
+  convertProseRulesToSkillContracts
+} from "../src/contracts.mjs";
 import { evaluateJitEvent } from "../src/jit.mjs";
 import {
   recordOutcomeEvent,
@@ -33,7 +48,7 @@ import {
   loadFeedbackEvalCases
 } from "../src/outcomes.mjs";
 import { startMcpStdioServer, resolveDataPaths, createMcpHandler } from "../src/mcp_server.mjs";
-import { resolveSkillFile, extractSkillCore } from "../src/recall.mjs";
+import { resolveSkillFile, extractSkillCore, splitEnvSkillDirs } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, SEARCH_FIRST_VERSION, SEARCH_FIRST_SHORT_VERSION } from "../src/capsule.mjs";
 import { computeRoi, formatRoiMarkdown } from "../src/roi.mjs";
 import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault } from "../src/vault.mjs";
@@ -92,7 +107,7 @@ if (["read", "get", "search", "verify-contract", "verify-evidence", "run"].inclu
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const REPO_HOOK_DIR = path.join(REPO_ROOT, "skills", "search-first", "hook");
-const LIVE_HOOK_DIR = resolveDataPaths({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir });
+const LIVE_HOOK_DIR = resolveDataPaths({ homeDir: ACTIVE_HOME, cwd: process.cwd(), dataDir: explicitDataDir });
 const HOOK_DIR = explicitDataDir || (fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : path.join(ACTIVE_HOME, ".search-first"));
 const RULES_PATH = fs.existsSync(path.join(HOOK_DIR, "skill-rules.json"))
   ? path.join(HOOK_DIR, "skill-rules.json")
@@ -236,9 +251,14 @@ function resolveDefaultVaultAgent() {
 if (!cmd || cmd === "--help" || cmd === "-h") {
   console.log(`search-first v${SEARCH_FIRST_VERSION} — Execution-Assurance Layer for Skills (Contracts, JIT Capsules, Verification & L2 Vault)
 
-Quickest Start (One Command):
-  search-first up [--agent <id>] [--dry-run]   Preview, install, index and check selected agents (default: auto-detect)
-                                         Repeat --agent to select multiple targets, e.g. --agent codex --agent cursor
+Quickest Start (Works in ANY Environment — IDE, Custom Agent, Container, or SDK):
+  search-first up [--here] [--workspace-only] [--agent <id>] [--dry-run]
+                                         Auto-detects known hosts OR configures Universal ~/.agents/skills + ~/AGENTS.md
+                                         Custom agent? Pass --name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]
+  search-first integrate [--format json|prompt|mcp]
+                                         Print ready-to-wire system prompt (<=200 tok), universal MCP JSON, & SDK endpoints
+  search-first contract from-rules <RULES.md> [--out-dir .agents/skills --yes]
+                                         Convert prose production rules (EN/AR) into verifiable SKILL.md contracts (preview by default)
   search-first search "<keywords>"       CLI capability scout (--session <id>, --role "<q>" repeatable, --mode auto|scout|direct, --kind all|skill|plugin|mcp, --skill-kind planning|execution, --profile <name>, --limit N)
   search-first read <id|path>...         --section auto|capsule|core|verification|full --budget N --session ID --json --known-key KEY
   search-first search "..." --lean       Minimal shortlist with confidence and possible gaps
@@ -309,25 +329,62 @@ Commands:
   process.exit(0);
 }
 
-function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = false, onlyAgents = null } = {}) {
+function runSyncAndPropagate({
+  homeDir = ACTIVE_HOME,
+  cwd = process.cwd(),
+  fallbackUnknownToTierC = false,
+  onlyAgents = null,
+  includeInstalled = true,
+  includeWorkspace = false,
+  workspaceOnly = false,
+  customAdapters = []
+} = {}) {
   const targetHookDirs = [];
   if (explicitDataDir || (!onlyAgents && cmd === "sync")) {
     targetHookDirs.push(HOOK_DIR);
   }
   const seenSkillDirs = new Set();
   const targetAgentList = [];
-  for (const agent of detectAgents(homeDir, { fallbackUnknownToTierC, onlyAgents })) {
+  for (const agent of detectAgents(homeDir, {
+    fallbackUnknownToTierC,
+    onlyAgents,
+    includeInstalled,
+    cwd,
+    includeWorkspace,
+    workspaceOnly,
+    customAdapters
+  })) {
     const installedSkillDir = path.join(agent.skillsDir, "search-first");
     if (!seenSkillDirs.has(installedSkillDir) && fs.existsSync(installedSkillDir)) {
       seenSkillDirs.add(installedSkillDir);
       const hDir = path.join(installedSkillDir, "hook");
       targetHookDirs.push(hDir);
-      targetAgentList.push({ id: agent.id, hookDir: hDir });
+      targetAgentList.push({ id: agent.id, hookDir: hDir, isWorkspace: Boolean(agent.isWorkspace) });
     }
   }
   const writeCachePaths = [...new Set(targetHookDirs)].map((d) => path.join(d, "skill-scan-cache.json"));
   const readCachePath = writeCachePaths.find((p) => fs.existsSync(p)) || null;
-  const index = scanCapabilities({ homeDir, includeWorkspace: false, cachePath: readCachePath, writeCachePaths });
+  const extraDirs = customAdapters.map((c) => c.skillsDir).filter(Boolean);
+  let index = scanCapabilities({
+    homeDir,
+    cwd,
+    extraDirs,
+    includeWorkspace: false,
+    cachePath: readCachePath,
+    writeCachePaths
+  });
+  // In --workspace-only containers with an empty $HOME, index search-first's own skill bundle
+  // without indexing untrusted workspace .agents/skills/* (which require `search-first trust`).
+  if (index.docCount === 0 && fs.existsSync(path.join(REPO_ROOT, "skills", "search-first", "SKILL.md"))) {
+    index = scanCapabilities({
+      homeDir,
+      cwd,
+      extraDirs: [...extraDirs, path.join(REPO_ROOT, "skills")],
+      includeWorkspace: false,
+      cachePath: readCachePath,
+      writeCachePaths
+    });
+  }
   const fastPaths = buildFastPathMap(index, { homeDir });
   const { cacheStats: _omitCacheStats, ...persistedIndex } = index;
   void _omitCacheStats;
@@ -350,23 +407,82 @@ function runSyncAndPropagate({ homeDir = ACTIVE_HOME, fallbackUnknownToTierC = f
   return { index: persistedIndex, kb, fastKb };
 }
 
-function parseAgentTargets() {
+function parseInstallOptions() {
   const valid = ["A", "B", "C"].flatMap((tier) => AGENT_CAPABILITY_TIERS[tier].agents);
   const selected = new Set();
+  let includeWorkspace = false;
+  let workspaceOnly = false;
+  let noFallback = false;
+  let customName = "";
+  let customSkillsDir = process.env.SEARCH_FIRST_SKILLS_DIR || "";
+  let customRulesFile = process.env.SEARCH_FIRST_RULES_FILE || "";
+  let customMcpConfig = process.env.SEARCH_FIRST_MCP_CONFIG || "";
+  let hasExplicitCustom = Boolean(customRulesFile || customMcpConfig);
+
+  const takeValue = (idx, flagLabel, inlinePrefix) => {
+    const tok = args[idx];
+    const isInline = inlinePrefix && tok.startsWith(inlinePrefix);
+    const val = isInline ? tok.slice(inlinePrefix.length).trim() : (args[idx + 1] || "").trim();
+    if (!val || (!isInline && val.startsWith("--"))) {
+      console.error(`Error: ${flagLabel} requires a value.`);
+      process.exit(1);
+    }
+    return { val, next: isInline ? idx : idx + 1 };
+  };
+
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
     if (["--yes", "--dry-run", "--preview", "--fallback-tier-c"].includes(flag)) continue;
-    const id = flag === "--agent" ? args[++i] : flag.startsWith("--agent=") ? flag.slice(8) : null;
-    if (!valid.includes(id)) {
-      console.error(`Invalid target or option "${id || flag}". Use --agent with one of: ${valid.join(", ")}`);
+    if (flag === "--no-fallback") { noFallback = true; continue; }
+    if (flag === "--here" || flag === "--workspace") { includeWorkspace = true; continue; }
+    if (flag === "--workspace-only") { includeWorkspace = true; workspaceOnly = true; continue; }
+    if (flag === "--name" || flag.startsWith("--name=")) {
+      const r = takeValue(i, "--name", "--name="); customName = r.val; i = r.next; hasExplicitCustom = true; continue;
+    }
+    if (flag === "--skills-dir" || flag.startsWith("--skills-dir=")) {
+      const r = takeValue(i, "--skills-dir", "--skills-dir="); customSkillsDir = r.val; i = r.next; hasExplicitCustom = true; continue;
+    }
+    if (flag === "--rules-file" || flag.startsWith("--rules-file=")) {
+      const r = takeValue(i, "--rules-file", "--rules-file="); customRulesFile = r.val; i = r.next; hasExplicitCustom = true; continue;
+    }
+    if (flag === "--mcp-config" || flag.startsWith("--mcp-config=")) {
+      const r = takeValue(i, "--mcp-config", "--mcp-config="); customMcpConfig = r.val; i = r.next; hasExplicitCustom = true; continue;
+    }
+    const id = flag === "--agent" ? (args[++i] || "") : flag.startsWith("--agent=") ? flag.slice(8) : null;
+    if (!id || id.startsWith("--") || !valid.includes(id)) {
+      console.error(
+        `Invalid target or option "${id || flag}". Use --agent <id>, --here [--workspace-only], or --name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>].`
+      );
       process.exit(1);
     }
     selected.add(id);
   }
-  return selected.size ? [...selected] : null;
+  const customSkillParts = splitEnvSkillDirs(customSkillsDir);
+  const customAdapters = hasExplicitCustom
+    ? [
+        buildCustomAdapterSpec({
+          name: customName || "custom-agent",
+          skillsDir: customSkillParts[0] || null,
+          rulesFile: customRulesFile || null,
+          mcpJson: customMcpConfig || null,
+          homeDir: ACTIVE_HOME,
+          cwd: process.cwd()
+        })
+      ]
+    : [];
+  return {
+    onlyAgents: selected.size ? [...selected] : null,
+    includeWorkspace,
+    workspaceOnly,
+    noFallback,
+    customAdapters
+  };
 }
 
-const onlyAgents = ["up", "install", "doctor"].includes(cmd) ? parseAgentTargets() : null;
+const installOpts = ["up", "install", "doctor"].includes(cmd)
+  ? parseInstallOptions()
+  : { onlyAgents: null, includeWorkspace: false, workspaceOnly: false, noFallback: false, customAdapters: [] };
+const onlyAgents = installOpts.onlyAgents;
 
 if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"].includes(cmd) || (cmd === "eval" && args.includes("--offline"))) {
   try {
@@ -378,13 +494,18 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   }
 } else if (cmd === "up") {
   const dryRun = args.includes("--dry-run") || args.includes("--preview");
+  const useFallback = !installOpts.noFallback;
   console.log("1/4 Previewing installation plan (read-only; user skills are never moved or edited)...");
   const preview = installAll({
     repoRoot: REPO_ROOT,
     homeDir: ACTIVE_HOME,
+    cwd: process.cwd(),
     dryRun: true,
     onlyAgents,
-    fallbackUnknownToTierC: true
+    fallbackUnknownToTierC: useFallback,
+    includeWorkspace: installOpts.includeWorkspace,
+    workspaceOnly: installOpts.workspaceOnly,
+    customAdapters: installOpts.customAdapters
   });
   const tierLabels = (preview.agentDetails || []).map((a) => `${a.id} (Tier ${a.tier})`).join(", ") || "none";
   console.log(`    Detected targets: ${tierLabels}`);
@@ -396,7 +517,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   }
 
   console.log("2/4 Auditing SKILL.md frontmatters & global rules (read-only — never mutates user skills)...");
-  const audit = auditAllSkills({ homeDir: ACTIVE_HOME, fix: false });
+  const audit = auditAllSkills({ homeDir: ACTIVE_HOME, cwd: process.cwd(), fix: false });
   const ruleAudit = auditGlobalRules({ homeDir: ACTIVE_HOME, fix: false });
   console.log(
     `    Scanned ${audit.totalScanned} skills (broken=${audit.remainingBrokenCount}) | global-rule leaks=${ruleAudit.issueCount} (~${ruleAudit.savedTokensPerTurn} tok/turn)`
@@ -409,15 +530,35 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   const inst = installAll({
     repoRoot: REPO_ROOT,
     homeDir: ACTIVE_HOME,
+    cwd: process.cwd(),
     onlyAgents,
-    fallbackUnknownToTierC: true
+    fallbackUnknownToTierC: useFallback,
+    includeWorkspace: installOpts.includeWorkspace,
+    workspaceOnly: installOpts.workspaceOnly,
+    customAdapters: installOpts.customAdapters
   });
   console.log(`    Agents configured: ${inst.agents.join(", ") || "none"}`);
-  const { index, kb } = runSyncAndPropagate({ homeDir: ACTIVE_HOME, fallbackUnknownToTierC: true, onlyAgents });
+  const { index, kb } = runSyncAndPropagate({
+    homeDir: ACTIVE_HOME,
+    cwd: process.cwd(),
+    fallbackUnknownToTierC: useFallback,
+    onlyAgents,
+    includeInstalled: true,
+    includeWorkspace: installOpts.includeWorkspace || inst.agents.includes("workspace"),
+    workspaceOnly: installOpts.workspaceOnly,
+    customAdapters: installOpts.customAdapters
+  });
 
   console.log("4/4 Running health diagnostics & token profiler...");
-  const docDataDir = resolveDataPaths({ homeDir: ACTIVE_HOME, dataDir: explicitDataDir });
-  const doc = runDoctor({ homeDir: ACTIVE_HOME, dataDir: onlyAgents ? explicitDataDir : docDataDir, onlyAgents });
+  const docDataDir = resolveDataPaths({ homeDir: ACTIVE_HOME, cwd: process.cwd(), dataDir: explicitDataDir });
+  const doc = runDoctor({
+    homeDir: ACTIVE_HOME,
+    cwd: process.cwd(),
+    dataDir: onlyAgents || installOpts.customAdapters.length > 0 ? explicitDataDir : docDataDir,
+    onlyAgents,
+    workspaceOnly: installOpts.workspaceOnly,
+    customAdapters: installOpts.customAdapters
+  });
   for (const c of doc.checks) {
     console.log(`    ${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
   }
@@ -435,7 +576,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   }
   console.log("\nSummary:", JSON.stringify({ ...tp, rows: undefined }, null, 2));
 } else if (cmd === "status") {
-  const agents = detectAgents(ACTIVE_HOME).map((a) => a.id);
+  const agents = detectAgents(ACTIVE_HOME, { includeInstalled: true, cwd: process.cwd() }).map((a) => a.id);
   const idxExists = fs.existsSync(INDEX_PATH);
   const idx = idxExists ? loadJsonSafe(INDEX_PATH) : null;
   const kb = idxExists ? (fs.statSync(INDEX_PATH).size / 1024).toFixed(1) : "0";
@@ -587,20 +728,39 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   );
   process.exit(totalPassed === totalCases ? 0 : 1);
 } else if (cmd === "doctor") {
-  const report = runDoctor({ homeDir: ACTIVE_HOME, onlyAgents, dataDir: explicitDataDir || (!onlyAgents && fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : undefined) });
+  const report = runDoctor({
+    homeDir: ACTIVE_HOME,
+    cwd: process.cwd(),
+    onlyAgents,
+    workspaceOnly: installOpts.workspaceOnly,
+    customAdapters: installOpts.customAdapters,
+    dataDir: explicitDataDir || (!onlyAgents && !installOpts.workspaceOnly && installOpts.customAdapters.length === 0 && fs.existsSync(LIVE_HOOK_DIR) ? LIVE_HOOK_DIR : undefined)
+  });
   for (const c of report.checks) {
     console.log(`${c.ok ? "OK  " : "WARN"} | ${c.name.padEnd(24)} | ${c.detail}`);
   }
   process.exit(report.healthy ? 0 : 1);
 } else if (cmd === "install") {
   const dryRun = args.includes("--dry-run") || args.includes("--preview");
-  const fallbackTierC = args.includes("--fallback-tier-c");
-  const out = installAll({ repoRoot: REPO_ROOT, homeDir: ACTIVE_HOME, dryRun, onlyAgents, fallbackUnknownToTierC: fallbackTierC });
+  const fallbackTierC = !installOpts.noFallback;
+  const out = installAll({
+    repoRoot: REPO_ROOT,
+    homeDir: ACTIVE_HOME,
+    cwd: process.cwd(),
+    dryRun,
+    onlyAgents,
+    fallbackUnknownToTierC: fallbackTierC,
+    includeWorkspace: installOpts.includeWorkspace,
+    workspaceOnly: installOpts.workspaceOnly,
+    customAdapters: installOpts.customAdapters
+  });
   console.log(`${dryRun ? "[DRY RUN] " : ""}Detected agents: ${out.agents.join(", ") || "none"}`);
   for (const a of out.actions) console.log("  " + a);
 } else if (cmd === "uninstall") {
   const dryRun = args.includes("--dry-run");
-  const out = uninstallAll({ homeDir: ACTIVE_HOME, dryRun, exactRestoreNewFiles: args.includes("--exact") });
+  const wsOnly = args.includes("--workspace-only");
+  const includeWs = wsOnly || args.includes("--here") || args.includes("--workspace");
+  const out = uninstallAll({ homeDir: ACTIVE_HOME, cwd: process.cwd(), includeWorkspace: includeWs, workspaceOnly: wsOnly, dryRun, exactRestoreNewFiles: args.includes("--exact") });
   console.log(`${dryRun ? "[DRY RUN] " : ""}Cleaned agents: ${out.agents.join(", ") || "none"}`);
   for (const a of out.actions) console.log("  " + a);
 } else if (cmd === "miss") {
@@ -626,7 +786,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   if (wrongPick) {
     recordOutcomeEvent(OUTCOMES_PATH, { cwd: process.cwd(), skillId: wrongPick, outcome: "correction", correctedTo: expected, source: "cli-miss" });
   }
-  for (const agent of detectAgents()) {
+  for (const agent of detectAgents(ACTIVE_HOME, { includeInstalled: true, cwd: process.cwd() })) {
     const installedHookDir = path.join(agent.skillsDir, "search-first", "hook");
     if (fs.existsSync(installedHookDir)) {
       learnFromMiss(path.join(installedHookDir, "learned-rules.json"), rawPrompt, expected);
@@ -653,7 +813,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     process.exit(1);
   }
   const rec = recordSkillPenalty(USAGE_PATH, skillId);
-  for (const agent of detectAgents()) {
+  for (const agent of detectAgents(ACTIVE_HOME, { includeInstalled: true, cwd: process.cwd() })) {
     const installedHookDir = path.join(agent.skillsDir, "search-first", "hook");
     if (fs.existsSync(installedHookDir)) {
       recordSkillPenalty(path.join(installedHookDir, "usage-memory.json"), skillId);
@@ -685,7 +845,46 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   }
   process.exit(report.remainingBrokenCount === 0 ? 0 : 1);
 } else if (cmd === "mcp") {
-  startMcpStdioServer({ homeDir: ACTIVE_HOME, dataDir: HOOK_DIR });
+  if (args.includes("--print-config")) {
+    const desc = buildIntegrationDescriptor({ repoRoot: REPO_ROOT, homeDir: ACTIVE_HOME, cwd: process.cwd(), dataDir: HOOK_DIR });
+    console.log(JSON.stringify(desc.mcpServer.mcpServersJson, null, 2));
+  } else {
+    startMcpStdioServer({ homeDir: ACTIVE_HOME, dataDir: HOOK_DIR });
+  }
+} else if (cmd === "integrate") {
+  const fmtIdx = args.indexOf("--format");
+  const nameIdx = args.indexOf("--name");
+  const format = args.includes("--json")
+    ? "json"
+    : fmtIdx >= 0 && args[fmtIdx + 1]
+      ? args[fmtIdx + 1].toLowerCase()
+      : "all";
+  const serverName = nameIdx >= 0 && args[nameIdx + 1] ? args[nameIdx + 1] : "search-first";
+  const desc = buildIntegrationDescriptor({
+    repoRoot: REPO_ROOT,
+    homeDir: ACTIVE_HOME,
+    cwd: process.cwd(),
+    dataDir: HOOK_DIR,
+    serverName
+  });
+  if (format === "prompt") {
+    console.log(desc.standingRuleSnippet);
+  } else if (format === "mcp") {
+    console.log(JSON.stringify(desc.mcpServer.mcpServersJson, null, 2));
+  } else if (format === "json") {
+    console.log(JSON.stringify(desc, null, 2));
+  } else {
+    console.log(`# search-first v${desc.version} — Universal Environment Integration`);
+    console.log(`Active environments: ${desc.detectedEnvironments.map((e) => `${e.id}(${e.tier})`).join(", ") || "universal-cli(D)"}`);
+    console.log(`\n## 1. System Prompt Snippet (${desc.standingRuleTokens} tokens — paste into ANY agent instructions):`);
+    console.log(desc.standingRuleSnippet);
+    console.log("\n## 2. Universal MCP Stdio Config (for ANY MCP client):");
+    console.log(JSON.stringify(desc.mcpServer.mcpServersJson, null, 2));
+    console.log("\n## 3. Bind Any Custom Folder Layout:");
+    console.log(`  ${desc.commands.customEnvironmentBind}`);
+    console.log(`  ${desc.commands.workspaceOnlyInstall}`);
+    console.log(`  ${desc.commands.convertProseRulesToContracts}`);
+  }
 } else if (cmd === "dedup") {
   const minIdx = args.indexOf("--min-size");
   const minClusterSize = minIdx >= 0 ? Math.max(2, Number(args[minIdx + 1]) || 3) : 3;
@@ -731,14 +930,18 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
 } else if (cmd === "undo") {
   // One command that reverses everything search-first changed: merged suites -> vault -> hooks/installs.
   const dry = !args.includes("--yes");
-  const m = restoreMergedClusters({ homeDir: ACTIVE_HOME, dryRun: dry });
+  const wsOnly = args.includes("--workspace-only");
+  const includeWs = wsOnly || args.includes("--here") || args.includes("--workspace");
+  const m = wsOnly ? { restoredClusters: 0, restoredSkills: 0 } : restoreMergedClusters({ homeDir: ACTIVE_HOME, dryRun: dry });
   let vSkills = 0, vFm = 0;
-  for (const ag of ["antigravity", "claude-code", "cursor"]) {
-    const v = restoreVault({ homeDir: ACTIVE_HOME, agent: ag, dryRun: dry });
-    vSkills += v.restoredSkillsCount;
-    vFm += v.restoredFrontmattersCount;
+  if (!wsOnly) {
+    for (const ag of ["antigravity", "claude-code", "cursor"]) {
+      const v = restoreVault({ homeDir: ACTIVE_HOME, agent: ag, dryRun: dry });
+      vSkills += v.restoredSkillsCount;
+      vFm += v.restoredFrontmattersCount;
+    }
   }
-  const u = uninstallAll({ homeDir: ACTIVE_HOME, dryRun: dry, exactRestoreNewFiles: true });
+  const u = uninstallAll({ homeDir: ACTIVE_HOME, cwd: process.cwd(), includeWorkspace: includeWs, workspaceOnly: wsOnly, dryRun: dry, exactRestoreNewFiles: true });
   console.log(`${dry ? "[PREVIEW - nothing changed; add --yes to apply] " : ""}undo: merged suites restored=${m.restoredClusters} (${m.restoredSkills} skills) | vaulted skills restored=${vSkills} | frontmatters restored=${vFm} | agents cleaned=${u.agents.join(", ") || "none"}`);
 } else if (cmd === "search") {
   const sessionIdx = args.indexOf("--session");
@@ -1037,8 +1240,81 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     }
     process.exit(draft.validation.valid ? 0 : 1);
   }
+  if (sub === "from-rules") {
+    let jsonFlag = false;
+    let yesFlag = false;
+    let dryFlag = false;
+    let singleFlag = false;
+    let outDirOpt = "";
+    let prefixOpt = "";
+    let rulesRef = "";
+    for (let i = 1; i < args.length; i++) {
+      const tok = args[i];
+      if (tok === "--json") { jsonFlag = true; continue; }
+      if (tok === "--yes") { yesFlag = true; continue; }
+      if (tok === "--dry-run") { dryFlag = true; continue; }
+      if (tok === "--single") { singleFlag = true; continue; }
+      if (tok === "--out-dir" || tok.startsWith("--out-dir=")) {
+        const inline = tok.startsWith("--out-dir=");
+        const val = inline ? tok.slice(10).trim() : (args[++i] || "").trim();
+        if (!val || (!inline && val.startsWith("--"))) {
+          console.error("Error: --out-dir requires a directory path.");
+          process.exit(1);
+        }
+        outDirOpt = val;
+        continue;
+      }
+      if (tok === "--prefix" || tok.startsWith("--prefix=")) {
+        const inline = tok.startsWith("--prefix=");
+        const val = inline ? tok.slice(9).trim() : (args[++i] || "").trim();
+        if (!val || (!inline && val.startsWith("--"))) {
+          console.error("Error: --prefix requires a slug prefix.");
+          process.exit(1);
+        }
+        prefixOpt = val;
+        continue;
+      }
+      if (tok.startsWith("--")) {
+        console.error(`Error: Unknown option "${tok}" for 'contract from-rules'.`);
+        process.exit(1);
+      }
+      if (!rulesRef) rulesRef = tok;
+    }
+    const shouldWrite = yesFlag && !dryFlag;
+    if (!rulesRef) {
+      console.error("Usage: search-first contract from-rules <RULES.md> [--out-dir <skills-dir> --yes] [--single] [--prefix <slug>] [--json]");
+      process.exit(1);
+    }
+    const absRules = path.resolve(rulesRef);
+    if (!fs.existsSync(absRules) || !fs.statSync(absRules).isFile()) {
+      console.error(`Rules file "${rulesRef}" not found.`);
+      process.exit(1);
+    }
+    const rawMd = fs.readFileSync(absRules, "utf8");
+    const effectiveOutDir = outDirOpt ? path.resolve(outDirOpt) : shouldWrite ? path.join(process.cwd(), ".agents", "skills") : null;
+    const conv = convertProseRulesToSkillContracts(rawMd, {
+      filePath: absRules,
+      prefix: prefixOpt,
+      single: singleFlag,
+      outDir: effectiveOutDir,
+      write: shouldWrite
+    });
+    if (jsonFlag) {
+      console.log(JSON.stringify(conv, null, 2));
+    } else {
+      console.log(
+        `# Rules -> Contracts (${conv.skills.length} skill(s)) [${conv.written ? `WRITTEN to ${conv.outDir}` : "PREVIEW ONLY — pass --out-dir <dir> --yes to write"}]`
+      );
+      for (const s of conv.skills) {
+        console.log(`\n## Skill: ${s.skillId} (valid=${s.validation.valid})`);
+        if (s.targetFile) console.log(`Target: ${s.targetFile}`);
+        console.log(s.yamlBlock);
+      }
+    }
+    process.exit(conv.skills.every((s) => s.validation.valid) ? 0 : 1);
+  }
   if (sub !== "lint") {
-    console.error(`Unknown contract subcommand: ${sub} (expected: lint | draft)`);
+    console.error(`Unknown contract subcommand: ${sub} (expected: lint | draft | from-rules)`);
     process.exit(1);
   }
   const strict = args.includes("--strict");
@@ -1078,7 +1354,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
       process.exit(1);
     }
     const entry = issueExactCallApproval(APPROVALS_PATH, { toolName, argsOrCommand: command, ttlMs });
-    for (const agent of detectAgents()) {
+    for (const agent of detectAgents(ACTIVE_HOME, { includeInstalled: true, cwd: process.cwd() })) {
       const hDir = path.join(agent.skillsDir, "search-first", "hook");
       if (fs.existsSync(hDir)) {
         const target = path.join(hDir, "approvals.json");
@@ -1559,14 +1835,14 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     console.log(JSON.stringify({ cwd: process.cwd(), trusted: isWorkspaceTrusted(TRUST_PATH, process.cwd()) }, null, 2));
   } else if (revoke) {
     const out = untrustWorkspace(TRUST_PATH, process.cwd());
-    for (const agent of detectAgents(ACTIVE_HOME)) {
+    for (const agent of detectAgents(ACTIVE_HOME, { includeInstalled: true, cwd: process.cwd() })) {
       const hDir = path.join(agent.skillsDir, "search-first", "hook");
       if (fs.existsSync(hDir)) untrustWorkspace(path.join(hDir, "trusted-workspaces.json"), process.cwd());
     }
     console.log(`Revoked workspace skill trust for ${process.cwd()} (removed=${out.removed})`);
   } else {
     const out = trustWorkspace(TRUST_PATH, process.cwd());
-    for (const agent of detectAgents(ACTIVE_HOME)) {
+    for (const agent of detectAgents(ACTIVE_HOME, { includeInstalled: true, cwd: process.cwd() })) {
       const hDir = path.join(agent.skillsDir, "search-first", "hook");
       if (fs.existsSync(hDir)) trustWorkspace(path.join(hDir, "trusted-workspaces.json"), process.cwd());
     }

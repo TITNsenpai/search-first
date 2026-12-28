@@ -62,7 +62,53 @@ export function expandHomePath(p, homeDir = os.homedir()) {
   return decoded;
 }
 
+export function splitEnvSkillDirs(rawValue) {
+  const raw = String(rawValue || "").trim();
+  if (!raw) return [];
+  const re = process.platform === "win32" ? /[;,]/ : /[:;,]/;
+  return raw.split(re).map((s) => s.trim()).filter(Boolean);
+}
+
+export function discoverDynamicSkillDirs(homeDir = os.homedir()) {
+  const dirs = [];
+  const seen = new Set();
+  const pushDir = (rawDir) => {
+    const trimmed = String(rawDir || "").trim();
+    if (!trimmed) return;
+    const expanded = expandHomePath(trimmed, homeDir);
+    const abs = path.resolve(expanded);
+    const key = process.platform === "win32" ? abs.toLowerCase() : abs;
+    if (seen.has(key)) return;
+    seen.add(key);
+    dirs.push(abs);
+  };
+
+  for (const part of splitEnvSkillDirs(process.env.SEARCH_FIRST_SKILLS_DIR)) {
+    pushDir(part);
+  }
+  if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {
+    pushDir(process.env.NOCA_SKILLS_DIR);
+  }
+  if (homeDir) {
+    const manifestPath = path.join(homeDir, ".search-first-install.json");
+    if (fs.existsSync(manifestPath)) {
+      try {
+        const man = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        if (Array.isArray(man?.installedAgents)) {
+          for (const ag of man.installedAgents) {
+            if (ag?.skillsDir && !ag.isWorkspace) pushDir(ag.skillsDir);
+          }
+        }
+      } catch {
+        // ignore malformed manifest
+      }
+    }
+  }
+  return dirs;
+}
+
 export function getAllowedSkillRoots(homeDir = os.homedir(), cwd = process.cwd(), extraRoots = []) {
+  const dynamicDirs = discoverDynamicSkillDirs(homeDir);
   const roots = [
     path.join(homeDir, ".gemini", "config", "skills"),
     path.join(homeDir, ".gemini", "config", "skill-vault"),
@@ -83,11 +129,9 @@ export function getAllowedSkillRoots(homeDir = os.homedir(), cwd = process.cwd()
     path.join(homeDir, ".aider-desk", "skills"),
     path.join(homeDir, ".openclaw", "skills"),
     path.join(homeDir, ".noca-agent", "skills"),
+    ...dynamicDirs,
     ...extraRoots
   ];
-  if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {
-    roots.push(path.resolve(process.env.NOCA_SKILLS_DIR.trim()));
-  }
   if (cwd) roots.push(path.join(cwd, ".agents", "skills"));
   return roots;
 }
@@ -160,9 +204,9 @@ export function resolveSkillFile(
           { file: path.join(homeDir, ".openclaw", "skills", cleanId, "SKILL.md"), roots: allowedRoots },
           { file: path.join(homeDir, ".noca-agent", "skills", cleanId, "SKILL.md"), roots: allowedRoots }
         );
-        if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {
+        for (const dynDir of [...discoverDynamicSkillDirs(homeDir), ...extraRoots]) {
           candidates.push({
-            file: path.join(path.resolve(process.env.NOCA_SKILLS_DIR.trim()), cleanId, "SKILL.md"),
+            file: path.join(path.resolve(dynDir), cleanId, "SKILL.md"),
             roots: allowedRoots
           });
         }

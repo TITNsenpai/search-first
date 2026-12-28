@@ -31,6 +31,7 @@ import {
 } from "./security.mjs";
 import { parseSkillContract } from "./contracts.mjs";
 import { SEARCH_FIRST_VERSION } from "./capsule.mjs";
+import { discoverDynamicSkillDirs } from "./recall.mjs";
 
 const SCAN_CACHE_SCHEMA = `sf-scan-cache-v1:${SEARCH_FIRST_VERSION}`;
 
@@ -464,8 +465,15 @@ export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { 
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".openclaw", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".noca-agent", "skills") }
   ];
-  if (process.env.NOCA_SKILLS_DIR && process.env.NOCA_SKILLS_DIR.trim()) {
-    roots.push({ kind: "skill", scope: "global", dir: path.resolve(process.env.NOCA_SKILLS_DIR.trim()) });
+  const seenKeys = new Set(
+    roots.map((r) => (process.platform === "win32" ? path.resolve(r.dir).toLowerCase() : path.resolve(r.dir)))
+  );
+  for (const dynDir of discoverDynamicSkillDirs(homeDir)) {
+    const k = process.platform === "win32" ? dynDir.toLowerCase() : dynDir;
+    if (!seenKeys.has(k)) {
+      seenKeys.add(k);
+      roots.push({ kind: "skill", scope: "global", dir: dynDir });
+    }
   }
   if (includeWorkspace && cwd) {
     roots.push({ kind: "skill", scope: "workspace", dir: path.join(cwd, ".agents", "skills") });
