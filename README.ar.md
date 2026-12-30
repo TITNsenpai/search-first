@@ -15,7 +15,7 @@
 
 <div dir="rtl">
 
-# search-first (v16.4.0)
+# search-first (v16.5.0)
 
 **طبقة ضمان تنفيذ المهارات (`execution-assurance layer for skills`)**: مهارات بعقود قابلة للتحقق الآلي، تُحقن في لحظة الحاجة ككبسولات مضغوطة (`capsule`)، وتُفحص عند الإنهاء، وتُرتَّب حسب النتائج المسجّلة — **بدون أي مكتبات خارجية (`0 dependencies`)**.
 
@@ -27,7 +27,7 @@
 
 الوكيل يصنّف ويسأل ويختار وينفّذ ويتحقّق. الإنسان يوافق على أي خطوة مدمّرة.
 
-## ما الذي أضافته v15.0.0 – v16.4.0
+## ما الذي أضافته v15.0.0 – v16.5.0
 
 | المرحلة | الميزة |
 | :--- | :--- |
@@ -44,6 +44,7 @@
 | **v16.2.0 — دعم شامل لأي بيئة أو وكيل مخصّص وتحويل القواعد النصية لعقود** | ربط أي بيئة خارج الـ 24 وكيل المعروفين: تثبيت Universal تلقائي (`~/.agents/skills` + `~/AGENTS.md`) مع تفعيل المشروع الحالي تلقائياً لو فيه `AGENTS.md`، وضع `--here --workspace-only` للحاويات والسحابة بدون لمس `$HOME`، ربط أي مسارات مخصصة عبر `--name <id> --skills-dir <dir> --rules-file <file> [--mcp-config <json>]` ومتغير `SEARCH_FIRST_SKILLS_DIR` (مع استرجاع بالبايت عبر `undo --yes` وعدم فشل `doctor` بـ `detected-agents: none`)، أمر `search-first integrate` لتوليد Prompt وMCP JSON لأي إطار عمل/SDK، وأمر `contract from-rules <RULES.md>` لتحويل قواعد الإنتاج المكتوبة نصياً (بالعربية أو الإنجليزية) إلى مهارات وعقود `SKILL.md` قابلة للتحقق الآلي (معاينة افتراضية بدون كتابة إلا بـ `--yes`) + توحيد مسارات الـ Symlinks على macOS (`canonicalWorkspacePath`). |
 | **v16.3.0 — فحوصات `engine` حقيقية وحفظ كل قواعد القسم في `contract from-rules`** | إلغاء سقف الـ 3 قواعد في `contract from-rules` (الافتراضي `--max-checks 25` حتى `100`) + إضافة `skill_read` تلقائياً، تحويل توجيهات الفحص الصريحة (`cmd:`/`matches:`/`not-matches:`/`file:`/`json:` ومفاتيح عربية `أمر:`/`نمط:`/`ملف:`/`مسار:` أو `[cmd: ... | matches: ...]` أو أوامر fenced مع `# matches:`) إلى فحوصات `engine` حقيقية تشمل `ffprobe` و`ffmpeg` و`jq` ومسارات نسبية آمنة مع بقاء القواعد الكلامية `attested` بأمانة، وخيار `--suggest-checks` لاقتراح قوالب `ffprobe`/`ebur128`/`WCAG`/`json` جاهزة بـ `<path>` دون تزييف أي فحص. |
 | **v16.4.0 — إصلاحات الملاحظات الواقعية (CI مستقل، مساعدة الأوامر، تحذير الميزانية، الفهرسة المتداخلة والعربية)** | جعل فحص `skill_read` المولّد من `from-rules` بقيمة `required: false` افتراضياً لتنجح بوابات CI المستقلة بـ `exit 0` (مع `--no-skill-read` و`--require-skill-read`) + تحذير واضح عند تخطي أوامر بدون `--run-commands` (`exit 2 = UNVERIFIABLE`)؛ دعم `<subcommand> --help` / `-h` و`help <subcommand>`؛ طباعة `WARN` بدل `OK` عند تجاوز ميزانية التوكنز في `doctor`؛ مزامنة نسخة `skill-rules.json` مع اختبار يمنع انجرافها وتحديث `SKILL.md`؛ فهرسة مجلدات المهارات المتداخلة (`depth 2`) والـ symlinks الآمنة بين الجذور العامة + توسيع الجذور وجسر العربية (المتاجر، الريلز، تقسيم العملاء). ملاحظة أمانة: اختبارات `PY1` و`RUST1` الاختيارية تتخطى تلقائياً عند غياب Python 3.9+ أو Cargo (مثلاً `v16.3.0` كانت `219/219` مع Cargo و`218 pass + 1 skipped` بدونه). |
+| **v16.5.0 — بروتوكول فهم الطلب أولاً، ثقة صادقة للنتائج الجزئية، فهرسة عميقة + `sync --diagnose`، متغيرات `--var` ومعرّفات `id:` ثابتة** | تحديث `SKILL.md` و`TIER_C_STANDING_RULE_SNIPPET` و`search_capabilities` ليحلّل الوكيل الطلب أولاً ويرسل كلمات مجال دقيقة بدل الاعتماد على قواميس كلمات؛ حذف حقن البراندات/الكلمات الملتبسة من `ARABIC_BRIDGE` (`shopify`/`woocommerce` من `متجر`، و`instagram`/`tiktok` من `ريلز`، و`تقسيم` المنفردة)؛ ربط `confidence()` بنسبة تغطية الكلمات (`partialMatch: true` وسقف `<= 40` عند تغطية `<60%`)؛ فهرسة متداخلة حتى عمق `3` (و`6` في مجلدات plugins متعددة الوكلاء + `~/.config/*/skills` + `skill.md` بالحروف الصغيرة + الـ symlinked categories الآمنة) مع أمر `search-first sync --diagnose [--json]` لكشف المجلدات المحجوبة واقتراح `--skills-dir`؛ دعم قوالب `{{var}}` و`--var key=value`/`--target <path>` المعزولة بالأمان والهاش في `verify-contract` ومعرّفات ثابتة `id:`/`معرف:` لا تتغيّر عند إعادة صياغة القاعدة. |
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)

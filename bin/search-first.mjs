@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * search-first v16.4.0 CLI
+ * search-first v16.5.0 CLI
  * Commands: up | undo | contract | verify-contract | verify-evidence | run | sandbox | workflow | project | usage | quality | costs | dashboard | t2 | prove | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
  */
 
@@ -353,9 +353,13 @@ Notes:
   - from-rules is preview-only unless --yes is passed (without --dry-run).
   - By default, skill-loaded (skill_read) is emitted with required: false so standalone/CI verify-contract --run-commands exits 0 when real checks pass.
   - Use --no-skill-read to omit skill_read entirely, or --require-skill-read for strict in-session gating.`,
-  "verify-contract": `Usage: search-first verify-contract <skill|path> [--session <id>] [--cwd <dir>] [--attest <checkId>=<evidence>] [--run-commands] [--sandbox [--input <file>]] [--json]
+  "verify-contract": `Usage: search-first verify-contract <skill|path> [--session <id>] [--cwd <dir>] [--var key=value] [--target <path>] [--attest <checkId>=<evidence>] [--run-commands] [--sandbox [--input <file>]] [--json]
 Verify a skill's machine-checkable contract against the workspace/evidence.
-Exit codes: 0 = pass, 1 = fail, 2 = unverifiable (e.g. skipped commands without --run-commands or missing attestation).`,
+Pass --var key=value (repeatable) or --target <path> for {{var}} contract templates.
+Exit codes: 0 = pass, 1 = fail, 2 = unverifiable (e.g. skipped commands without --run-commands, missing --var, or missing attestation).`,
+  sync: `Usage: search-first sync [--diagnose] [--json]
+Build macro-compressed Inverted Index across Skills, Plugins & MCPs.
+Pass --diagnose to inspect indexed, duplicate, unreadable, and blocked-symlink roots.`,
   "verify-evidence": `Usage: search-first verify-evidence [--require <ref>...] [--require-skill <id>...] [--require-command "<cmd>"...] [--require-red-green "<cmd>"...] [--skills <a,b>] [--cwd <dir>] [--session <id>] [--since-ms <ts>] [--attest <id>=<ev>] [--override-reason "..."] [--record <type>:<ref>:<ok>] [--run-commands] [--receipt] [--markdown] [--git-files]
 Verify task completion against recorded tool/command observations and loaded skill contracts.`,
   search: `Usage: search-first search "<keywords>" [--role "<q>"] [--lean] [--mode auto|scout|direct] [--kind all|skill|plugin|mcp] [--skill-kind planning|execution] [--profile <name>] [--limit N] [--session <id>]
@@ -408,7 +412,9 @@ function runSyncAndPropagate({
   includeInstalled = true,
   includeWorkspace = false,
   workspaceOnly = false,
-  customAdapters = []
+  customAdapters = [],
+  includeDiagnostics = false,
+  quiet = false
 } = {}) {
   const targetHookDirs = [];
   if (explicitDataDir || (!onlyAgents && cmd === "sync")) {
@@ -441,6 +447,7 @@ function runSyncAndPropagate({
     cwd,
     extraDirs,
     includeWorkspace: false,
+    includeDiagnostics,
     cachePath: readCachePath,
     writeCachePaths
   });
@@ -452,12 +459,13 @@ function runSyncAndPropagate({
       cwd,
       extraDirs: [...extraDirs, path.join(REPO_ROOT, "skills")],
       includeWorkspace: false,
+      includeDiagnostics,
       cachePath: readCachePath,
       writeCachePaths
     });
   }
   const fastPaths = buildFastPathMap(index, { homeDir });
-  const { cacheStats: _omitCacheStats, ...persistedIndex } = index;
+  const { cacheStats: _omitCacheStats, diagnostics: rawDiagnostics, ...persistedIndex } = index;
   void _omitCacheStats;
   const payload = JSON.stringify(persistedIndex);
   const fastPayload = JSON.stringify(fastPaths);
@@ -467,15 +475,19 @@ function runSyncAndPropagate({
   }
   const kb = (Buffer.byteLength(payload, "utf8") / 1024).toFixed(1);
   const fastKb = (Buffer.byteLength(fastPayload, "utf8") / 1024).toFixed(1);
-  console.log(
-    `Synced ${index.docCount} deduplicated capabilities (${JSON.stringify(index.countsByKind)}) into ${kb} KB + ${fastKb} KB fast-path map (avgDocLen=${index.avgDocLen})`
-  );
+  if (!quiet) {
+    console.log(
+      `Synced ${index.docCount} deduplicated capabilities (${JSON.stringify(index.countsByKind)}) into ${kb} KB + ${fastKb} KB fast-path map (avgDocLen=${index.avgDocLen})`
+    );
+  }
   for (const t of targetAgentList) {
     writeAtomicSecure(path.join(t.hookDir, "skill-index.json"), payload);
     writeAtomicSecure(path.join(t.hookDir, "skill-paths.json"), fastPayload);
-    console.log(`  -> [${t.id}] updated skill-index.json (${kb} KB) + skill-paths.json (${fastKb} KB)`);
+    if (!quiet) {
+      console.log(`  -> [${t.id}] updated skill-index.json (${kb} KB) + skill-paths.json (${fastKb} KB)`);
+    }
   }
-  return { index: persistedIndex, kb, fastKb };
+  return { index: persistedIndex, diagnostics: rawDiagnostics, kb, fastKb };
 }
 
 function parseInstallOptions() {
@@ -680,7 +692,34 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     )
   );
 } else if (cmd === "sync") {
-  runSyncAndPropagate();
+  if (args.includes("--diagnose")) {
+    const jsonFlag = args.includes("--json");
+    const { index: diagIdx, diagnostics } = runSyncAndPropagate({
+      includeDiagnostics: true,
+      quiet: jsonFlag
+    });
+    const diag = diagnostics || { roots: [], blockedTargetDirs: [], totals: {} };
+    if (jsonFlag) {
+      console.log(JSON.stringify({ docCount: diagIdx.docCount, countsByKind: diagIdx.countsByKind, diagnostics: diag }, null, 2));
+    } else {
+      console.log(`\nIndex diagnostics | unique=${diagIdx.docCount} | scanned=${diag.totals.indexed} | duplicates=${diag.totals.duplicates} | blockedSymlinks=${diag.totals.blockedSymlinks} | unreadable=${diag.totals.unreadable}`);
+      for (const r of diag.roots) {
+        console.log(`  ${r.scope.padEnd(7)} | idx=${String(r.indexed).padStart(4)} dup=${String(r.duplicates).padStart(4)} blk=${String(r.blockedSymlinks).padStart(3)} err=${String(r.unreadable).padStart(2)} | ${r.dir}`);
+      }
+      if (diag.blockedTargetDirs.length > 0) {
+        console.log("\nBlocked external symlink target dir(s):");
+        for (const bt of diag.blockedTargetDirs) {
+          console.log(`  (${bt.count}) ${bt.dir}`);
+          if (!bt.dir.startsWith("(")) {
+            console.log(`      -> Trust & index it: search-first up --skills-dir "${bt.dir}" (or set SEARCH_FIRST_SKILLS_DIR)`);
+          }
+        }
+      }
+      console.log("\nTip: if skills live in a custom folder outside standard roots, pass: search-first up --skills-dir <dir> or set SEARCH_FIRST_SKILLS_DIR.");
+    }
+  } else {
+    runSyncAndPropagate();
+  }
 } else if (cmd === "test") {
   const explain = args.includes("--explain");
   const jsonFlag = args.includes("--json");
@@ -1487,9 +1526,10 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   console.log(JSON.stringify(readAuditEvents(AUDIT_PATH, { limit, eventType }), null, 2));
 } else if (cmd === "verify-contract") {
   const sessionIdx = args.indexOf("--session");
-  const skillRef = args.find((a, i) => !a.startsWith("--") && (i === 0 || !["--cwd", "--attest", "--session", "--input"].includes(args[i - 1])));
+  const valueFlags = new Set(["--cwd", "--attest", "--session", "--input", "--var", "--target"]);
+  const skillRef = args.find((a, i) => !a.startsWith("--") && (i === 0 || !valueFlags.has(args[i - 1])));
   if (!skillRef) {
-    console.error('Usage: search-first verify-contract <skill|path> [--cwd <dir>] [--attest <checkId>=<evidence>] [--run-commands] [--json]');
+    console.error('Usage: search-first verify-contract <skill|path> [--cwd <dir>] [--var key=value] [--target <path>] [--attest <checkId>=<evidence>] [--run-commands] [--json]');
     process.exit(1);
   }
   const cwdIdx = args.indexOf("--cwd");
@@ -1497,11 +1537,28 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   const allowCommands = args.includes("--run-commands") || args.includes("--sandbox");
   const jsonFlag = args.includes("--json");
   const attestations = {};
+  const vars = {};
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--attest" && args[i + 1]) {
+    const tok = args[i];
+    if (tok === "--attest" && args[i + 1]) {
       const eq = args[i + 1].indexOf("=");
       if (eq > 0) attestations[args[i + 1].slice(0, eq)] = args[i + 1].slice(eq + 1);
       i++;
+    } else if (tok === "--var" || tok.startsWith("--var=")) {
+      const rawPair = tok.startsWith("--var=") ? tok.slice(6) : (args[++i] || "");
+      const eq = rawPair.indexOf("=");
+      if (eq <= 0 || !/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(rawPair.slice(0, eq))) {
+        console.error(`Error: invalid --var "${rawPair}". Expected --var key=value.`);
+        process.exit(1);
+      }
+      vars[rawPair.slice(0, eq)] = rawPair.slice(eq + 1);
+    } else if (tok === "--target" || tok.startsWith("--target=")) {
+      const targetVal = tok.startsWith("--target=") ? tok.slice(9) : (args[++i] || "");
+      if (!targetVal || (!tok.startsWith("--target=") && targetVal.startsWith("--"))) {
+        console.error("Error: --target requires a relative path value.");
+        process.exit(1);
+      }
+      vars.target = targetVal;
     }
   }
   const bm25Index = loadJsonSafe(INDEX_PATH);
@@ -1521,6 +1578,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     auditPath: AUDIT_PATH,
     attestations,
     allowCommands,
+    vars,
     sandboxInputs: args.includes("--sandbox") ? args.flatMap((v,i) => v === "--input" ? [args[i+1]] : []) : null,
     workspaceTrusted: isWorkspaceTrusted(TRUST_PATH, targetCwd)
   });

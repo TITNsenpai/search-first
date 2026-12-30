@@ -16,7 +16,8 @@ export {
   scanWorkspaceOverlay,
   buildFastPathMap,
   parseFrontmatter,
-  defaultScanRoots
+  defaultScanRoots,
+  defaultPluginRoots
 } from "./indexer.mjs";
 
 export { matchCapabilities, splitSubGoals } from "./matcher.mjs";

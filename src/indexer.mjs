@@ -449,6 +449,46 @@ const NESTED_CATEGORY_SKIP = new Set([
   "engine", "hook", "evals", "tests", "__pycache__", ".venv", "dist", "build"
 ]);
 
+export function defaultPluginRoots(homeDir = os.homedir()) {
+  return [
+    path.join(homeDir, ".gemini", "config", "plugins"),
+    path.join(homeDir, ".claude", "plugins"),
+    path.join(homeDir, ".muse", "plugins"),
+    path.join(homeDir, ".cursor", "plugins"),
+    path.join(homeDir, ".agents", "plugins")
+  ];
+}
+
+function findSkillMdInDir(dirPath) {
+  for (const name of ["SKILL.md", "skill.md"]) {
+    const candidate = path.join(dirPath, name);
+    const lst = fs.lstatSync(candidate, { throwIfNoEntry: false });
+    if (lst) return { name, candidate, lst };
+  }
+  return null;
+}
+
+function resolveContainedDir(candidateDir, allowedRoots) {
+  if (!candidateDir || !Array.isArray(allowedRoots) || allowedRoots.length === 0) return null;
+  let realTarget = "";
+  try {
+    realTarget = fs.realpathSync(candidateDir);
+    if (!fs.statSync(realTarget).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const cmpTarget = process.platform === "win32" ? realTarget.toLowerCase() : realTarget;
+  for (const root of allowedRoots) {
+    if (!root) continue;
+    const normRoot = process.platform === "win32" ? path.resolve(root).toLowerCase() : path.resolve(root);
+    const rootWithSep = normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep;
+    if (cmpTarget === normRoot || cmpTarget.startsWith(rootWithSep)) {
+      return realTarget;
+    }
+  }
+  return null;
+}
+
 export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { includeWorkspace = false } = {}) {
   const roots = [
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "config", "skills") },
@@ -463,6 +503,10 @@ export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { 
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".muse", "skills") },
     { kind: "skill", scope: "vault", dir: path.join(homeDir, ".muse", "skill-vault") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "muse", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "agents", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "opencode", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "claude", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".codex", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".cline", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".roo", "skills") },
@@ -549,58 +593,113 @@ function addSkillDir(
   vaultOriginals = null,
   pluginMetaText = "",
   cacheCtx = null,
-  allowedGlobalRealRoots = []
+  allowedGlobalRealRoots = [],
+  { maxDepth = null, diag = null } = {}
 ) {
   if (!fs.existsSync(dirPath)) return [];
   let realDirPath = "";
   try {
     realDirPath = fs.realpathSync(dirPath);
   } catch {
+    if (diag) diag.unreadable++;
     return [];
   }
-  let entries;
-  try {
-    entries = fs.readdirSync(dirPath, { withFileTypes: true });
-  } catch {
-    return [];
-  }
+  const effectiveMaxDepth = maxDepth ?? (scope === "workspace" ? 2 : 3);
+  // Strictly isolate workspace symlink containment to `realDirPath`;
+  // allow global skill roots to symlink to other genuine configured global skill roots.
+  const allowedRootsForCheck =
+    scope === "workspace" ? [realDirPath] : [realDirPath, ...allowedGlobalRealRoots];
+
+  const recordBlockedSymlink = (symPath) => {
+    if (!diag) return;
+    diag.blockedSymlinks++;
+    try {
+      const targetReal = fs.realpathSync(symPath);
+      const parent = path.dirname(targetReal);
+      diag.blockedTargetDirs.set(parent, (diag.blockedTargetDirs.get(parent) || 0) + 1);
+    } catch {
+      diag.blockedTargetDirs.set("(broken-or-unreadable-symlink)", (diag.blockedTargetDirs.get("(broken-or-unreadable-symlink)") || 0) + 1);
+    }
+  };
+
   const addedNames = [];
   const targets = [];
+  const visitedRealDirs = new Set([process.platform === "win32" ? realDirPath.toLowerCase() : realDirPath]);
+
   if (scope === "plugin") {
-    const rootSkill = path.join(dirPath, "SKILL.md");
-    const rootLst = fs.lstatSync(rootSkill, { throwIfNoEntry: false });
-    if (rootLst) {
+    const rootHit = findSkillMdInDir(dirPath);
+    if (rootHit) {
       targets.push({
         entryName: prefix || path.basename(dirPath),
-        candidateFile: rootSkill,
-        realCandidate: rootLst.isFile() && !rootLst.isSymbolicLink() ? path.join(realDirPath, "SKILL.md") : null,
-        fileStat: rootLst.isFile() && !rootLst.isSymbolicLink() ? rootLst : null,
+        relPath: "",
+        candidateFile: rootHit.candidate,
+        realCandidate: rootHit.lst.isFile() && !rootHit.lst.isSymbolicLink() ? path.join(realDirPath, rootHit.name) : null,
+        fileStat: rootHit.lst.isFile() && !rootHit.lst.isSymbolicLink() ? rootHit.lst : null,
         dirPathOfSkill: realDirPath
       });
     }
   }
-  for (const entry of entries) {
-    const isDir = entry.isDirectory();
-    const isSym = entry.isSymbolicLink();
-    if (!isDir && !isSym) continue;
-    const candidateFile = path.join(dirPath, entry.name, "SKILL.md");
-    if (!isSym) {
-      const lst = fs.lstatSync(candidateFile, { throwIfNoEntry: false });
-      if (lst) {
-        if (lst.isFile() && !lst.isSymbolicLink()) {
+
+  const walk = (curDir, curRealDir, relPrefix, depth) => {
+    if (depth > effectiveMaxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(curDir, { withFileTypes: true });
+    } catch {
+      if (diag) diag.unreadable++;
+      return;
+    }
+    for (const entry of entries) {
+      const isDir = entry.isDirectory();
+      const isSym = entry.isSymbolicLink();
+      if (!isDir && !isSym) continue;
+      if (entry.name.startsWith(".") || NESTED_CATEGORY_SKIP.has(entry.name.toLowerCase())) continue;
+
+      const childPath = path.join(curDir, entry.name);
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+
+      if (isSym) {
+        const safeRealChild = resolveContainedDir(childPath, allowedRootsForCheck);
+        if (!safeRealChild) {
+          recordBlockedSymlink(childPath);
+          continue;
+        }
+        const visitKey = process.platform === "win32" ? safeRealChild.toLowerCase() : safeRealChild;
+        const skillHit = findSkillMdInDir(childPath);
+        if (skillHit) {
           targets.push({
             entryName: entry.name,
-            relPath: entry.name,
-            candidateFile,
-            realCandidate: path.join(realDirPath, entry.name, "SKILL.md"),
-            fileStat: lst,
-            dirPathOfSkill: path.join(realDirPath, entry.name)
+            relPath,
+            candidateFile: skillHit.candidate,
+            realCandidate: null,
+            fileStat: null,
+            dirPathOfSkill: null
+          });
+          continue;
+        }
+        if (depth < effectiveMaxDepth && !visitedRealDirs.has(visitKey)) {
+          visitedRealDirs.add(visitKey);
+          walk(childPath, safeRealChild, relPath, depth + 1);
+        }
+        continue;
+      }
+
+      const skillHit = findSkillMdInDir(childPath);
+      if (skillHit) {
+        if (skillHit.lst.isFile() && !skillHit.lst.isSymbolicLink()) {
+          targets.push({
+            entryName: entry.name,
+            relPath,
+            candidateFile: skillHit.candidate,
+            realCandidate: path.join(curRealDir, entry.name, skillHit.name),
+            fileStat: skillHit.lst,
+            dirPathOfSkill: path.join(curRealDir, entry.name)
           });
         } else {
           targets.push({
             entryName: entry.name,
-            relPath: entry.name,
-            candidateFile,
+            relPath,
+            candidateFile: skillHit.candidate,
             realCandidate: null,
             fileStat: null,
             dirPathOfSkill: null
@@ -608,69 +707,27 @@ function addSkillDir(
         }
         continue;
       }
-      // Depth-2 nested category folder support: `<dirPath>/<category>/<skill>/SKILL.md`
-      if (!entry.name.startsWith(".") && !NESTED_CATEGORY_SKIP.has(entry.name.toLowerCase())) {
-        const categoryDir = path.join(dirPath, entry.name);
-        let subEntries = [];
-        try {
-          subEntries = fs.readdirSync(categoryDir, { withFileTypes: true });
-        } catch {
-          subEntries = [];
-        }
-        for (const sub of subEntries) {
-          const subIsDir = sub.isDirectory();
-          const subIsSym = sub.isSymbolicLink();
-          if (!subIsDir && !subIsSym) continue;
-          if (sub.name.startsWith(".") || NESTED_CATEGORY_SKIP.has(sub.name.toLowerCase())) continue;
-          const subFile = path.join(categoryDir, sub.name, "SKILL.md");
-          const relPath = `${entry.name}/${sub.name}`;
-          if (!subIsSym) {
-            const subLst = fs.lstatSync(subFile, { throwIfNoEntry: false });
-            if (!subLst) continue;
-            if (subLst.isFile() && !subLst.isSymbolicLink()) {
-              targets.push({
-                entryName: sub.name,
-                relPath,
-                candidateFile: subFile,
-                realCandidate: path.join(realDirPath, entry.name, sub.name, "SKILL.md"),
-                fileStat: subLst,
-                dirPathOfSkill: path.join(realDirPath, entry.name, sub.name)
-              });
-              continue;
-            }
-          }
-          targets.push({
-            entryName: sub.name,
-            relPath,
-            candidateFile: subFile,
-            realCandidate: null,
-            fileStat: null,
-            dirPathOfSkill: null
-          });
+      if (depth < effectiveMaxDepth) {
+        const childReal = path.join(curRealDir, entry.name);
+        const visitKey = process.platform === "win32" ? childReal.toLowerCase() : childReal;
+        if (!visitedRealDirs.has(visitKey)) {
+          visitedRealDirs.add(visitKey);
+          walk(childPath, childReal, relPath, depth + 1);
         }
       }
-      continue;
     }
-    targets.push({
-      entryName: entry.name,
-      relPath: entry.name,
-      candidateFile,
-      realCandidate: null,
-      fileStat: null,
-      dirPathOfSkill: null
-    });
-  }
+  };
 
-  // Strictly isolate workspace symlink containment to `realDirPath`;
-  // allow global skill roots to symlink to other genuine configured global skill roots.
-  const allowedRootsForCheck =
-    scope === "workspace" ? [realDirPath] : [realDirPath, ...allowedGlobalRealRoots];
+  walk(dirPath, realDirPath, "", 1);
 
   for (const item of targets) {
     const { entryName, candidateFile } = item;
     // Enforce realpath containment so symlinked SKILL.md files cannot escape allowed skill roots!
     const safeFile = item.realCandidate || resolveSafeSkillPath(candidateFile, allowedRootsForCheck);
-    if (!safeFile) continue;
+    if (!safeFile) {
+      recordBlockedSymlink(candidateFile);
+      continue;
+    }
     try {
       const st = item.fileStat || fs.statSync(safeFile);
       const skillFolder = item.dirPathOfSkill || path.dirname(safeFile);
@@ -699,6 +756,7 @@ function addSkillDir(
             const dupFp = fingerprintDesc(hit.baseName, hit.rawDescription || "");
             if ((dupFp && seenFingerprints.has(dupFp)) || seen.has(hit.id || hit.baseName)) {
               if (!hit.collisionSkip) addedNames.push(hit.baseName);
+              if (diag) diag.duplicates++;
               cacheCtx.next[entryKey] = hit;
               cacheCtx.hits++;
               continue;
@@ -707,6 +765,7 @@ function addSkillDir(
             const fp = fingerprintDesc(hit.baseName, hit.rawDescription || "");
             if (fp && seenFingerprints.has(fp)) {
               addedNames.push(hit.baseName);
+              if (diag) diag.duplicates++;
               cacheCtx.next[entryKey] = hit;
               cacheCtx.hits++;
               continue;
@@ -716,6 +775,7 @@ function addSkillDir(
               if (scope === "workspace") id = `workspace:${hit.baseName}`;
               else if (prefix) id = `${prefix}:${hit.baseName}`;
               if (seen.has(id)) {
+                if (diag) diag.duplicates++;
                 cacheCtx.next[entryKey] = hit;
                 cacheCtx.hits++;
                 continue;
@@ -725,6 +785,7 @@ function addSkillDir(
               if (fp) seenFingerprints.add(fp);
               addedNames.push(hit.baseName);
               seen.set(id, hit.docRecord);
+              if (diag) diag.indexed++;
               cacheCtx.next[entryKey] = hit;
               cacheCtx.hits++;
               continue;
@@ -758,6 +819,7 @@ function addSkillDir(
       const fp = fingerprintDesc(baseName, description);
       if (fp && seenFingerprints.has(fp)) {
         addedNames.push(baseName);
+        if (diag) diag.duplicates++;
         if (cacheCtx && entryKey) {
           cacheCtx.next[entryKey] = { sig: cacheSig, duplicateSkip: true, baseName, rawDescription: description };
         }
@@ -769,6 +831,7 @@ function addSkillDir(
         if (scope === "workspace") id = `workspace:${baseName}`;
         else if (prefix) id = `${prefix}:${baseName}`;
         if (seen.has(id)) {
+          if (diag) diag.duplicates++;
           if (cacheCtx && entryKey) {
             cacheCtx.next[entryKey] = { sig: cacheSig, duplicateSkip: true, collisionSkip: true, id, baseName, rawDescription: description };
           }
@@ -777,6 +840,7 @@ function addSkillDir(
       }
       if (fp) seenFingerprints.add(fp);
       addedNames.push(baseName);
+      if (diag) diag.indexed++;
 
       const quality = computeSkillQualityScore(raw, fm, skillFolder);
       const combinedTags = [...new Set([...(fm.tags || []), ...recoveredTags])]
@@ -872,6 +936,7 @@ export function scanCapabilities({
   extraDirs = [],
   isolated = false,
   includeWorkspace = false,
+  includeDiagnostics = false,
   cachePath = null,
   writeCachePaths = null
 } = {}) {
@@ -891,10 +956,11 @@ export function scanCapabilities({
     ...extraDirs.map((dir) => ({ kind: "skill", scope: "custom", dir })),
     ...(isolated ? [] : defaultScanRoots(homeDir, cwd, { includeWorkspace }))
   ];
+  const pluginRootsList = isolated ? [] : defaultPluginRoots(homeDir);
   const pluginsRoot = path.join(homeDir, ".gemini", "config", "plugins");
   const allowedGlobalRealRoots = [];
   const seenRealRootKeys = new Set();
-  for (const candidateRoot of [...roots.filter((r) => r.scope !== "workspace").map((r) => r.dir), pluginsRoot]) {
+  for (const candidateRoot of [...roots.filter((r) => r.scope !== "workspace").map((r) => r.dir), ...pluginRootsList]) {
     if (!candidateRoot || !fs.existsSync(candidateRoot)) continue;
     try {
       const rr = fs.realpathSync(candidateRoot);
@@ -908,8 +974,33 @@ export function scanCapabilities({
     }
   }
 
+  const diagRoots = [];
+  const blockedTargetTotals = new Map();
+  const makeRootDiag = (dir, scope) => {
+    if (!includeDiagnostics) return null;
+    const d = {
+      dir,
+      scope,
+      exists: fs.existsSync(dir),
+      indexed: 0,
+      duplicates: 0,
+      blockedSymlinks: 0,
+      unreadable: 0,
+      blockedTargetDirs: new Map()
+    };
+    diagRoots.push(d);
+    return d;
+  };
+  const mergeBlockedTargets = (d) => {
+    if (!d) return;
+    for (const [k, v] of d.blockedTargetDirs.entries()) {
+      blockedTargetTotals.set(k, (blockedTargetTotals.get(k) || 0) + v);
+    }
+  };
+
   // 1. Standalone Skills
   for (const root of roots) {
+    const rDiag = makeRootDiag(root.dir, root.scope);
     addSkillDir(
       root.dir,
       root.scope,
@@ -920,12 +1011,15 @@ export function scanCapabilities({
       vaultOriginals,
       "",
       cacheCtx,
-      allowedGlobalRealRoots
+      allowedGlobalRealRoots,
+      { diag: rDiag }
     );
+    mergeBlockedTargets(rDiag);
   }
 
   // 2. Installed Plugins (`~/.gemini/config/plugins/<plugin>/`)
   if (fs.existsSync(pluginsRoot)) {
+    const agPluginDiag = makeRootDiag(pluginsRoot, "plugin");
     try {
       for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
@@ -960,7 +1054,8 @@ export function scanCapabilities({
           vaultOriginals,
           pluginMetaText,
           cacheCtx,
-          allowedGlobalRealRoots
+          allowedGlobalRealRoots,
+          { diag: agPluginDiag }
         );
 
         if (manifest) {
@@ -998,6 +1093,28 @@ export function scanCapabilities({
     } catch {
       // ignore
     }
+    mergeBlockedTargets(agPluginDiag);
+  }
+
+  // 2b. Multi-host plugin & marketplace trees (`~/.claude/plugins`, `~/.muse/plugins`, `~/.cursor/plugins`, `~/.agents/plugins`)
+  for (const pRoot of pluginRootsList) {
+    if (path.resolve(pRoot) === path.resolve(pluginsRoot)) continue;
+    if (!fs.existsSync(pRoot)) continue;
+    const pDiag = makeRootDiag(pRoot, "plugin");
+    addSkillDir(
+      pRoot,
+      "plugin",
+      seen,
+      seenFingerprints,
+      homeDir,
+      "",
+      vaultOriginals,
+      "",
+      cacheCtx,
+      allowedGlobalRealRoots,
+      { maxDepth: 6, diag: pDiag }
+    );
+    mergeBlockedTargets(pDiag);
   }
 
   // 3. Real Antigravity MCP Tool Schemas (`~/.gemini/antigravity/mcp/<server>/<tool>.json`)
@@ -1201,6 +1318,30 @@ export function scanCapabilities({
     }
   }
 
+  const diagnostics = includeDiagnostics
+    ? {
+        roots: diagRoots
+          .filter((r) => r.exists)
+          .map((r) => ({
+            dir: r.dir,
+            scope: r.scope,
+            indexed: r.indexed,
+            duplicates: r.duplicates,
+            blockedSymlinks: r.blockedSymlinks,
+            unreadable: r.unreadable
+          })),
+        blockedTargetDirs: [...blockedTargetTotals.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([dir, count]) => ({ dir, count })),
+        totals: {
+          indexed: diagRoots.reduce((s, r) => s + r.indexed, 0),
+          duplicates: diagRoots.reduce((s, r) => s + r.duplicates, 0),
+          blockedSymlinks: diagRoots.reduce((s, r) => s + r.blockedSymlinks, 0),
+          unreadable: diagRoots.reduce((s, r) => s + r.unreadable, 0)
+        }
+      }
+    : undefined;
+
   return {
     version: "13.3.0",
     generatedAt: new Date().toISOString(),
@@ -1208,6 +1349,7 @@ export function scanCapabilities({
     countsByKind,
     avgDocLen: Number((totalLen / N).toFixed(2)),
     ...(cacheCtx ? { cacheStats: { hits: cacheCtx.hits, misses: cacheCtx.misses } } : {}),
+    ...(diagnostics ? { diagnostics } : {}),
     postings,
     docs
   };

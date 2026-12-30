@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-SEARCH_FIRST_SDK_VERSION = "16.4.0"
+SEARCH_FIRST_SDK_VERSION = "16.5.0"
 
 _ADAPTER_SKILL_SUBDIRS: Tuple[Tuple[str, ...], ...] = (
     (".gemini", "config", "skills", "search-first"),
@@ -384,12 +384,18 @@ class SearchFirstClient:
         session_id: Optional[str] = None,
         attestations: Optional[Mapping[str, str]] = None,
         run_commands: bool = False,
+        vars: Optional[Mapping[str, str]] = None,
+        target: Optional[str] = None,
     ) -> Dict[str, Any]:
         cmd: List[str] = ["verify-contract", skill_ref, "--cwd", str(self.cwd), "--json"]
         if session_id:
             cmd.extend(["--session", session_id])
         if run_commands:
             cmd.append("--run-commands")
+        if target is not None:
+            cmd.extend(["--target", target])
+        for k, v in (vars or {}).items():
+            cmd.extend(["--var", f"{k}={v}"])
         for k, v in (attestations or {}).items():
             cmd.extend(["--attest", f"{k}={v}"])
         res = self.invoke(cmd, allowed_exit_codes=(0, 1, 2))

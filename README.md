@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v16.4.0)
+# search-first (v16.5.0)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -37,7 +37,11 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## What's New in v16.4.0 (and v16.3.0 / v16.2.0 / v16.1.0 / v16.0.0)
+## What's New in v16.5.0 (and v16.4.0 / v16.3.0 / v16.2.0 / v16.1.0 / v16.0.0)
+
+- **Agent-First Intent Protocol & Honest Partial-Match Confidence:** The agent analyzes user intent first and passes concise canonical domain keywords (preferring English technical terms) to `search_capabilities` instead of relying on brittle keyword dictionaries. Removed brand/polysemous injections (`shopify`/`woocommerce` from `متجر`, `instagram`/`tiktok` from `ريل`/`ريلز`, standalone `تقسيم`) and made `confidence()` coverage-aware (`partialMatch: true`, score capped `<= 40` when `<60%` of multi-slot queries match without a contract hit).
+- **Deep Multi-Host Indexing & `sync --diagnose`:** Bounded recursive discovery (depth `3` across global/vault/custom roots, depth `6` across `~/.claude/plugins`, `~/.muse/plugins`, `~/.cursor/plugins`, `~/.agents/plugins`, plus `~/.config/{muse,agents,opencode,claude}/skills`, lowercase `skill.md`, and contained symlinked category dirs). Run `search-first sync --diagnose [--json]` to inspect indexed, duplicate, unreadable, and blocked-symlink roots with exact `search-first up --skills-dir` hints.
+- **Parameterized Contract Templates (`--var`, `--target`) & Stable Check IDs (`id:` / `معرف:`):** `contract from-rules` accepts `{{var}}` / `{{target}}` templates and explicit stable IDs (`id:`, `check-id:`, `معرف:`, `كود:`) on both engine and attested rules so rewording prose never breaks CI IDs. `verify-contract` validates `--var key=value` / `--target <path>` strictly (blocking shell injection/traversal and isolating cached evidence per var map).
 
 - **Standalone CI `contract from-rules` & Skipped-Command Warnings (`--no-skill-read`, `--require-skill-read`):** Generated `skill-loaded` (`skill_read`) checks now default to `required: false` so standalone/CI `verify-contract --run-commands` exits `0` (`pass`) when all real engine checks pass without requiring an in-session `skill_read` event. Pass `--no-skill-read` to omit `skill_read` entirely or `--require-skill-read` for strict in-session gating. Running `verify-contract` without `--run-commands` now sets `skippedCommandCount` in JSON and prints an unmistakable `WARNING: N engine command check(s) were SKIPPED ... Exit 2 = UNVERIFIABLE (NOT passed)` banner.
 - **Subcommand `--help` / `-h` & Honest `doctor` Over-Budget Badge:** `search-first <subcommand> --help` / `-h` and `search-first help <subcommand>` (e.g. `up --help`, `contract --help`, `verify-contract --help`, `doctor --help`) now print focused usage help and exit `0` (while `run`/`sandbox` still pass flags after `--` to the child process). `search-first doctor` now prints `WARN` (never `OK`) when `customization-budget` is over budget.

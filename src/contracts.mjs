@@ -1284,6 +1284,60 @@ function findGlobExtMatch(cwd, extPattern, maxDepth = 3) {
  * and agent-provided `attestations`. Never fakes engine checks as attested or
  * reports "pass" without concrete evidence.
  */
+const CONTRACT_VAR_RE = /\{\{([A-Za-z_][A-Za-z0-9_-]{0,31})\}\}/g;
+const SAFE_VAR_VALUE_RE = /^[A-Za-z0-9._/@:+-]+$/;
+const EXPLICIT_CHECK_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+function resolveContractTemplate(rawValue, vars = {}, { isPath = false } = {}) {
+  const s = String(rawValue ?? "");
+  const matches = [...s.matchAll(CONTRACT_VAR_RE)];
+  if (matches.length === 0) return { ok: true, value: s, usedVars: {}, varNames: [] };
+
+  const varNames = [...new Set(matches.map((m) => m[1]))];
+  const missing = [];
+  const usedVars = {};
+  for (const name of varNames) {
+    const val = vars && typeof vars === "object" && Object.prototype.hasOwnProperty.call(vars, name)
+      ? String(vars[name] ?? "").trim()
+      : "";
+    if (!val) {
+      missing.push(name);
+      continue;
+    }
+    if (val.length > 260 || containsRawSecret(val) || !SAFE_VAR_VALUE_RE.test(val)) {
+      return {
+        ok: false,
+        status: "fail",
+        reason: `Rejected unsafe value for template variable "{{${name}}}".`
+      };
+    }
+    if (val.split(/[\\/]/).includes("..")) {
+      return {
+        ok: false,
+        status: "fail",
+        reason: `Rejected path traversal in template variable "{{${name}}}".`
+      };
+    }
+    if (isPath && (path.isAbsolute(val) || val.startsWith("/") || /^[A-Za-z]:/.test(val))) {
+      return {
+        ok: false,
+        status: "fail",
+        reason: `Template variable "{{${name}}}" must be a relative path.`
+      };
+    }
+    usedVars[name] = val;
+  }
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      status: "unverifiable",
+      reason: `Missing template variable(s): ${missing.map((n) => `{{${n}}}`).join(", ")}; pass --var key=value (or --target <path>).`
+    };
+  }
+  const value = s.replace(CONTRACT_VAR_RE, (_, k) => usedVars[k]);
+  return { ok: true, value, usedVars, varNames };
+}
+
 export function verifySkillContract(
   skillDocOrFile,
   {
@@ -1295,7 +1349,8 @@ export function verifySkillContract(
     sandboxInputs = null,
     workspaceTrusted = false,
     sinceMs = 3_600_000,
-    sessionId = null
+    sessionId = null,
+    vars = {}
   } = {}
 ) {
   let resolvedId = skillId || "unknown";
@@ -1394,19 +1449,25 @@ export function verifySkillContract(
           evidence: observed ? `Observed skill read for ${resolvedId}` : `No observed skill read for ${resolvedId}`
         });
       } else if (item.type === "file_exists") {
-        if (item.path.startsWith("*.")) {
-          const hit = findGlobExtMatch(cwd, item.path, 3);
+        const tpl = resolveContractTemplate(item.path, vars, { isPath: true });
+        if (!tpl.ok) {
+          checks.push({ id: item.id, kind: "engine", type: item.type, required: item.required !== false, status: tpl.status, evidence: tpl.reason });
+          continue;
+        }
+        const resolvedPath = tpl.value;
+        if (resolvedPath.startsWith("*.")) {
+          const hit = findGlobExtMatch(cwd, resolvedPath, 3);
           checks.push({
             id: item.id,
             kind: "engine",
             type: item.type,
             required: item.required !== false,
             status: hit ? "pass" : "fail",
-            evidence: hit ? `Found ${path.relative(cwd, hit).replace(/\\/g, "/")}` : `No file matching ${item.path} in ${cwd}`
+            evidence: hit ? `Found ${path.relative(cwd, hit).replace(/\\/g, "/")}` : `No file matching ${resolvedPath} in ${cwd}`
           });
           continue;
         }
-        const safeFile = resolveContainedFile(cwd, item.path);
+        const safeFile = resolveContainedFile(cwd, resolvedPath);
         if (!safeFile) {
           checks.push({
             id: item.id,
@@ -1414,17 +1475,17 @@ export function verifySkillContract(
             type: item.type,
             required: item.required !== false,
             status: "fail",
-            evidence: `Path escapes workspace root: ${item.path}`
+            evidence: `Path escapes workspace root: ${resolvedPath}`
           });
           continue;
         }
         let ok = false;
-        let detail = `Missing file: ${item.path}`;
+        let detail = `Missing file: ${resolvedPath}`;
         try {
           if (fs.existsSync(safeFile) && fs.statSync(safeFile).isFile()) {
             const st = fs.statSync(safeFile);
             ok = st.size > 0;
-            detail = ok ? `Exists (${st.size} bytes): ${item.path}` : `File is empty: ${item.path}`;
+            detail = ok ? `Exists (${st.size} bytes): ${resolvedPath}` : `File is empty: ${resolvedPath}`;
           }
         } catch (err) {
           detail = `Stat error: ${err.message}`;
@@ -1438,7 +1499,13 @@ export function verifySkillContract(
           evidence: detail
         });
       } else if (item.type === "file_matches" || item.type === "file_not_matches") {
-        const safeFile = resolveContainedFile(cwd, item.path);
+        const tpl = resolveContractTemplate(item.path, vars, { isPath: true });
+        if (!tpl.ok) {
+          checks.push({ id: item.id, kind: "engine", type: item.type, required: item.required !== false, status: tpl.status, evidence: tpl.reason });
+          continue;
+        }
+        const resolvedPath = tpl.value;
+        const safeFile = resolveContainedFile(cwd, resolvedPath);
         if (!safeFile) {
           checks.push({
             id: item.id,
@@ -1446,7 +1513,7 @@ export function verifySkillContract(
             type: item.type,
             required: item.required !== false,
             status: "fail",
-            evidence: `Path escapes workspace root: ${item.path}`
+            evidence: `Path escapes workspace root: ${resolvedPath}`
           });
           continue;
         }
@@ -1457,7 +1524,7 @@ export function verifySkillContract(
             type: item.type,
             required: item.required !== false,
             status: "fail",
-            evidence: `Missing file: ${item.path}`
+            evidence: `Missing file: ${resolvedPath}`
           });
           continue;
         }
@@ -1469,7 +1536,7 @@ export function verifySkillContract(
             type: item.type,
             required: item.required !== false,
             status: "unverifiable",
-            evidence: `File exceeds 1 MB inspection limit: ${item.path}`
+            evidence: `File exceeds 1 MB inspection limit: ${resolvedPath}`
           });
           continue;
         }
@@ -1484,13 +1551,19 @@ export function verifySkillContract(
           required: item.required !== false,
           status: ok ? "pass" : "fail",
           evidence: ok
-            ? `${item.type} satisfied on ${item.path}`
+            ? `${item.type} satisfied on ${resolvedPath}`
             : item.type === "file_matches"
-              ? `Pattern /${item.pattern}/ not found in ${item.path}`
-              : `Forbidden pattern /${item.pattern}/ matched in ${item.path}`
+              ? `Pattern /${item.pattern}/ not found in ${resolvedPath}`
+              : `Forbidden pattern /${item.pattern}/ matched in ${resolvedPath}`
         });
       } else if (item.type === "json_valid") {
-        const safeFile = resolveContainedFile(cwd, item.path);
+        const tpl = resolveContractTemplate(item.path, vars, { isPath: true });
+        if (!tpl.ok) {
+          checks.push({ id: item.id, kind: "engine", type: item.type, required: item.required !== false, status: tpl.status, evidence: tpl.reason });
+          continue;
+        }
+        const resolvedPath = tpl.value;
+        const safeFile = resolveContainedFile(cwd, resolvedPath);
         if (!safeFile || !fs.existsSync(safeFile)) {
           checks.push({
             id: item.id,
@@ -1498,7 +1571,7 @@ export function verifySkillContract(
             type: item.type,
             required: item.required !== false,
             status: "fail",
-            evidence: !safeFile ? `Path escapes workspace root: ${item.path}` : `Missing JSON file: ${item.path}`
+            evidence: !safeFile ? `Path escapes workspace root: ${resolvedPath}` : `Missing JSON file: ${resolvedPath}`
           });
           continue;
         }
@@ -1510,7 +1583,7 @@ export function verifySkillContract(
             type: item.type,
             required: item.required !== false,
             status: "pass",
-            evidence: `Valid JSON: ${item.path}`
+            evidence: `Valid JSON: ${resolvedPath}`
           });
         } catch (err) {
           checks.push({
@@ -1519,11 +1592,16 @@ export function verifySkillContract(
             type: item.type,
             required: item.required !== false,
             status: "fail",
-            evidence: `Invalid JSON in ${item.path}: ${err.message}`
+            evidence: `Invalid JSON in ${resolvedPath}: ${err.message}`
           });
         }
       } else if (item.type === "red_then_green") {
-        const rg = evaluateRedGreenProof(recentEvents, item.command, { outputPattern: item.pattern || null });
+        const tpl = resolveContractTemplate(item.command, vars, { isPath: false });
+        if (!tpl.ok) {
+          checks.push({ id: item.id, kind: "engine", type: "red_then_green", required: item.required !== false, status: tpl.status, evidence: tpl.reason });
+          continue;
+        }
+        const rg = evaluateRedGreenProof(recentEvents, tpl.value, { outputPattern: item.pattern || null });
         checks.push({
           id: item.id,
           kind: "engine",
@@ -1533,16 +1611,25 @@ export function verifySkillContract(
           evidence: rg.reason
         });
       } else if (item.type === "command_exit_0" || item.type === "command_output_matches") {
+        const tpl = resolveContractTemplate(item.command, vars, { isPath: false });
+        if (!tpl.ok) {
+          checks.push({ id: item.id, kind: "engine", type: item.type, required: item.required !== false, status: tpl.status, evidence: tpl.reason });
+          continue;
+        }
+        const resolvedCmd = tpl.value;
+        const effectiveRef = tpl.varNames.length > 0
+          ? `${reqRef}@vars:${sha256Text(stableCanonicalJson(tpl.usedVars)).slice(0, 12)}`
+          : reqRef;
         // Never allow agent attestation to fake an engine command check!
-        const normTarget = String(item.command || "").trim().replace(/\s+/g, " ");
+        const normTarget = String(resolvedCmd || "").trim().replace(/\s+/g, " ");
         const latest = [...recentEvents].reverse().find((ev) =>
-          (ev.event === "evidence" && ev.type === "command_exec" && ev.ref === reqRef &&
+          (ev.event === "evidence" && ev.type === "command_exec" && ev.ref === effectiveRef &&
             ev.source === "contract-engine" && ev.contractHash === parsed.contractHash) ||
           (ev.event === "tool_command" && String(ev.command || "").trim().replace(/\s+/g, " ") === normTarget)
         );
 
         if (allowCommands && (sandboxInputs || !workspaceOrigin || workspaceTrusted)) {
-          const gate = evaluateDestructiveToolCall("Bash", item.command);
+          const gate = evaluateDestructiveToolCall("Bash", resolvedCmd);
           if (gate.blocked) {
             checks.push({
               id: item.id,
@@ -1554,9 +1641,9 @@ export function verifySkillContract(
             });
             continue;
           }
-          const exec = sandboxInputs ? sandbox(["/bin/sh", "-c", item.command], {
+          const exec = sandboxInputs ? sandbox(["/bin/sh", "-c", resolvedCmd], {
             inputs: sandboxInputs, cwd, timeout: item.timeout_ms || 15000
-          }) : spawnSync(item.command, {
+          }) : spawnSync(resolvedCmd, {
             shell: true,
             cwd,
             timeout: item.timeout_ms || 15_000,
@@ -1580,7 +1667,7 @@ export function verifySkillContract(
               source: "contract-engine",
               contractHash: parsed.contractHash,
               cwd,
-              ref: reqRef,
+              ref: effectiveRef,
               ok,
               summary,
               sessionId
@@ -2598,7 +2685,12 @@ const RULE_DIRECTIVE_KEY_MAP = new Map([
   ["red_then_green", "red_green"],
   ["red_green", "red_green"],
   ["timeout", "timeout_ms"],
-  ["timeout_ms", "timeout_ms"]
+  ["timeout_ms", "timeout_ms"],
+  ["id", "check_id"],
+  ["check-id", "check_id"],
+  ["check_id", "check_id"],
+  ["معرف", "check_id"],
+  ["كود", "check_id"]
 ]);
 
 const RULE_PLACEHOLDER_RE = /<[A-Za-z][A-Za-z0-9_./:\s-]*>/;
@@ -2882,14 +2974,57 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
     return true;
   };
 
+  const sanitizeExplicitCheckId = (rawId, label) => {
+    const cleaned = stripWrappingQuotesOrTicks(rawId).trim().toLowerCase();
+    if (!cleaned) return null;
+    if (!EXPLICIT_CHECK_ID_RE.test(cleaned)) {
+      notes.push(`Rejected invalid check id "${rawId}" for "${label}" (use letters, digits, ., _, -).`);
+      return null;
+    }
+    let id = cleaned;
+    let n = 2;
+    while (seenVerifyIds.has(id)) {
+      id = `${cleaned}-${n++}`;
+    }
+    if (id !== cleaned) {
+      notes.push(`Duplicate check id "${cleaned}" for "${label}" disambiguated to "${id}".`);
+    }
+    seenVerifyIds.add(id);
+    return id;
+  };
+  const resolveCheckId = (explicitId, fallbackPrefix, fallbackLabel, label) => {
+    if (explicitId) {
+      const safe = sanitizeExplicitCheckId(explicitId, label);
+      if (safe) return safe;
+    }
+    return slugifyCheckId(fallbackPrefix, fallbackLabel, seenVerifyIds);
+  };
+
   for (const rule of rules) {
     const label = rule.prose.slice(0, 48) || "rule";
-    // Group directives sequentially so modifiers (matches/not_matches/timeout_ms) bind to the preceding primary check
+    // Group directives sequentially so modifiers (matches/not_matches/timeout_ms/check_id) bind cleanly
     const groups = [];
     let curGroup = null;
+    let pendingExplicitId = null;
+    let ruleAttestedId = null;
     for (const d of rule.directives) {
-      if (d.key === "command" || d.key === "file" || d.key === "json" || d.key === "red_green") {
-        curGroup = { kind: d.key, value: d.value, matches: null, not_matches: null, timeout_ms: null };
+      if (d.key === "check_id") {
+        if (curGroup && !curGroup.explicitId) {
+          curGroup.explicitId = d.value;
+        } else {
+          pendingExplicitId = d.value;
+          ruleAttestedId = d.value;
+        }
+      } else if (d.key === "command" || d.key === "file" || d.key === "json" || d.key === "red_green") {
+        curGroup = {
+          kind: d.key,
+          value: d.value,
+          matches: null,
+          not_matches: null,
+          timeout_ms: null,
+          explicitId: pendingExplicitId
+        };
+        pendingExplicitId = null;
         groups.push(curGroup);
       } else if (curGroup) {
         curGroup[d.key] = d.value;
@@ -2915,7 +3050,7 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
           if (!pushEngineKey(`command_output_matches|${cmd}|${pat}`)) { emittedEngineForRule = true; continue; }
           addTool(cmd);
           const item = {
-            id: slugifyCheckId("cmd-match", label, seenVerifyIds),
+            id: resolveCheckId(g.explicitId, "cmd-match", label, label),
             kind: "engine",
             type: "command_output_matches",
             command: cmd,
@@ -2929,7 +3064,7 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
           if (!pushEngineKey(`command_exit_0|${cmd}`)) { emittedEngineForRule = true; continue; }
           addTool(cmd);
           const item = {
-            id: slugifyCheckId("cmd", cmd, seenVerifyIds),
+            id: resolveCheckId(g.explicitId, "cmd", cmd, label),
             kind: "engine",
             type: "command_exit_0",
             command: cmd,
@@ -2950,7 +3085,7 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
         if (!pushEngineKey(`red_then_green|${cmd}|${pat || ""}`)) { emittedEngineForRule = true; continue; }
         addTool(cmd);
         const item = {
-          id: slugifyCheckId("red-green", cmd, seenVerifyIds),
+          id: resolveCheckId(g.explicitId, "red-green", cmd, label),
           kind: "engine",
           type: "red_then_green",
           command: cmd,
@@ -2968,7 +3103,7 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
         if (!pushEngineKey(`json_valid|${safePath}`)) { emittedEngineForRule = true; continue; }
         pushUniqueCapped(producedFiles, safePath, 12);
         tryPushItem({
-          id: slugifyCheckId("valid-json", safePath, seenVerifyIds),
+          id: resolveCheckId(g.explicitId, "valid-json", safePath, label),
           kind: "engine",
           type: "json_valid",
           path: safePath,
@@ -2988,7 +3123,7 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
             if (pat) {
               if (pushEngineKey(`file_matches|${safePath}|${pat}`)) {
                 tryPushItem({
-                  id: slugifyCheckId("file-match", safePath, seenVerifyIds),
+                  id: resolveCheckId(g.explicitId, "file-match", safePath, label),
                   kind: "engine",
                   type: "file_matches",
                   path: safePath,
@@ -3004,7 +3139,7 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
             if (pat) {
               if (pushEngineKey(`file_not_matches|${safePath}|${pat}`)) {
                 tryPushItem({
-                  id: slugifyCheckId("file-forbid", safePath, seenVerifyIds),
+                  id: resolveCheckId(g.explicitId, "file-forbid", safePath, label),
                   kind: "engine",
                   type: "file_not_matches",
                   path: safePath,
@@ -3017,7 +3152,7 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
           }
         } else if (pushEngineKey(`file_exists|${safePath}`)) {
           tryPushItem({
-            id: slugifyCheckId("file", safePath, seenVerifyIds),
+            id: resolveCheckId(g.explicitId, "file", safePath, label),
             kind: "engine",
             type: "file_exists",
             path: safePath,
@@ -3034,7 +3169,7 @@ function parseStructuredRuleChecks(lines, { maxChecks = 25 } = {}) {
       const promptText = rule.prose.slice(0, 240).trim();
       if (promptText.length >= 4) {
         tryPushItem({
-          id: slugifyCheckId("attested", promptText.split(/\s+/).slice(0, 3).join("-"), seenVerifyIds),
+          id: resolveCheckId(ruleAttestedId, "attested", promptText.split(/\s+/).slice(0, 3).join("-"), label),
           kind: "attested",
           type: "checklist",
           prompt: promptText,

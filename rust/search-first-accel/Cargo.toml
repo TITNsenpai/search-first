@@ -1,6 +1,6 @@
 [package]
 name = "search-first-accel"
-version = "16.4.0"
+version = "16.5.0"
 edition = "2021"
 license = "MIT"
 description = "Optional zero-crate native Rust accelerator for search-first (parallel multi-core workspace SHA-256 digests and batch file hashing with 100% Node.js fallback parity)."

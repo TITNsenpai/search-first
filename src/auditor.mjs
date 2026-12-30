@@ -262,7 +262,7 @@ const CLI_COMMAND_FLAGS = {
   doctor: ["--agent"],
   status: [],
   tokens: [],
-  sync: [],
+  sync: ["--diagnose", "--json"],
   init: ["--dry-run"],
   mcp: ["--print-config"],
   integrate: ["--format", "--name", "--json"],
@@ -287,7 +287,7 @@ const CLI_COMMAND_FLAGS = {
   dashboard: ["--out", "--replace"],
   sandbox: ["--input"],
   contract: ["--dir", "--strict", "--json", "--out-dir", "--single", "--prefix", "--yes", "--dry-run", "--max-checks", "--suggest-checks", "--no-skill-read", "--require-skill-read"],
-  "verify-contract": ["--session", "--cwd", "--attest", "--run-commands", "--sandbox", "--input", "--json"],
+  "verify-contract": ["--session", "--cwd", "--attest", "--run-commands", "--sandbox", "--input", "--var", "--target", "--json"],
   run: ["--session", "--cwd"],
   "verify-evidence": [
     "--require", "--require-skill", "--require-command", "--require-red-green",

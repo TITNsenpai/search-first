@@ -202,11 +202,11 @@ const TOOLS = [
   {
     name: "search_capabilities",
     description:
-      "Scout installed skills and tools. Prefer lean. Broad builds can pass role queries. Clarify only material ambiguity.",
+      "Scout installed skills and tools. Analyze the user's intent first and pass concise canonical domain keywords (prefer English technical terms; avoid raw multi-language sentences). Prefer lean. Broad builds can pass 2-6 role queries.",
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Task keywords, including English, Arabic or Franco-Arabic" },
+        query: { type: "string", description: "Concise canonical task keywords derived by the agent after analyzing intent (prefer English domain terms; Arabic/Franco fallback supported)" },
         queries: {
           type: "array",
           items: { type: "string" },
@@ -773,7 +773,7 @@ export function rankCapabilities(
       total += outcomeDelta;
     }
     if (contractHit || (total >= minScore && (matchedSlots >= reqSlots || fullIdHit))) {
-      scored.push({ d, sc: total, fullIdHit, cFit, outcomeDelta, matchedTokens: [...bySlot.keys()].map((si) => [...slots[si].keys()][0]).filter(Boolean) });
+      scored.push({ d, sc: total, fullIdHit, cFit, outcomeDelta, matchedSlots, matchedTokens: [...bySlot.keys()].map((si) => [...slots[si].keys()][0]).filter(Boolean) });
     }
   }
 
@@ -793,7 +793,7 @@ export function rankCapabilities(
             rankingWeights: weights
           }).outcomeDelta
         : 0;
-      scored.push({ d, sc: (25 + cFit.fitScore) * weights.contractWeight + outcomeDelta, fullIdHit: false, cFit, outcomeDelta, matchedTokens: cFit.matchedClauses });
+      scored.push({ d, sc: (25 + cFit.fitScore) * weights.contractWeight + outcomeDelta, fullIdHit: false, cFit, outcomeDelta, matchedSlots: cFit.matchedClauses.length, matchedTokens: cFit.matchedClauses });
     }
   }
 
@@ -828,6 +828,8 @@ export function rankCapabilities(
       contractFitScore: item.cFit ? item.cFit.fitScore : 0,
       matchedContractClauses: item.cFit?.matchedClauses || [],
       missingPreconditions: item.cFit?.missingPreconditions || [],
+      matchedSlots: item.matchedSlots ?? (item.matchedTokens || []).length,
+      numSlots,
       matched: item.matchedTokens || []
     });
     const winnerAnn = topScored[0] ? annotate(topScored[0]) : null;
@@ -870,10 +872,19 @@ export function confidence(docs, byId) {
   const first = byId?.get(a.id), second = byId?.get(b?.id);
   if (!first) return { score: 20 };
   const gap = second ? Math.max(0, (first.score - second.score) / Math.max(1, first.score)) : 1;
-  const strong = first.contractFitScore > 0 || first.matched.length > 1;
-  const strength = strong ? 55 : first.score < 4 ? 10 : 30;
-  const score = Math.max(0, Math.round(strength + 40 * gap - (first.missingPreconditions.length ? 25 : 0)));
-  return { score, ...(gap <= 0.07 && b ? { ask: [a.id, b.id] } : {}) };
+  const numSlots = Number(first.numSlots) || 0;
+  const matchedSlots = Number(first.matchedSlots ?? first.matched?.length ?? 0);
+  const coverage = numSlots >= 2 ? Math.min(1, matchedSlots / numSlots) : 1;
+  const partialMatch = first.contractFitScore <= 0 && numSlots >= 2 && coverage < 0.6;
+  const strong = !partialMatch && (first.contractFitScore > 0 || matchedSlots > 1);
+  const strength = partialMatch ? Math.min(20, first.score < 4 ? 10 : 20) : strong ? 55 : first.score < 4 ? 10 : 30;
+  const gapWeight = partialMatch ? 40 * coverage : 40;
+  const score = Math.max(0, Math.round(strength + gapWeight * gap - (first.missingPreconditions.length ? 25 : 0)));
+  return {
+    score,
+    ...(partialMatch ? { partialMatch: true, matchedSlots, totalSlots: numSlots } : {}),
+    ...(gap <= 0.07 && b ? { ask: [a.id, b.id] } : {})
+  };
 }
 
 export function resolveDataPaths({ homeDir = os.homedir(), cwd = process.cwd(), dataDir = null } = {}) {

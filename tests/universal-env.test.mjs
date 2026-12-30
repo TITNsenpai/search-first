@@ -14,6 +14,7 @@ import { auditSkillBundle } from "../src/auditor.mjs";
 import { scanCapabilities } from "../src/indexer.mjs";
 import { matchCapabilities } from "../src/matcher.mjs";
 import { resolveSkillFile } from "../src/recall.mjs";
+import { confidence, rankCapabilities } from "../src/mcp_server.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const CLI_PATH = path.join(REPO_ROOT, "bin", "search-first.mjs");
@@ -741,4 +742,206 @@ test("UNIV12: Indexer discovers depth-2 nested skills, cross-root global symlink
   assert.ok(picked.includes("customer-segmentation"), `Expected customer-segmentation in ${JSON.stringify(picked)}`);
   assert.ok(picked.includes("store-ops"), `Expected store-ops in ${JSON.stringify(picked)}`);
   assert.ok(picked.includes("reels-editor"), `Expected reels-editor in ${JSON.stringify(picked)}`);
+});
+
+test("UNIV13: Parameterized `{{var}}` and `--target` work safely in `from-rules` & `verify-contract` with per-var evidence isolation", (t) => {
+  const { base, projDir, runCli } = makeEnv(t);
+  const outDir = path.join(base, "var-skills");
+  const rulesFile = path.join(base, "VAR_RULES.md");
+  fs.writeFileSync(
+    rulesFile,
+    [
+      "## Media Output Gate",
+      "- Target file must exist.",
+      "  - file: `{{target}}`",
+      "- Video marker check must print OK.",
+      "  - cmd: `node -e \"console.log(require('fs').readFileSync(process.argv[1],'utf8').trim())\" {{video}}`",
+      "  - matches: `^OK$`"
+    ].join("\n"),
+    "utf8"
+  );
+  fs.mkdirSync(path.join(projDir, "out"), { recursive: true });
+  fs.writeFileSync(path.join(projDir, "out", "ep1.txt"), "OK", "utf8");
+  fs.writeFileSync(path.join(projDir, "out", "ep2.txt"), "BAD", "utf8");
+
+  const conv = runCli(["contract", "from-rules", rulesFile, "--out-dir", outDir, "--yes", "--json"]);
+  assert.equal(conv.status, 0, conv.stderr);
+  const targetSkill = JSON.parse(conv.stdout).skills[0].targetFile;
+
+  // 1. Missing vars -> unverifiable (exit 2)
+  const missing = runCli(["verify-contract", targetSkill, "--cwd", projDir, "--run-commands", "--json"]);
+  assert.equal(missing.status, 2, missing.stdout);
+  assert.match(missing.stdout, /Missing template variable/i);
+
+  // 2. Valid --target and --var video=out/ep1.txt -> pass (exit 0)
+  const passEp1 = runCli([
+    "verify-contract", targetSkill, "--cwd", projDir,
+    "--target", "out/ep1.txt", "--var", "video=out/ep1.txt",
+    "--run-commands", "--json"
+  ]);
+  assert.equal(passEp1.status, 0, `${passEp1.stdout}\n${passEp1.stderr}`);
+  assert.equal(JSON.parse(passEp1.stdout).status, "pass");
+
+  // 3. Different --var video=out/ep2.txt -> MUST fail (exit 1), never reuse ep1 evidence
+  const failEp2 = runCli([
+    "verify-contract", targetSkill, "--cwd", projDir,
+    "--target", "out/ep1.txt", "--var", "video=out/ep2.txt",
+    "--run-commands", "--json"
+  ]);
+  assert.equal(failEp2.status, 1, `${failEp2.stdout}\n${failEp2.stderr}`);
+  assert.equal(JSON.parse(failEp2.stdout).status, "fail");
+
+  // 4. Shell injection & traversal must fail safely without executing shell
+  const inj = runCli([
+    "verify-contract", targetSkill, "--cwd", projDir,
+    "--target", "out/ep1.txt", "--var", "video=out/ep1.txt; echo PWNED",
+    "--run-commands", "--json"
+  ]);
+  assert.equal(inj.status, 1);
+  assert.match(inj.stdout, /Rejected unsafe value/i);
+  assert.doesNotMatch(inj.stdout, /PWNED/);
+
+  const trav = runCli([
+    "verify-contract", targetSkill, "--cwd", projDir,
+    "--target", "../../etc/passwd", "--var", "video=out/ep1.txt",
+    "--run-commands", "--json"
+  ]);
+  assert.equal(trav.status, 1);
+  assert.match(trav.stdout, /Rejected path traversal/i);
+});
+
+test("UNIV14: Explicit stable check IDs (`id:` / `معرف:`) survive full prose rewrites in `contract from-rules`", (t) => {
+  const { base, runCli } = makeEnv(t);
+  const rulesV1 = path.join(base, "RULES_V1.md");
+  const rulesV2 = path.join(base, "RULES_V2.md");
+  fs.writeFileSync(
+    rulesV1,
+    [
+      "## Studio Gate",
+      "- Resolution must be 1080x1920 vertical. [id: video-res-1080p | cmd: `node -e \"console.log('1080x1920')\"` | matches: `^1080x1920$`]",
+      "- الصوت يجب أن يطابق المعيار.",
+      "  - معرف: audio-lufs-gate",
+      "  - cmd: `node -e \"console.log('-14 LUFS')\"`",
+      "  - matches: `LUFS`",
+      "- Hook must land in first two seconds. [id: story-hook-check]"
+    ].join("\n"),
+    "utf8"
+  );
+  fs.writeFileSync(
+    rulesV2,
+    [
+      "## Studio Gate",
+      "- Exported clip dimensions have to stay vertical HD. [id: video-res-1080p | cmd: `node -e \"console.log('1080x1920')\"` | matches: `^1080x1920$`]",
+      "- إعادة صياغة كاملة لقاعدة اللودنس وجودة الماستر الصوتي.",
+      "  - معرف: audio-lufs-gate",
+      "  - cmd: `node -e \"console.log('-14 LUFS')\"`",
+      "  - matches: `LUFS`",
+      "- Completely rewritten pacing rule for opening retention. [id: story-hook-check]"
+    ].join("\n"),
+    "utf8"
+  );
+
+  const r1 = runCli(["contract", "from-rules", rulesV1, "--no-skill-read", "--json"]);
+  const r2 = runCli(["contract", "from-rules", rulesV2, "--no-skill-read", "--json"]);
+  assert.equal(r1.status, 0, r1.stderr);
+  assert.equal(r2.status, 0, r2.stderr);
+
+  const ids1 = JSON.parse(r1.stdout).skills[0].proposedContract.verify.map((v) => v.id);
+  const ids2 = JSON.parse(r2.stdout).skills[0].proposedContract.verify.map((v) => v.id);
+  assert.deepEqual(ids1, ["video-res-1080p", "audio-lufs-gate", "story-hook-check"]);
+  assert.deepEqual(ids2, ids1);
+});
+
+test("UNIV15: Agent-first protocol removes brand/polysemous injections, caps partial-match confidence, and keeps Tier C snippet <= 200 tok", (t) => {
+  const { homeDir, projDir } = makeEnv(t);
+  const skillsDir = path.join(homeDir, ".agents", "skills");
+  const corpus = [
+    ["shopify-seo", "Shopify ecommerce store SEO optimization, meta tags, and product schema."],
+    ["image-splitter", "Split large images into tiles and export grid slices."],
+    ["customer-retention", "Customer retention cohorts, churn analysis, and loyalty campaigns."],
+    ["coupon-mailer", "Send email newsletters and transactional receipts."],
+    ["pdf-tools", "Merge, extract, and inspect PDF documents."]
+  ];
+  for (const [slug, desc] of corpus) {
+    const d = path.join(skillsDir, slug);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), `---\nname: ${slug}\ndescription: ${JSON.stringify(desc)}\n---\n\n# ${slug}\n\n${desc}\n`, "utf8");
+  }
+  const idx = scanCapabilities({ homeDir, cwd: projDir });
+
+  // 1. "متجر تيليجرام" must NOT inject "shopify" or yield high-confidence shopify-seo
+  const tgMeta = {};
+  const tgRes = rankCapabilities("متجر تيليجرام", idx, { outMeta: tgMeta });
+  if (tgRes.length > 0 && tgRes[0].id === "shopify-seo") {
+    assert.equal(tgMeta.confidence.partialMatch, true, "Single-slot store match must be flagged partialMatch");
+    assert.ok(tgMeta.confidence.score <= 40, `Expected low confidence <=40, got ${tgMeta.confidence.score}`);
+  }
+
+  // 2. "تقسيم عملاء كوبونات" must NOT match image-splitter via standalone "تقسيم"
+  const segMeta = {};
+  const segRes = rankCapabilities("تقسيم عملاء كوبونات", idx, { outMeta: segMeta });
+  assert.equal(segRes.some((d) => d.id === "image-splitter"), false, `Unexpected image-splitter in ${JSON.stringify(segRes.map((d) => d.id))}`);
+
+  // 3. Direct confidence() check on partial coverage (1 of 3 slots)
+  const partialConf = confidence(
+    [{ id: "a" }, { id: "b" }],
+    new Map([
+      ["a", { id: "a", score: 12, contractFitScore: 0, missingPreconditions: [], matchedSlots: 1, numSlots: 3, matched: ["store"] }],
+      ["b", { id: "b", score: 2, contractFitScore: 0, missingPreconditions: [], matchedSlots: 1, numSlots: 3, matched: ["store"] }]
+    ])
+  );
+  assert.equal(partialConf.partialMatch, true);
+  assert.ok(partialConf.score <= 40, `Expected partial confidence <=40, got ${partialConf.score}`);
+
+  // 4. Tier C standing rule snippet remains <= 200 tokens
+  assert.ok(estimateTokens(installerMod.TIER_C_STANDING_RULE_SNIPPET) <= 200, "Tier C snippet must stay <=200 tokens");
+});
+
+test("UNIV16: Deep depth-3 skills, lowercase skill.md, multi-host plugin trees, and `sync --diagnose` report blocked symlink dirs", (t) => {
+  const { base, homeDir, projDir, runCli } = makeEnv(t);
+  const deepSkill = path.join(homeDir, ".muse", "skills", "pack", "cat", "deep-skill");
+  const cfgSkill = path.join(homeDir, ".config", "muse", "skills", "cfg-skill");
+  const lowerSkill = path.join(homeDir, ".agents", "skills", "lower-case-skill");
+  const claudePluginSkill = path.join(homeDir, ".claude", "plugins", "marketplaces", "acme", "plugins", "p1", "skills", "mp-skill");
+  const externalDir = path.join(base, "external-untrusted-skills");
+  const extSkill = path.join(externalDir, "ext-hidden");
+
+  for (const dir of [deepSkill, cfgSkill, lowerSkill, claudePluginSkill, extSkill]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  fs.writeFileSync(path.join(deepSkill, "SKILL.md"), "---\nname: deep-skill\ndescription: \"Depth 3 nested skill.\"\n---\n\n# deep-skill\n", "utf8");
+  fs.writeFileSync(path.join(cfgSkill, "SKILL.md"), "---\nname: cfg-skill\ndescription: \"Config muse skill.\"\n---\n\n# cfg-skill\n", "utf8");
+  fs.writeFileSync(path.join(lowerSkill, "skill.md"), "---\nname: lower-case-skill\ndescription: \"Lowercase skill filename.\"\n---\n\n# lower-case-skill\n", "utf8");
+  fs.writeFileSync(path.join(claudePluginSkill, "SKILL.md"), "---\nname: mp-skill\ndescription: \"Marketplace plugin skill.\"\n---\n\n# mp-skill\n", "utf8");
+  fs.writeFileSync(path.join(extSkill, "SKILL.md"), "---\nname: ext-hidden\ndescription: \"Blocked external symlink target.\"\n---\n\n# ext-hidden\n", "utf8");
+
+  let createdExtSym = false;
+  try {
+    fs.symlinkSync(extSkill, path.join(homeDir, ".muse", "skills", "ext-hidden-link"), process.platform === "win32" ? "junction" : "dir");
+    createdExtSym = true;
+  } catch { /* OS without symlink permission */ }
+
+  const idx = scanCapabilities({ homeDir, cwd: projDir, includeDiagnostics: true });
+  const ids = new Set(idx.docs.map((d) => d.id));
+  for (const expected of ["deep-skill", "cfg-skill", "lower-case-skill", "mp-skill"]) {
+    assert.ok(ids.has(expected), `Expected "${expected}" to be indexed, got ${JSON.stringify([...ids])}`);
+  }
+  assert.ok(idx.diagnostics, "Expected diagnostics object when includeDiagnostics=true");
+
+  if (createdExtSym) {
+    assert.equal(ids.has("ext-hidden"), false, "External symlink must stay blocked");
+    assert.ok(idx.diagnostics.totals.blockedSymlinks >= 1, "Diagnostics must count blocked symlink");
+    assert.ok(
+      idx.diagnostics.blockedTargetDirs.some((bt) => bt.dir.toLowerCase().includes("external-untrusted-skills")),
+      `Expected blocked target dir hint, got ${JSON.stringify(idx.diagnostics.blockedTargetDirs)}`
+    );
+  }
+
+  const diagRes = runCli(["sync", "--diagnose", "--json"]);
+  assert.equal(diagRes.status, 0, diagRes.stderr);
+  const parsed = JSON.parse(diagRes.stdout);
+  assert.ok(parsed.diagnostics && Array.isArray(parsed.diagnostics.roots));
+  if (createdExtSym) {
+    assert.ok(parsed.diagnostics.totals.blockedSymlinks >= 1);
+  }
 });

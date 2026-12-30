@@ -197,6 +197,26 @@ export interface CapabilityIndex {
     readonly hits: number;
     readonly misses: number;
   };
+  readonly diagnostics?: {
+    readonly roots: readonly {
+      readonly dir: string;
+      readonly scope: string;
+      readonly indexed: number;
+      readonly duplicates: number;
+      readonly blockedSymlinks: number;
+      readonly unreadable: number;
+    }[];
+    readonly blockedTargetDirs: readonly {
+      readonly dir: string;
+      readonly count: number;
+    }[];
+    readonly totals: {
+      readonly indexed: number;
+      readonly duplicates: number;
+      readonly blockedSymlinks: number;
+      readonly unreadable: number;
+    };
+  };
 }
 
 export interface ScanCapabilitiesOptions {
@@ -205,6 +225,7 @@ export interface ScanCapabilitiesOptions {
   extraDirs?: readonly string[];
   isolated?: boolean;
   includeWorkspace?: boolean;
+  includeDiagnostics?: boolean;
   cachePath?: string | null;
   writeCachePaths?: readonly string[] | null;
 }
@@ -231,6 +252,7 @@ export declare function defaultScanRoots(
   cwd?: string,
   options?: { includeWorkspace?: boolean }
 ): { readonly kind: "skill"; readonly scope: string; readonly dir: string }[];
+export declare function defaultPluginRoots(homeDir?: string): string[];
 
 export interface MatchCandidate {
   readonly id: string;
@@ -330,6 +352,7 @@ export declare function verifySkillContract(
     workspaceTrusted?: boolean;
     sinceMs?: number;
     sessionId?: string | null;
+    vars?: Readonly<Record<string, string>>;
   }
 ): ContractVerificationReport;
 export declare function arbitrateConflicts(
