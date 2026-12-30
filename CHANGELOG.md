@@ -1,5 +1,18 @@
 # Changelog
 
+## [16.6.1] - 2026-12-30 — `custom-skills` Auto-Discovery, Isolated Multi-Agent Vault/Doctor Profiles & Compact Repeat Hook Nudge
+
+- **Automatic Safe `$HOME` `custom-skills` Discovery (`src/recall.mjs`, `src/indexer.mjs`):**
+  - Extended `discoverDynamicSkillDirs(homeDir)` to safely discover `~/custom-skills`, `~/<dir>/custom-skills`, `~/<dir>/workspace/custom-skills`, and `~/.{config,local/share}/<dir>/custom-skills` while strictly rejecting symlink escapes outside `$HOME`.
+  - Added explicit roots for `~/.muse/custom-skills`, `~/.codex/skill-vault`, `~/.goose/skill-vault`, `~/.config/goose/skills`, and `~/.config/goose/skill-vault` in `getAllowedSkillRoots`, `defaultScanRoots`, and `loadVaultOriginalFrontmatters` (alongside `~/.agents/skill-vault`).
+- **Agent-Isolated `vault` Profiles & Honest `doctor` Budget (`src/vault.mjs`, `src/doctor.mjs`, `bin/search-first.mjs`):**
+  - Exported `SUPPORTED_VAULT_AGENTS = ["antigravity", "claude-code", "cursor", "muse", "codex", "goose", "agents"]` with isolated `getVaultPaths` profiles (including `muse`: `~/.muse/skills` + secondary `~/.muse/custom-skills` → `~/.muse/skill-vault`) and explicit errors on unsupported agent IDs instead of silently falling back to `antigravity`.
+  - Isolated `measureAgentOverheadTokens` so `muse`/`codex`/`goose`/`agents` only read their own `<base>/agents` and `<base>/mcp.json` (never inheriting `~/.claude.json`).
+  - Added `paths` to `analyzeCustomizationBudget` and `optimizeVault` outputs, printed `Paths:` in `vault optimize` previews, rejected unsupported `--agent` values with exit code `1`, iterated `SUPPORTED_VAULT_AGENTS` in `undo`, and updated `runDoctor` to score the detected agent (`[<agent>]` + `--agent <agent>` when non-`antigravity`).
+- **Compact Repeat Hook Nudge (`hooks/antigravity/pre_invocation.mjs`, `hooks/claude/user_prompt_submit.mjs`):**
+  - Shortened `MODEL_FIRST_REPEAT_NUDGE` from 159 chars to 98 chars (`< 144`-char `MODEL_FIRST_NUDGE`), fixing the pre-existing repeat-nudge length regression in `v14.1` tests.
+- **Verification & Honest Test-Skip Note:** `npm test` **`233/233` passing (`0` fail, `0` skipped on this host with Rust + Python 3.14)**; `npx -p typescript tsc --noEmit -p tsconfig.json` exit `0`; `eval --offline --json` **`17/17`** (`0` FP, `0` changedPicks, `4,068 → 841` est. tokens). Note: optional `PY1` (Python >= 3.9) and `RUST1` (Rust binary or `cargo`) tests skip cleanly when those toolchains are absent.
+
 ## [16.6.0] - 2026-12-30 — Full-Catalog Librarian Edition (Skills + Plugins + MCPs + Tools), 1-Line Approval Gate, Multi-Topic Search Rescue & Automatic `$HOME` Discovery
 
 - **Full-Catalog Librarian UX & 1-Line Approval Gate (`bin/search-first.mjs`, `skills/search-first/SKILL.md`, `src/installer.mjs`, `hooks/*/pre_invocation.mjs`, `hooks/claude/user_prompt_submit.mjs`, `src/auditor.mjs`):**

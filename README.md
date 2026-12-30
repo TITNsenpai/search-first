@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v16.6.0)
+# search-first (v16.6.1)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -37,7 +37,9 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## What's New in v16.6.0 (and v16.5.0 / v16.4.0 / v16.3.0 / v16.2.0 / v16.1.0 / v16.0.0)
+## What's New in v16.6.1 (and v16.6.0 / v16.5.0 / v16.4.0 / v16.3.0 / v16.2.0 / v16.1.0 / v16.0.0)
+
+- **`custom-skills` Auto-Discovery & Isolated Multi-Agent Vault/Doctor Profiles (`v16.6.1`):** `discoverDynamicSkillDirs` now safely auto-discovers `~/custom-skills`, `~/<dir>/custom-skills`, `~/<dir>/workspace/custom-skills`, and `~/.{config,local/share}/<dir>/custom-skills` strictly inside `$HOME`, plus explicit `~/.muse/custom-skills`, `~/.codex/skill-vault`, `~/.goose/skill-vault`, and `~/.config/goose/{skills,skill-vault}` roots and manifest recovery. Added isolated `SUPPORTED_VAULT_AGENTS` profiles (`antigravity`, `claude-code`, `cursor`, `muse`, `codex`, `goose`, `agents`) in `getVaultPaths`, strict errors on unknown agents (no silent Antigravity fallback), agent-isolated `measureAgentOverheadTokens` (never inheriting `~/.claude.json`), transparent `Paths:` preview lines in `vault optimize`, agent-scoped `doctor` budget badges, and compact `MODEL_FIRST_REPEAT_NUDGE` (98 chars < 144-char first-turn nudge) in both Tier A hooks.
 
 - **Full-Catalog Librarian Edition (Skills + Plugins + MCPs + Tools):** Simplified `--help`, `SKILL.md`, `TIER_C_STANDING_RULE_SNIPPET` (`<= 200` tok), and Tier A hooks around the 3-step Librarian workflow: (1) search your library across skills, plugins, MCPs & tools, (2) propose top 1–3 matches in one line and wait for approval, (3) load only approved items and execute. Every advanced command stays intact under `search-first --help --all`.
 - **`--lean` Preserves Plugins/MCPs + Multi-Host Tool Indexing:** `search_capabilities --lean` now returns matched plugins & MCPs alongside skills (never slicing them off behind 3 skills). Indexer discovers plugin manifests & MCP configs across `mcpServers`, VS Code `servers`, and OpenCode `mcp` (including `tools`/`alwaysAllow` names, never reading `env`/`headers` secrets).

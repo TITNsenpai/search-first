@@ -210,7 +210,17 @@ export function runDoctor({
       : `${ruleAudit.issueCount} duplicate rule leak(s) (~${ruleAudit.savedTokensPerTurn} wasted tok/turn) — run 'search-first audit --fix'`
   });
 
-  const budget = analyzeCustomizationBudget({ homeDir });
+  const detectedIds = agents.map((a) => a.id);
+  const budgetAgent =
+    ["antigravity", "claude-code", "cursor", "muse", "codex", "goose"].find((id) =>
+      detectedIds.includes(id)
+    ) || "antigravity";
+  const budget = analyzeCustomizationBudget({ homeDir, agent: budgetAgent });
+  const budgetPrefix = budgetAgent === "antigravity" ? "" : `[${budgetAgent}] `;
+  const optimizeCmd =
+    budgetAgent === "antigravity"
+      ? "search-first vault optimize --yes"
+      : `search-first vault optimize --agent ${budgetAgent} --yes`;
   checks.push({
     name: "customization-budget",
     // Advisory warning when over budget: prints WARN (never OK) while keeping fresh installs non-fatal.
@@ -218,8 +228,8 @@ export function runDoctor({
     level: budget.overBudget ? "warn" : "ok",
     advisory: Boolean(budget.overBudget),
     detail: budget.overBudget
-      ? `OVER BUDGET: ~${budget.currentTotalTokens}/${budget.budgetLimit} tok (${budget.currentBudgetPct}%, ~${budget.excludedCountEstimate} excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}) -> run 'search-first vault optimize --yes' to drop to ~${budget.projected.projectedTotalTokens} tok (0 excluded)`
-      : `healthy (~${budget.currentTotalTokens}/${budget.budgetLimit} tok, ${budget.currentBudgetPct}%, 0 excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}, vaulted=${budget.vaultedSkills})`
+      ? `${budgetPrefix}OVER BUDGET: ~${budget.currentTotalTokens}/${budget.budgetLimit} tok (${budget.currentBudgetPct}%, ~${budget.excludedCountEstimate} excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}) -> run '${optimizeCmd}' to drop to ~${budget.projected.projectedTotalTokens} tok (0 excluded)`
+      : `${budgetPrefix}healthy (~${budget.currentTotalTokens}/${budget.budgetLimit} tok, ${budget.currentBudgetPct}%, 0 excluded | skills=${budget.currentSkillsTokens}, mcp=${budget.mcpToolsTokens}, subagents=${budget.subagentsTokens}, vaulted=${budget.vaultedSkills})`
   });
 
   // Phase 5: Tier & active enforcement summary

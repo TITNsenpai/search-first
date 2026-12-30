@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-SEARCH_FIRST_SDK_VERSION = "16.6.0"
+SEARCH_FIRST_SDK_VERSION = "16.6.1"
 
 _ADAPTER_SKILL_SUBDIRS: Tuple[Tuple[str, ...], ...] = (
     (".gemini", "config", "skills", "search-first"),

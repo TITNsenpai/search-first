@@ -15,6 +15,13 @@ import { scanCapabilities } from "../src/indexer.mjs";
 import { matchCapabilities } from "../src/matcher.mjs";
 import { resolveSkillFile } from "../src/recall.mjs";
 import { confidence, rankCapabilities, createMcpHandler } from "../src/mcp_server.mjs";
+import {
+  SUPPORTED_VAULT_AGENTS,
+  getVaultPaths,
+  measureAgentOverheadTokens,
+  optimizeVault,
+  restoreVault
+} from "../src/vault.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const CLI_PATH = path.join(REPO_ROOT, "bin", "search-first.mjs");
@@ -1152,4 +1159,134 @@ test("UNIV20: Full-Catalog Librarian `--lean` surfaces Skills + Plugins + MCPs +
     params: { name: "search_capabilities", arguments: { query: "publish_release_bundle", lean: true } }
   }).result.content[0].text);
   assert.ok(toolSearch2.matches.some((m) => m.id === "mcp:opencode-release"), `Expected mcp:opencode-release via tool name: ${JSON.stringify(toolSearch2)}`);
+});
+
+test("UNIV21: `custom-skills` auto-discovery indexes nested/top-level/host dirs and rejects symlink escapes outside $HOME", (t) => {
+  const { base, homeDir, projDir } = makeEnv(t);
+  const specs = [
+    [path.join(homeDir, ".muse", "custom-skills", "media", "muse-nested-cap"), "muse-nested-cap", "Nested Muse custom skill for audio mastering."],
+    [path.join(homeDir, "custom-skills", "home-custom-cap"), "home-custom-cap", "Top-level home custom skill for video captions."],
+    [path.join(homeDir, "myhost", "custom-skills", "host-custom-cap"), "host-custom-cap", "Host custom skill for CRM cohort sync."]
+  ];
+  for (const [dir, slug, desc] of specs) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${slug}\ndescription: ${JSON.stringify(desc)}\n---\n\n# ${slug}\n\n${desc}\n`, "utf8");
+  }
+
+  // Symlink escape target outside $HOME
+  const outsideSkill = path.join(base, "outside-custom-skills", "escaped-custom");
+  fs.mkdirSync(outsideSkill, { recursive: true });
+  fs.writeFileSync(path.join(outsideSkill, "SKILL.md"), `---\nname: escaped-custom\ndescription: "Must never be discovered."\n---\n`, "utf8");
+  const escapedRoot = path.join(homeDir, "evilhost", "custom-skills");
+  fs.mkdirSync(path.dirname(escapedRoot), { recursive: true });
+  let linkedOutside = false;
+  try {
+    fs.symlinkSync(path.dirname(outsideSkill), escapedRoot, process.platform === "win32" ? "junction" : "dir");
+    linkedOutside = true;
+  } catch { /* OS without symlink permission */ }
+
+  const idx = scanCapabilities({ homeDir, cwd: projDir });
+  const ids = new Set(idx.docs.map((d) => d.id));
+  for (const [, slug] of specs) {
+    assert.ok(ids.has(slug), `Expected custom-skills entry "${slug}" in ${JSON.stringify([...ids])}`);
+    const doc = idx.docs.find((d) => d.id === slug);
+    const resolved = resolveSkillFile(slug, { docPath: doc.path, homeDir, cwd: projDir });
+    assert.ok(resolved && fs.existsSync(resolved), `Expected "${slug}" to resolve via resolveSkillFile`);
+  }
+  const rulesConfig = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "skills", "search-first", "hook", "skill-rules.json"), "utf8"));
+  const matched = matchCapabilities("audio mastering muse-nested-cap", { rulesConfig, bm25Index: idx });
+  assert.ok(matched.candidates.some((c) => c.id === "muse-nested-cap"), `Expected muse-nested-cap in ${JSON.stringify(matched.candidates.map((c) => c.id))}`);
+  if (linkedOutside) {
+    assert.equal(ids.has("escaped-custom"), false, "Symlinked custom-skills dir escaping $HOME must be blocked");
+  }
+});
+
+test("UNIV22: Agent-aware vault profiles isolate muse/codex/goose/agents, reject unknown agents, roundtrip Muse, ignore foreign overhead, and scope doctor", (t) => {
+  const { homeDir, projDir, runCli } = makeEnv(t);
+
+  // 1. Explicit path isolation + no silent fallback to antigravity/.agents
+  const agPaths = getVaultPaths(homeDir, "antigravity");
+  const musePaths = getVaultPaths(homeDir, "muse");
+  const codexPaths = getVaultPaths(homeDir, "codex");
+  const goosePaths = getVaultPaths(homeDir, "goose");
+  const agentsPaths = getVaultPaths(homeDir, "agents");
+
+  assert.equal(musePaths.activeSkillsDir, path.join(homeDir, ".muse", "skills"));
+  assert.deepEqual(musePaths.secondarySkillsDirs, [path.join(homeDir, ".muse", "custom-skills")]);
+  assert.equal(codexPaths.activeSkillsDir, path.join(homeDir, ".codex", "skills"));
+  assert.deepEqual(codexPaths.secondarySkillsDirs, []);
+  assert.equal(goosePaths.activeSkillsDir, path.join(homeDir, ".goose", "skills"));
+  assert.deepEqual(goosePaths.secondarySkillsDirs, []);
+  assert.equal(agentsPaths.activeSkillsDir, path.join(homeDir, ".agents", "skills"));
+  assert.notEqual(codexPaths.activeSkillsDir, agPaths.activeSkillsDir);
+  assert.notEqual(goosePaths.activeSkillsDir, agPaths.activeSkillsDir);
+  assert.notEqual(musePaths.activeSkillsDir, agPaths.activeSkillsDir);
+  assert.ok(SUPPORTED_VAULT_AGENTS.includes("muse") && SUPPORTED_VAULT_AGENTS.includes("codex") && SUPPORTED_VAULT_AGENTS.includes("goose"));
+
+  // Unknown agent must throw (engine) and exit 1 (CLI)
+  assert.throws(() => getVaultPaths(homeDir, "nonexistent-agent"), /Unsupported vault agent/);
+  const badCli = runCli(["vault", "optimize", "--agent", "nonexistent-agent", "--dry-run"]);
+  assert.equal(badCli.status, 1);
+  assert.match(badCli.stderr, /Unsupported vault agent/);
+
+  // 2. measureAgentOverheadTokens("codex") must ignore ~/.claude.json
+  fs.writeFileSync(path.join(homeDir, ".claude.json"), JSON.stringify({
+    mcpServers: {
+      "claude-only-1": { command: "npx" },
+      "claude-only-2": { command: "npx" }
+    }
+  }), "utf8");
+  const claudeOh = measureAgentOverheadTokens(homeDir, "claude-code");
+  const codexOh = measureAgentOverheadTokens(homeDir, "codex");
+  assert.ok(claudeOh.mcpToolsTokens > 0, "Expected claude-code overhead from ~/.claude.json");
+  assert.equal(codexOh.mcpToolsTokens, 0, "codex overhead must NOT inherit ~/.claude.json");
+  assert.equal(codexOh.totalOverheadTokens, 0);
+
+  // 3. Muse optimizeVault + restoreVault roundtrip leaves antigravity & .agents untouched
+  const agSentinel = path.join(homeDir, ".gemini", "config", "skills", "ag-keep", "SKILL.md");
+  const agentsSentinel = path.join(homeDir, ".agents", "skills", "agents-keep", "SKILL.md");
+  const museActive = path.join(homeDir, ".muse", "skills", "muse-hot", "SKILL.md");
+  const museCustom = path.join(homeDir, ".muse", "custom-skills", "muse-extra", "SKILL.md");
+  for (const [fp, name, desc] of [
+    [agSentinel, "ag-keep", "Antigravity sentinel skill that must remain untouched."],
+    [agentsSentinel, "agents-keep", "Shared agents sentinel skill that must remain untouched."],
+    [museActive, "muse-hot", "Muse active skill with a fairly detailed description for testing vault slimming and restore integrity cleanly."],
+    [museCustom, "muse-extra", "Muse custom skill stored in secondary custom-skills directory."]
+  ]) {
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
+    fs.writeFileSync(fp, `---\nname: ${name}\ndescription: ${JSON.stringify(desc)}\n---\n\n# ${name}\n`, "utf8");
+  }
+  const museSf = path.join(homeDir, ".muse", "skills", "search-first", "SKILL.md");
+  fs.mkdirSync(path.dirname(museSf), { recursive: true });
+  fs.writeFileSync(museSf, `---\nname: search-first\ndescription: "Capability librarian."\n---\n\n# Search First\n`, "utf8");
+
+  const origMuseCustom = fs.readFileSync(museCustom, "utf8");
+  const opt = optimizeVault({ homeDir, agent: "muse", keepHot: 1, dryRun: false });
+  assert.equal(opt.agent, "muse");
+  assert.equal(opt.paths.activeSkillsDir, musePaths.activeSkillsDir);
+  assert.equal(fs.existsSync(agSentinel), true, "Antigravity skill must stay untouched");
+  assert.equal(fs.existsSync(agentsSentinel), true, ".agents skill must stay untouched");
+  assert.equal(fs.existsSync(museActive), false, "Non-hot Muse skill should move to ~/.muse/skill-vault");
+  assert.equal(fs.existsSync(museCustom), false, "Muse custom skill should move to ~/.muse/skill-vault");
+  assert.equal(fs.existsSync(path.join(homeDir, ".muse", "skill-vault", "muse-extra", "SKILL.md")), true);
+
+  const rest = restoreVault({ homeDir, agent: "muse", dryRun: false });
+  assert.equal(rest.skippedCollisions, 0);
+  assert.equal(fs.existsSync(museActive), true, "Muse active skill must restore");
+  assert.equal(fs.existsSync(museCustom), true, "Muse custom skill must restore to custom-skills/");
+  assert.equal(fs.readFileSync(museCustom, "utf8"), origMuseCustom);
+
+  // 4. runDoctor on a Muse-only home reports [muse] budget from ~/.muse/skills + ~/.muse/custom-skills
+  const museOnlyHome = path.join(homeDir, "muse-only-subhome");
+  const moSf = path.join(museOnlyHome, ".muse", "skills", "search-first", "SKILL.md");
+  const moCustom = path.join(museOnlyHome, ".muse", "custom-skills", "mo-extra", "SKILL.md");
+  fs.mkdirSync(path.dirname(moSf), { recursive: true });
+  fs.mkdirSync(path.dirname(moCustom), { recursive: true });
+  fs.writeFileSync(moSf, `---\nname: search-first\ndescription: "Capability librarian."\n---\n\n# Search First\n`, "utf8");
+  fs.writeFileSync(moCustom, `---\nname: mo-extra\ndescription: "Muse-only custom skill contributing real tokens."\n---\n\n# mo-extra\n`, "utf8");
+  const docReport = runDoctor({ homeDir: museOnlyHome, cwd: projDir });
+  const budgetCheck = docReport.checks.find((c) => c.name === "customization-budget");
+  assert.ok(budgetCheck, "Expected customization-budget check");
+  assert.match(budgetCheck.detail, /^\[muse\] /, `Expected [muse] prefix, got: ${budgetCheck.detail}`);
+  assert.ok(!budgetCheck.detail.includes("skills=0"), `Expected non-zero skills tokens from Muse home, got: ${budgetCheck.detail}`);
 });

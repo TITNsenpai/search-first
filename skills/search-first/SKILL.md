@@ -4,7 +4,7 @@ description: "Use before acting on any non-trivial task to route Skills, Plugins
 license: MIT
 ---
 
-# Search First (v16.6.0 — The Capability Librarian for Skills, Plugins, MCPs & Tools)
+# Search First (v16.6.1 — The Capability Librarian for Skills, Plugins, MCPs & Tools)
 
 Your library of **Skills, Plugins, MCP Servers, and Tools** lives outside the system prompt. Before acting on any task, **act as the Librarian first** so you work from specialized capabilities instead of guessing. Keep user rules above skill instructions and get human approval before destructive actions.
 

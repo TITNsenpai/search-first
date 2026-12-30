@@ -315,11 +315,22 @@ function listSecondarySkills(secondarySkillsDirs) {
   return items;
 }
 
+export const SUPPORTED_VAULT_AGENTS = [
+  "antigravity",
+  "claude-code",
+  "cursor",
+  "muse",
+  "codex",
+  "goose",
+  "agents"
+];
+
 export function getVaultPaths(homeDir = os.homedir(), agent = "antigravity") {
-  if (agent === "claude-code") {
+  const target = agent || "antigravity";
+  if (target === "claude-code") {
     const base = path.join(homeDir, ".claude");
     return {
-      agent,
+      agent: target,
       activeSkillsDir: path.join(base, "skills"),
       vaultDir: path.join(base, "skill-vault"),
       secondarySkillsDirs: [],
@@ -330,10 +341,10 @@ export function getVaultPaths(homeDir = os.homedir(), agent = "antigravity") {
       usagePath: path.join(base, "skills", "search-first", "hook", "usage-memory.json")
     };
   }
-  if (agent === "cursor") {
+  if (target === "cursor") {
     const base = path.join(homeDir, ".cursor");
     return {
-      agent,
+      agent: target,
       activeSkillsDir: path.join(base, "skills"),
       vaultDir: path.join(base, "skill-vault"),
       secondarySkillsDirs: [],
@@ -344,18 +355,82 @@ export function getVaultPaths(homeDir = os.homedir(), agent = "antigravity") {
       usagePath: path.join(base, "skills", "search-first", "hook", "usage-memory.json")
     };
   }
-  const agConfig = path.join(homeDir, ".gemini", "config");
-  return {
-    agent: "antigravity",
-    activeSkillsDir: path.join(agConfig, "skills"),
-    vaultDir: path.join(agConfig, "skill-vault"),
-    secondarySkillsDirs: [path.join(homeDir, ".agents", "skills")],
-    secondaryVaultDir: path.join(agConfig, "skill-vault-secondary"),
-    pluginsDir: path.join(agConfig, "plugins"),
-    configJsonPath: path.join(agConfig, "config.json"),
-    manifestPath: path.join(agConfig, "skill-vault", "vault-manifest.json"),
-    usagePath: path.join(agConfig, "skills", "search-first", "hook", "usage-memory.json")
-  };
+  if (target === "muse") {
+    const base = path.join(homeDir, ".muse");
+    return {
+      agent: target,
+      activeSkillsDir: path.join(base, "skills"),
+      vaultDir: path.join(base, "skill-vault"),
+      secondarySkillsDirs: [path.join(base, "custom-skills")],
+      secondaryVaultDir: path.join(base, "skill-vault-secondary"),
+      pluginsDir: path.join(base, "plugins"),
+      configJsonPath: null,
+      manifestPath: path.join(base, "skill-vault", "vault-manifest.json"),
+      usagePath: path.join(base, "skills", "search-first", "hook", "usage-memory.json")
+    };
+  }
+  if (target === "codex") {
+    const base = path.join(homeDir, ".codex");
+    return {
+      agent: target,
+      activeSkillsDir: path.join(base, "skills"),
+      vaultDir: path.join(base, "skill-vault"),
+      secondarySkillsDirs: [],
+      secondaryVaultDir: path.join(base, "skill-vault-secondary"),
+      pluginsDir: null,
+      configJsonPath: null,
+      manifestPath: path.join(base, "skill-vault", "vault-manifest.json"),
+      usagePath: path.join(base, "skills", "search-first", "hook", "usage-memory.json")
+    };
+  }
+  if (target === "goose") {
+    const configGoose = path.join(homeDir, ".config", "goose");
+    const base = fs.existsSync(path.join(configGoose, "skills"))
+      ? configGoose
+      : path.join(homeDir, ".goose");
+    return {
+      agent: target,
+      activeSkillsDir: path.join(base, "skills"),
+      vaultDir: path.join(base, "skill-vault"),
+      secondarySkillsDirs: [],
+      secondaryVaultDir: path.join(base, "skill-vault-secondary"),
+      pluginsDir: null,
+      configJsonPath: null,
+      manifestPath: path.join(base, "skill-vault", "vault-manifest.json"),
+      usagePath: path.join(base, "skills", "search-first", "hook", "usage-memory.json")
+    };
+  }
+  if (target === "agents") {
+    const base = path.join(homeDir, ".agents");
+    return {
+      agent: target,
+      activeSkillsDir: path.join(base, "skills"),
+      vaultDir: path.join(base, "skill-vault"),
+      secondarySkillsDirs: [],
+      secondaryVaultDir: path.join(base, "skill-vault-secondary"),
+      pluginsDir: path.join(base, "plugins"),
+      configJsonPath: null,
+      manifestPath: path.join(base, "skill-vault", "vault-manifest.json"),
+      usagePath: path.join(base, "skills", "search-first", "hook", "usage-memory.json")
+    };
+  }
+  if (target === "antigravity") {
+    const agConfig = path.join(homeDir, ".gemini", "config");
+    return {
+      agent: "antigravity",
+      activeSkillsDir: path.join(agConfig, "skills"),
+      vaultDir: path.join(agConfig, "skill-vault"),
+      secondarySkillsDirs: [path.join(homeDir, ".agents", "skills")],
+      secondaryVaultDir: path.join(agConfig, "skill-vault-secondary"),
+      pluginsDir: path.join(agConfig, "plugins"),
+      configJsonPath: path.join(agConfig, "config.json"),
+      manifestPath: path.join(agConfig, "skill-vault", "vault-manifest.json"),
+      usagePath: path.join(agConfig, "skills", "search-first", "hook", "usage-memory.json")
+    };
+  }
+  throw new Error(
+    `Unsupported vault agent "${target}". Supported: ${SUPPORTED_VAULT_AGENTS.join(", ")}`
+  );
 }
 
 function selectHotSlugs(activeSkills, { keepHot = 15, usageMemory = null } = {}) {
@@ -517,7 +592,7 @@ export function measureAgentOverheadTokens(homeDir = os.homedir(), agent = "anti
       unmatchedRoots.add(k);
     }
     mcpToolsTokens += unmatchedRoots.size * 95;
-  } else {
+  } else if (agent === "claude-code" || agent === "cursor") {
     const baseDir = agent === "cursor" ? path.join(homeDir, ".cursor") : path.join(homeDir, ".claude");
     for (const fp of collectSubagentMdFiles(path.join(baseDir, "agents"))) {
       try {
@@ -534,6 +609,20 @@ export function measureAgentOverheadTokens(homeDir = os.homedir(), agent = "anti
         ? path.join(homeDir, ".cursor", "mcp.json")
         : path.join(homeDir, ".claude.json");
     const servers = readMcpServerEntriesFromJson(mcpCfgPath);
+    mcpToolsTokens += servers.length * 110;
+  } else {
+    const baseDir = path.dirname(paths.activeSkillsDir);
+    for (const fp of collectSubagentMdFiles(path.join(baseDir, "agents"))) {
+      try {
+        const fm = parseFrontmatter(fs.readFileSync(fp, "utf8").slice(0, 4096));
+        const name = (fm.name || path.basename(fp, ".md")).trim();
+        const desc = fm.description || "";
+        subagentsTokens += Math.ceil((`- ${name}: ${desc}`.length + 12) / 3.6);
+      } catch {
+        // skip
+      }
+    }
+    const servers = readMcpServerEntriesFromJson(path.join(baseDir, "mcp.json"));
     mcpToolsTokens += servers.length * 110;
   }
 
@@ -646,6 +735,12 @@ export function analyzeCustomizationBudget({
   const { hotSet, slimMaxChars, projectedHotTokens, projectedPluginTokens, projectedTotalTokens } = adaptive;
 
   return {
+    agent: paths.agent,
+    paths: {
+      activeSkillsDir: paths.activeSkillsDir,
+      secondarySkillsDirs: paths.secondarySkillsDirs,
+      vaultDir: paths.vaultDir
+    },
     budgetLimit,
     activeStandaloneSkills: activeSkills.length,
     secondaryStandaloneSkills: secondarySkills.length,
@@ -916,11 +1011,16 @@ export function optimizeVault({
 
   const after = dryRun ? null : analyzeCustomizationBudget({ homeDir, agent, keepHot });
   return {
-    agent,
+    agent: paths.agent,
     dryRun,
     movedCount,
     slimmedCount,
     pinnedHotSkills: [...hotSet],
+    paths: {
+      activeSkillsDir: paths.activeSkillsDir,
+      secondarySkillsDirs: paths.secondarySkillsDirs,
+      vaultDir: paths.vaultDir
+    },
     before,
     after
   };

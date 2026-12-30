@@ -47,7 +47,7 @@ const NUMERIC_CHOICE_RE = /^\s*\d+(?:[\s,،]+\d+)*\s*$/;
 const MODEL_FIRST_NUDGE =
   "[SF] Vaulted skills live outside prompt! T0 chat. T1: search_capabilities(lean)->propose 1 line+wait. T2: scout->call ask_question->prune->load.";
 const MODEL_FIRST_REPEAT_NUDGE =
-  "[SF | Librarian] Task? Search skills/plugins/MCPs/tools via search_capabilities(lean), propose top 1-3 in 1 line & wait for approval, then load this step only.";
+  "[SF] Task? search_capabilities(lean) for skills/plugins/MCPs/tools -> propose 1 line+wait -> load.";
 const STEP5_PRUNE_NUDGE =
   "[SF | STEP 5 PRUNE] User approved/answered! Drop unused tools, load ONLY the approved 1-3 skills via get_skill_instructions(skill_ids), and execute following their rules.";
 

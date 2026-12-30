@@ -261,7 +261,12 @@ function loadVaultOriginalFrontmatters(homeDir, extraDirs = []) {
   const manifestCandidates = [
     path.join(homeDir, ".gemini", "config", "skill-vault", "vault-manifest.json"),
     path.join(homeDir, ".claude", "skill-vault", "vault-manifest.json"),
-    path.join(homeDir, ".cursor", "skill-vault", "vault-manifest.json")
+    path.join(homeDir, ".cursor", "skill-vault", "vault-manifest.json"),
+    path.join(homeDir, ".muse", "skill-vault", "vault-manifest.json"),
+    path.join(homeDir, ".codex", "skill-vault", "vault-manifest.json"),
+    path.join(homeDir, ".goose", "skill-vault", "vault-manifest.json"),
+    path.join(homeDir, ".config", "goose", "skill-vault", "vault-manifest.json"),
+    path.join(homeDir, ".agents", "skill-vault", "vault-manifest.json")
   ];
   for (const dir of extraDirs) {
     if (!dir) continue;
@@ -503,17 +508,22 @@ export function defaultScanRoots(homeDir = os.homedir(), cwd = process.cwd(), { 
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".gemini", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".muse", "skills") },
     { kind: "skill", scope: "vault", dir: path.join(homeDir, ".muse", "skill-vault") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".muse", "custom-skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "muse", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "agents", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "opencode", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "claude", "skills") },
+    { kind: "skill", scope: "global", dir: path.join(homeDir, ".config", "goose", "skills") },
+    { kind: "skill", scope: "vault", dir: path.join(homeDir, ".config", "goose", "skill-vault") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".codex", "skills") },
+    { kind: "skill", scope: "vault", dir: path.join(homeDir, ".codex", "skill-vault") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".cline", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".roo", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".kilocode", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".opencode", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".copilot", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".goose", "skills") },
+    { kind: "skill", scope: "vault", dir: path.join(homeDir, ".goose", "skill-vault") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".kiro", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".trae", "skills") },
     { kind: "skill", scope: "global", dir: path.join(homeDir, ".continue", "skills") },

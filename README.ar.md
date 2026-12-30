@@ -15,7 +15,7 @@
 
 <div dir="rtl">
 
-# search-first (v16.6.0)
+# search-first (v16.6.1)
 
 **طبقة ضمان تنفيذ المهارات (`execution-assurance layer for skills`)**: مهارات بعقود قابلة للتحقق الآلي، تُحقن في لحظة الحاجة ككبسولات مضغوطة (`capsule`)، وتُفحص عند الإنهاء، وتُرتَّب حسب النتائج المسجّلة — **بدون أي مكتبات خارجية (`0 dependencies`)**.
 
@@ -27,7 +27,7 @@
 
 الوكيل يصنّف ويسأل ويختار وينفّذ ويتحقّق. الإنسان يوافق على أي خطوة مدمّرة.
 
-## ما الذي أضافته v15.0.0 – v16.6.0
+## ما الذي أضافته v15.0.0 – v16.6.1
 
 | المرحلة | الميزة |
 | :--- | :--- |
@@ -46,6 +46,7 @@
 | **v16.4.0 — إصلاحات الملاحظات الواقعية (CI مستقل، مساعدة الأوامر، تحذير الميزانية، الفهرسة المتداخلة والعربية)** | جعل فحص `skill_read` المولّد من `from-rules` بقيمة `required: false` افتراضياً لتنجح بوابات CI المستقلة بـ `exit 0` (مع `--no-skill-read` و`--require-skill-read`) + تحذير واضح عند تخطي أوامر بدون `--run-commands` (`exit 2 = UNVERIFIABLE`)؛ دعم `<subcommand> --help` / `-h` و`help <subcommand>`؛ طباعة `WARN` بدل `OK` عند تجاوز ميزانية التوكنز في `doctor`؛ مزامنة نسخة `skill-rules.json` مع اختبار يمنع انجرافها وتحديث `SKILL.md`؛ فهرسة مجلدات المهارات المتداخلة (`depth 2`) والـ symlinks الآمنة بين الجذور العامة + توسيع الجذور وجسر العربية (المتاجر، الريلز، تقسيم العملاء). ملاحظة أمانة: اختبارات `PY1` و`RUST1` الاختيارية تتخطى تلقائياً عند غياب Python 3.9+ أو Cargo (مثلاً `v16.3.0` كانت `219/219` مع Cargo و`218 pass + 1 skipped` بدونه). |
 | **v16.5.0 — بروتوكول فهم الطلب أولاً، ثقة صادقة للنتائج الجزئية، فهرسة عميقة + `sync --diagnose`، متغيرات `--var` ومعرّفات `id:` ثابتة** | تحديث `SKILL.md` و`TIER_C_STANDING_RULE_SNIPPET` و`search_capabilities` ليحلّل الوكيل الطلب أولاً ويرسل كلمات مجال دقيقة بدل الاعتماد على قواميس كلمات؛ حذف حقن البراندات/الكلمات الملتبسة من `ARABIC_BRIDGE` (`shopify`/`woocommerce` من `متجر`، و`instagram`/`tiktok` من `ريلز`، و`تقسيم` المنفردة)؛ ربط `confidence()` بنسبة تغطية الكلمات (`partialMatch: true` وسقف `<= 40` عند تغطية `<60%`)؛ فهرسة متداخلة حتى عمق `3` (و`6` في مجلدات plugins متعددة الوكلاء + `~/.config/*/skills` + `skill.md` بالحروف الصغيرة + الـ symlinked categories الآمنة) مع أمر `search-first sync --diagnose [--json]` لكشف المجلدات المحجوبة واقتراح `--skills-dir`؛ دعم قوالب `{{var}}` و`--var key=value`/`--target <path>` المعزولة بالأمان والهاش في `verify-contract` ومعرّفات ثابتة `id:`/`معرف:` لا تتغيّر عند إعادة صياغة القاعدة. |
 | **v16.6.0 — نسخة أمين المكتبة الكامل (مهارات + بلاجينز + MCPs + تولز)** | تبسيط `--help` و`SKILL.md` و`TIER_C_STANDING_RULE_SNIPPET` والهوكات لدور أمين المكتبة في 3 خطوات (يبحث في المهارات والبلاجينز وMCPs والتولز ← يعرض أنسب 1–3 في سطر واحد ويستنى موافقة ← يحمّل المعتمد بس وينفّذ)، مع إبقاء كل الأوامر المتقدمة تحت `search-first --help --all`؛ إصلاح `search --lean` عشان ميقصّش البلاجينز وMCPs بعد 3 مهارات + فهرسة `mcpServers`/`servers`/`mcp` وأسماء الأدوات (`tools`/`alwaysAllow`)؛ إنقاذ البحث متعدد المواضيع ومنع اقتراحات الـ trigram الغريبة؛ واكتشاف تلقائي آمن لمجلدات المهارات داخل `$HOME`. |
+| **v16.6.1 — اكتشاف `custom-skills` وعزل بروفايلات `vault` و`doctor`** | اكتشاف تلقائي آمن لمجلدات `custom-skills` داخل `$HOME` (`~/custom-skills`، `~/<dir>/custom-skills`، `~/<dir>/workspace/custom-skills`، `~/.{config,local/share}/<dir>/custom-skills`) ومسارات `~/.muse/custom-skills` ومخازن `codex`/`goose`/`.config/goose` واستعادة الأوصاف من `vault-manifest.json`؛ عزل بروفايلات `SUPPORTED_VAULT_AGENTS` (`antigravity`, `claude-code`, `cursor`, `muse`, `codex`, `goose`, `agents`) مع رفض صريح لأي `agent` غير مدعوم وعزل قياس `measureAgentOverheadTokens` وعرض `Paths:` في معاينة `vault optimize` وربط `doctor` بالوكيل المكتشف فعلياً؛ وإصلاح طول `MODEL_FIRST_REPEAT_NUDGE` (`98` حرفاً مقابل `144`) في هوكات Tier A. |
 
 [![CI](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml/badge.svg)](https://github.com/TITNsenpai/search-first/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/search-first-agent)](https://www.npmjs.com/package/search-first-agent)

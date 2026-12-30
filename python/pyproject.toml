@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "search-first"
-version = "16.6.0"
+version = "16.6.1"
 description = "Zero-dependency Python SDK for search-first: contract-verified skill routing, persistent MCP stdio client, and RED->GREEN evidence receipts for Python AI agent frameworks."
 readme = "README.md"
 license = "MIT"

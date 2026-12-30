@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * search-first v16.6.0 CLI — The Capability Librarian for AI Agents
+ * search-first v16.6.1 CLI — The Capability Librarian for AI Agents
  * Commands: up | search | read | doctor | sync | vault | undo | (--help --all for advanced)
  */
 
@@ -51,7 +51,14 @@ import { startMcpStdioServer, resolveDataPaths, createMcpHandler } from "../src/
 import { resolveSkillFile, extractSkillCore, splitEnvSkillDirs } from "../src/recall.mjs";
 import { formatRoutingCapsule, estimateTokens, SEARCH_FIRST_VERSION, SEARCH_FIRST_SHORT_VERSION } from "../src/capsule.mjs";
 import { computeRoi, formatRoiMarkdown } from "../src/roi.mjs";
-import { analyzeCustomizationBudget, optimizeVault, rebalanceVault, restoreVault, autoHealActiveVault } from "../src/vault.mjs";
+import {
+  SUPPORTED_VAULT_AGENTS,
+  analyzeCustomizationBudget,
+  optimizeVault,
+  rebalanceVault,
+  restoreVault,
+  autoHealActiveVault
+} from "../src/vault.mjs";
 import { detectSimilarSkillClusters, mergeSimilarClusters, restoreMergedClusters } from "../src/consolidator.mjs";
 import { buildInsightsReport } from "../src/telemetry.mjs";
 import { pinSkillVersion, verifyPinnedSkills, rollbackPinnedSkill, listPinnedSkills, unpinSkill } from "../src/pinning.mjs";
@@ -242,7 +249,7 @@ function formatExplainLines(res, { indent = "" } = {}) {
 
 function resolveDefaultVaultAgent() {
   const detected = detectAgents().map((a) => a.id);
-  for (const ag of ["antigravity", "claude-code", "cursor"]) {
+  for (const ag of ["antigravity", "claude-code", "cursor", "muse", "codex", "goose"]) {
     if (detected.includes(ag)) return ag;
   }
   return "antigravity";
@@ -1070,7 +1077,7 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   const m = wsOnly ? { restoredClusters: 0, restoredSkills: 0 } : restoreMergedClusters({ homeDir: ACTIVE_HOME, dryRun: dry });
   let vSkills = 0, vFm = 0;
   if (!wsOnly) {
-    for (const ag of ["antigravity", "claude-code", "cursor"]) {
+    for (const ag of SUPPORTED_VAULT_AGENTS) {
       const v = restoreVault({ homeDir: ACTIVE_HOME, agent: ag, dryRun: dry });
       vSkills += v.restoredSkillsCount;
       vFm += v.restoredFrontmattersCount;
@@ -1885,6 +1892,12 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
   const keepHot = keepIdx >= 0 ? Number(args[keepIdx + 1]) || 15 : 15;
   const agentIdx = args.indexOf("--agent");
   const agent = agentIdx >= 0 ? args[agentIdx + 1] : resolveDefaultVaultAgent();
+  if (!SUPPORTED_VAULT_AGENTS.includes(agent)) {
+    console.error(
+      `Unsupported vault agent "${agent}". Supported: ${SUPPORTED_VAULT_AGENTS.join(", ")}`
+    );
+    process.exit(1);
+  }
 
   if (sub === "status") {
     const report = analyzeCustomizationBudget({ agent, keepHot });
@@ -1893,6 +1906,9 @@ if (["project", "usage", "costs", "quality", "dashboard", "sandbox", "workflow"]
     const out = optimizeVault({ agent, keepHot, dryRun });
     console.log(
       `${dryRun ? "[DRY RUN] " : ""}[${agent}] Vault optimization | moved to L2 vault=${out.movedCount} | slimmed L1/plugin frontmatters=${out.slimmedCount} | pinned L1 hot=${out.pinnedHotSkills.length}`
+    );
+    console.log(
+      `  Paths:  active=${out.paths.activeSkillsDir} | secondary=${out.paths.secondarySkillsDirs.join(", ") || "none"} | vault=${out.paths.vaultDir}`
     );
     console.log(
       `  Before: ~${out.before.currentTotalTokens} / ${out.before.budgetLimit} tok (${out.before.currentBudgetPct}%, ~${out.before.excludedCountEstimate} excluded)`

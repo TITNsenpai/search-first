@@ -139,6 +139,7 @@ export function discoverDynamicSkillDirs(homeDir = os.homedir()) {
 
         pushContainedHomeSkillDir(path.join(homeDir, "skills"));
         pushContainedHomeSkillDir(path.join(homeDir, "skill-vault"));
+        pushContainedHomeSkillDir(path.join(homeDir, "custom-skills"));
 
         let topEntries = [];
         try {
@@ -152,7 +153,9 @@ export function discoverDynamicSkillDirs(homeDir = os.homedir()) {
           const base = path.join(homeDir, entry.name);
           pushContainedHomeSkillDir(path.join(base, "skills"));
           pushContainedHomeSkillDir(path.join(base, "skill-vault"));
+          pushContainedHomeSkillDir(path.join(base, "custom-skills"));
           pushContainedHomeSkillDir(path.join(base, "workspace", "skills"));
+          pushContainedHomeSkillDir(path.join(base, "workspace", "custom-skills"));
         }
 
         for (const xdgBase of [path.join(homeDir, ".config"), path.join(homeDir, ".local", "share")]) {
@@ -169,6 +172,7 @@ export function discoverDynamicSkillDirs(homeDir = os.homedir()) {
             const base = path.join(xdgBase, entry.name);
             pushContainedHomeSkillDir(path.join(base, "skills"));
             pushContainedHomeSkillDir(path.join(base, "skill-vault"));
+            pushContainedHomeSkillDir(path.join(base, "custom-skills"));
           }
         }
       }
@@ -193,21 +197,26 @@ export function getAllowedSkillRoots(homeDir = os.homedir(), cwd = process.cwd()
     path.join(homeDir, ".gemini", "skills"),
     path.join(homeDir, ".muse", "skills"),
     path.join(homeDir, ".muse", "skill-vault"),
+    path.join(homeDir, ".muse", "custom-skills"),
     path.join(homeDir, ".config", "muse", "skills"),
     path.join(homeDir, ".config", "agents", "skills"),
     path.join(homeDir, ".config", "opencode", "skills"),
     path.join(homeDir, ".config", "claude", "skills"),
+    path.join(homeDir, ".config", "goose", "skills"),
+    path.join(homeDir, ".config", "goose", "skill-vault"),
     path.join(homeDir, ".claude", "plugins"),
     path.join(homeDir, ".muse", "plugins"),
     path.join(homeDir, ".cursor", "plugins"),
     path.join(homeDir, ".agents", "plugins"),
     path.join(homeDir, ".codex", "skills"),
+    path.join(homeDir, ".codex", "skill-vault"),
     path.join(homeDir, ".cline", "skills"),
     path.join(homeDir, ".roo", "skills"),
     path.join(homeDir, ".kilocode", "skills"),
     path.join(homeDir, ".opencode", "skills"),
     path.join(homeDir, ".copilot", "skills"),
     path.join(homeDir, ".goose", "skills"),
+    path.join(homeDir, ".goose", "skill-vault"),
     path.join(homeDir, ".kiro", "skills"),
     path.join(homeDir, ".trae", "skills"),
     path.join(homeDir, ".continue", "skills"),
