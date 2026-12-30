@@ -1096,6 +1096,160 @@ export function scanCapabilities({
     mergeBlockedTargets(agPluginDiag);
   }
 
+  const extractDeclaredToolNames = (cfg) => {
+    const out = [];
+    const seenTools = new Set();
+    const pushTool = (raw) => {
+      if (typeof raw !== "string") return;
+      const t = raw.trim();
+      if (!t || !/^[A-Za-z0-9_.:-]{1,64}$/.test(t) || seenTools.has(t.toLowerCase())) return;
+      seenTools.add(t.toLowerCase());
+      out.push(t);
+    };
+    if (Array.isArray(cfg?.tools)) {
+      for (const item of cfg.tools) {
+        if (typeof item === "string") pushTool(item);
+        else if (item && typeof item === "object" && typeof item.name === "string") pushTool(item.name);
+        if (out.length >= 25) break;
+      }
+    } else if (cfg?.tools && typeof cfg.tools === "object") {
+      for (const k of Object.keys(cfg.tools)) {
+        pushTool(k);
+        if (out.length >= 25) break;
+      }
+    }
+    for (const arr of [cfg?.alwaysAllow, cfg?.allowedTools]) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        pushTool(item);
+        if (out.length >= 25) break;
+      }
+    }
+    return out;
+  };
+
+  const registerMcpConfigObject = (parsed, configFilePath) => {
+    if (!parsed || typeof parsed !== "object") return;
+    const serverMaps = [];
+    for (const key of ["mcpServers", "servers", "mcp"]) {
+      const m = parsed[key];
+      if (m && typeof m === "object" && !Array.isArray(m)) serverMaps.push(m);
+    }
+    for (const serverMap of serverMaps) {
+      for (const [serverId, cfg] of Object.entries(serverMap)) {
+        if (serverId === "search-first") continue;
+        if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) continue;
+        if (cfg.disabled === true || cfg.enabled === false) continue;
+        const mcpId = `mcp:${serverId}`;
+        if (seen.has(mcpId) || seen.has(serverId)) continue;
+        const toolNames = extractDeclaredToolNames(cfg);
+        const baseDesc = sanitizeMcpConfigSummary(cfg);
+        const toolSummary = toolNames.length > 0
+          ? `Tools: ${toolNames.slice(0, 6).join(", ")}${toolNames.length > 6 ? "…" : ""}`
+          : "";
+        const desc = toolSummary ? `${baseDesc} | ${toolSummary}` : baseDesc;
+        const toolText = toolNames.join(" ").replace(/[_.-]+/g, " ");
+        const textForIndex = `${serverId} ${serverId.replace(/[_-]+/g, " ")} ${desc} ${toolText}`;
+        const cleanIdTokens = extractCleanIdTokens(mcpId);
+        const rawIdParts = serverId.toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
+        const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
+
+        seen.set(mcpId, {
+          id: mcpId,
+          kind: "mcp",
+          vendor: "",
+          idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
+          description: compactSummary(desc, 92),
+          path: encodeCompactPath(configFilePath, homeDir),
+          tokens: tokenize(textForIndex, { forIndex: true }),
+          concepts: computeConceptProfile(textForIndex),
+          simhash: computeLatinSimHash(`${serverId} ${toolNames.slice(0, 6).join(" ")}`)
+        });
+      }
+    }
+  };
+
+  const scanExternalPluginTree = (pRoot, maxDepth = 4) => {
+    const visited = new Set();
+    const walkPlugin = (curDir, depth) => {
+      if (depth > maxDepth) return;
+      let realDir = "";
+      try {
+        realDir = fs.realpathSync(curDir);
+      } catch {
+        return;
+      }
+      const vKey = process.platform === "win32" ? realDir.toLowerCase() : realDir;
+      if (visited.has(vKey)) return;
+      visited.add(vKey);
+
+      for (const mf of ["plugin.json", path.join(".claude-plugin", "plugin.json")]) {
+        const manifestPath = path.join(curDir, mf);
+        if (!fs.existsSync(manifestPath)) continue;
+        try {
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+          const dirBase = path.basename(curDir);
+          const pName = sanitizeUntrustedSkillText(manifest?.name || dirBase, { maxChars: 64 }) || dirBase;
+          const pluginId = `plugin:${pName}`;
+          if (!seen.has(pluginId)) {
+            const kw = Array.isArray(manifest.keywords) ? manifest.keywords.join(" ") : "";
+            const extraNames = [
+              ...(Array.isArray(manifest.clis) ? manifest.clis : []),
+              ...(Array.isArray(manifest.commands) ? manifest.commands : []),
+              ...(Array.isArray(manifest.tools) ? manifest.tools : [])
+            ]
+              .map((x) => (typeof x === "string" ? x : x?.name || ""))
+              .filter(Boolean)
+              .slice(0, 15)
+              .join(" ");
+            const baseDesc = sanitizeUntrustedSkillText(manifest.description || `Plugin ${manifest.displayName || pName}`, { maxChars: 240 });
+            const textForIndex = `${pName} ${dirBase} ${manifest.displayName || ""} ${baseDesc} ${kw} ${extraNames}`;
+            const cleanIdTokens = extractCleanIdTokens(pluginId);
+            const rawIdParts = pName.toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
+            const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
+            seen.set(pluginId, {
+              id: pluginId,
+              kind: "plugin",
+              vendor: "",
+              idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
+              description: compactSummary(baseDesc, 92),
+              path: encodeCompactPath(manifestPath, homeDir),
+              tokens: tokenize(textForIndex, { forIndex: true }),
+              concepts: computeConceptProfile(textForIndex),
+              simhash: computeLatinSimHash(`${pName} ${kw} ${baseDesc.slice(0, 100)}`)
+            });
+          }
+        } catch {
+          // ignore malformed manifest
+        }
+      }
+      for (const mcf of ["mcp.json", ".mcp.json", "mcp_config.json"]) {
+        const mcpPath = path.join(curDir, mcf);
+        if (!fs.existsSync(mcpPath)) continue;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(mcpPath, "utf8"));
+          registerMcpConfigObject(parsed, mcpPath);
+        } catch {
+          // ignore malformed plugin MCP config
+        }
+      }
+      if (depth >= maxDepth) return;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(curDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const lower = e.name.toLowerCase();
+        if (e.name.startsWith(".") || lower === "skills" || NESTED_CATEGORY_SKIP.has(lower)) continue;
+        walkPlugin(path.join(curDir, e.name), depth + 1);
+      }
+    };
+    walkPlugin(pRoot, 0);
+  };
+
   // 2b. Multi-host plugin & marketplace trees (`~/.claude/plugins`, `~/.muse/plugins`, `~/.cursor/plugins`, `~/.agents/plugins`)
   for (const pRoot of pluginRootsList) {
     if (path.resolve(pRoot) === path.resolve(pluginsRoot)) continue;
@@ -1114,6 +1268,7 @@ export function scanCapabilities({
       allowedGlobalRealRoots,
       { maxDepth: 6, diag: pDiag }
     );
+    scanExternalPluginTree(pRoot, 4);
     mergeBlockedTargets(pDiag);
   }
 
@@ -1199,40 +1354,54 @@ export function scanCapabilities({
     }
   }
 
-  // 4. Fallback global MCP configs across all supported agents
+  // 4. Global MCP configs & declared tool names across all supported agents
   const mcpConfigPaths = [
     path.join(homeDir, ".gemini", "config", "mcp_config.json"),
+    path.join(homeDir, ".gemini", "settings.json"),
     path.join(homeDir, ".claude.json"),
+    path.join(homeDir, ".claude", "settings.json"),
+    path.join(homeDir, ".claude", ".mcp.json"),
     path.join(homeDir, ".cursor", "mcp.json"),
     path.join(homeDir, ".codeium", "windsurf", "mcp_config.json"),
-    path.join(homeDir, ".gemini", "settings.json")
+    path.join(homeDir, ".muse", "mcp.json"),
+    path.join(homeDir, ".muse", "mcp_config.json"),
+    path.join(homeDir, ".muse", "settings.json"),
+    path.join(homeDir, ".agents", "mcp.json"),
+    path.join(homeDir, ".agents", "mcp_config.json"),
+    path.join(homeDir, ".codex", "mcp.json"),
+    path.join(homeDir, ".continue", "config.json"),
+    path.join(homeDir, ".roo", "mcp.json"),
+    path.join(homeDir, ".cline", "mcp.json"),
+    path.join(homeDir, ".opencode", "mcp.json"),
+    path.join(homeDir, ".config", "opencode", "opencode.json"),
+    path.join(homeDir, ".vscode", "mcp.json"),
+    path.join(homeDir, ".config", "Code", "User", "mcp.json")
   ];
+  if (process.env.SEARCH_FIRST_MCP_CONFIG && process.env.SEARCH_FIRST_MCP_CONFIG.trim()) {
+    mcpConfigPaths.push(path.resolve(process.env.SEARCH_FIRST_MCP_CONFIG.trim()));
+  }
+  const installManifestPath = path.join(homeDir, ".search-first-install.json");
+  if (fs.existsSync(installManifestPath)) {
+    try {
+      const man = JSON.parse(fs.readFileSync(installManifestPath, "utf8"));
+      for (const ag of man?.installedAgents || []) {
+        if (ag?.mcpJson && typeof ag.mcpJson === "string") {
+          mcpConfigPaths.push(path.resolve(ag.mcpJson));
+        }
+      }
+    } catch {
+      // ignore malformed manifest
+    }
+  }
+  const seenMcpConfigPaths = new Set();
   for (const mcpConfigPath of mcpConfigPaths) {
+    const key = process.platform === "win32" ? mcpConfigPath.toLowerCase() : mcpConfigPath;
+    if (seenMcpConfigPaths.has(key)) continue;
+    seenMcpConfigPaths.add(key);
     if (!fs.existsSync(mcpConfigPath)) continue;
     try {
       const mcp = JSON.parse(fs.readFileSync(mcpConfigPath, "utf8"));
-      for (const [serverId, cfg] of Object.entries(mcp.mcpServers || {})) {
-        if (serverId === "search-first") continue;
-        const mcpId = `mcp:${serverId}`;
-        if (seen.has(mcpId) || seen.has(serverId)) continue;
-        const desc = sanitizeMcpConfigSummary(cfg);
-        const textForIndex = `${serverId} ${serverId} ${desc}`;
-        const cleanIdTokens = extractCleanIdTokens(mcpId);
-        const rawIdParts = serverId.toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter((p) => p.length >= 2);
-        const hasGenericIdPart = rawIdParts.some((p) => GENERIC_ID_TOKENS.has(p));
-
-        seen.set(mcpId, {
-          id: mcpId,
-          kind: "mcp",
-          vendor: "",
-          idTokens: hasGenericIdPart ? cleanIdTokens : undefined,
-          description: compactSummary(desc, 92),
-          path: encodeCompactPath(mcpConfigPath, homeDir),
-          tokens: tokenize(textForIndex, { forIndex: true }),
-          concepts: computeConceptProfile(textForIndex),
-          simhash: computeLatinSimHash(serverId)
-        });
-      }
+      registerMcpConfigObject(mcp, mcpConfigPath);
     } catch {
       // ignore
     }

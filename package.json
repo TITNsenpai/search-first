@@ -1,6 +1,6 @@
 {
   "name": "search-first-agent",
-  "version": "16.5.0",
+  "version": "16.6.0",
   "description": "Execution-assurance layer for AI-agent skills: machine-checkable contracts, JIT capsule loading, compliance verification, outcome-weighted routing & universal Tier A-D compatibility (0 deps)",
   "type": "module",
   "main": "./src/index.mjs",

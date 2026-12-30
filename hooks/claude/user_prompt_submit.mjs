@@ -45,11 +45,11 @@ const SYNC_THROTTLE_MS = 60_000;
 const MAX_CACHE_ENTRIES = 48;
 const NUMERIC_CHOICE_RE = /^\s*\d+(?:[\s,،]+\d+)*\s*$/;
 const MODEL_FIRST_NUDGE =
-  "[SF] Vaulted skills live outside prompt! T0 chat: answer. T1: search_capabilities(lean)->load best fit. T2 broad: scout->call ask_question if needed->prune->load.";
+  "[SF] Vaulted skills live outside prompt! T0 chat. T1: search_capabilities(lean)->propose 1 line+wait. T2: scout->call ask_question->prune->load.";
 const MODEL_FIRST_REPEAT_NUDGE =
-  "[SF] Task? T1: search_capabilities(lean). T2: scout->clarify->prune. Load this step only.";
+  "[SF | Librarian] Task? Search skills/plugins/MCPs/tools via search_capabilities(lean), propose top 1-3 in 1 line & wait for approval, then load this step only.";
 const STEP5_PRUNE_NUDGE =
-  "[SF | STEP 5 PRUNE] User answered! Review scouted tools: DROP unused ones to save tokens, re-search only new needs, then batch-load ONLY final 1-3 skills via get_skill_instructions(skill_ids).";
+  "[SF | STEP 5 PRUNE] User approved/answered! Drop unused tools, load ONLY the approved 1-3 skills via get_skill_instructions(skill_ids), and execute following their rules.";
 
 const FAST_SIMPLE_SET = new Set([
   "hi", "hello", "hey", "thanks", "thank", "ok", "okay", "yes", "no", "cool", "great", "done", "continue",

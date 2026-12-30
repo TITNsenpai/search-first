@@ -14,7 +14,7 @@ import { auditSkillBundle } from "../src/auditor.mjs";
 import { scanCapabilities } from "../src/indexer.mjs";
 import { matchCapabilities } from "../src/matcher.mjs";
 import { resolveSkillFile } from "../src/recall.mjs";
-import { confidence, rankCapabilities } from "../src/mcp_server.mjs";
+import { confidence, rankCapabilities, createMcpHandler } from "../src/mcp_server.mjs";
 
 const REPO_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const CLI_PATH = path.join(REPO_ROOT, "bin", "search-first.mjs");
@@ -944,4 +944,212 @@ test("UNIV16: Deep depth-3 skills, lowercase skill.md, multi-host plugin trees, 
   if (createdExtSym) {
     assert.ok(parsed.diagnostics.totals.blockedSymlinks >= 1);
   }
+});
+
+test("UNIV17: Concise Librarian `--help` vs `--help --all` / `help all` and single-query `search_capabilities` arming approval handoff", (t) => {
+  const { homeDir, projDir, runCli } = makeEnv(t);
+  const shortHelp = runCli(["--help"]);
+  assert.equal(shortHelp.status, 0);
+  const nonEmptyLines = shortHelp.stdout.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  assert.ok(nonEmptyLines.length <= 30, `Expected concise Librarian help <=30 lines, got ${nonEmptyLines.length}`);
+  assert.match(shortHelp.stdout, /search-first search/i);
+  assert.match(shortHelp.stdout, /search-first read/i);
+  assert.match(shortHelp.stdout, /--help --all/i);
+  assert.doesNotMatch(shortHelp.stdout, /search-first rollback/i);
+  assert.doesNotMatch(shortHelp.stdout, /search-first handoff/i);
+
+  for (const args of [["--help", "--all"], ["help", "all"]]) {
+    const fullHelp = runCli(args);
+    assert.equal(fullHelp.status, 0);
+    assert.match(fullHelp.stdout, /contract from-rules/i);
+    assert.match(fullHelp.stdout, /verify-contract/i);
+    assert.match(fullHelp.stdout, /workflow plan/i);
+    assert.match(fullHelp.stdout, /handoff/i);
+    assert.match(fullHelp.stdout, /rollback/i);
+  }
+
+  // Install Antigravity hook in fake home and verify single-query T1 search arms pendingScout for "تمام" approval
+  installerMod.installAll({ repoRoot: REPO_ROOT, homeDir, cwd: projDir, onlyAgents: ["antigravity"] });
+  const skillsDir = path.join(homeDir, ".gemini", "config", "skills", "store-ops");
+  const hookDir = path.join(homeDir, ".gemini", "config", "skills", "search-first", "hook");
+  fs.mkdirSync(skillsDir, { recursive: true });
+  fs.writeFileSync(path.join(skillsDir, "SKILL.md"), "---\nname: store-ops\ndescription: \"Ecommerce store operations.\"\n---\n\n# Store Ops\n", "utf8");
+
+  const idx = scanCapabilities({ homeDir, cwd: projDir });
+  const rpc = createMcpHandler({ index: idx, homeDir, defaultCwd: projDir, dataDir: hookDir });
+  const sr = rpc({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "search_capabilities", arguments: { query: "store", lean: true } }
+  });
+  const body = JSON.parse(sr.result.content[0].text);
+  assert.ok(body.matches.some((m) => m.id === "store-ops"));
+
+  const tc = JSON.parse(fs.readFileSync(path.join(hookDir, "turn-cache.json"), "utf8"));
+  assert.ok(tc.pendingScout?.ts > 0, "Single-query T1 search must arm pendingScout");
+
+  const hookFile = path.join(homeDir, ".gemini", "config", "hooks", "search_first_pre_invocation.mjs");
+  const approvalRes = spawnSync(process.execPath, [hookFile], {
+    input: JSON.stringify({ conversationId: "lib-1", invocationNum: 0, lastUserInput: "تمام" }),
+    encoding: "utf8",
+    env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir, SEARCH_FIRST_HOME: homeDir }
+  });
+  const msg = JSON.parse(approvalRes.stdout).injectSteps?.[0]?.systemMessage?.systemMessage || "";
+  assert.match(msg, /STEP 5 PRUNE/i, `Expected STEP 5 PRUNE on approval reply "تمام", got: ${msg}`);
+});
+
+test("UNIV18: Multi-topic English search rescue finds all specialists and unrelated multi-word query returns noMatch (zero trigram noise)", (t) => {
+  const { homeDir, projDir } = makeEnv(t);
+  const skillsDir = path.join(homeDir, ".agents", "skills");
+  const specs = [
+    ["store-ops", "Ecommerce store operations, orders, and inventory."],
+    ["reels-editor", "Short-form reels video editing and motion cuts."],
+    ["customer-segmentation", "Customer segmentation using RFM cohorts and CRM audiences."]
+  ];
+  for (const [slug, desc] of specs) {
+    const d = path.join(skillsDir, slug);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), `---\nname: ${slug}\ndescription: ${JSON.stringify(desc)}\n---\n\n# ${slug}\n\n${desc}\n`, "utf8");
+  }
+  for (let i = 0; i < 60; i++) {
+    const d = path.join(skillsDir, `filler-tool-${i}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), `---\nname: filler-tool-${i}\ndescription: "Generic filler utility number ${i} for unrelated domain tasks."\n---\n\n# filler-${i}\n`, "utf8");
+  }
+  const idx = scanCapabilities({ homeDir, cwd: projDir });
+  const rpc = createMcpHandler({ index: idx, homeDir, defaultCwd: projDir, dataDir: path.join(projDir, ".sf") });
+
+  const q1 = JSON.parse(rpc({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "search_capabilities", arguments: { query: "store reels customer segmentation", lean: true, limit: 5 } }
+  }).result.content[0].text);
+  const ids1 = new Set((q1.matches || []).map((m) => m.id));
+  assert.ok(ids1.has("store-ops") && ids1.has("reels-editor") && ids1.has("customer-segmentation"), `Missing specialists in ${JSON.stringify([...ids1])}`);
+
+  const q2 = JSON.parse(rpc({
+    jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: "search_capabilities", arguments: { query: "ecommerce store, short reels, customer segmentation", lean: true, limit: 5 } }
+  }).result.content[0].text);
+  const ids2 = new Set((q2.matches || []).map((m) => m.id));
+  assert.ok(ids2.has("store-ops") && ids2.has("reels-editor") && ids2.has("customer-segmentation"), `Missing comma-split specialists in ${JSON.stringify([...ids2])}`);
+
+  const noise = JSON.parse(rpc({
+    jsonrpc: "2.0", id: 3, method: "tools/call",
+    params: { name: "search_capabilities", arguments: { query: "quantum submarine orbital telescope", lean: true, limit: 5 } }
+  }).result.content[0].text);
+  assert.equal(noise.noMatch, true, `Expected honest noMatch, got ${JSON.stringify(noise)}`);
+  assert.deepEqual(noise.matches, []);
+});
+
+test("UNIV19: Automatic safe `$HOME` library discovery indexes non-standard skill dirs without flags and blocks outside-$HOME escapes", (t) => {
+  const { base, homeDir, projDir } = makeEnv(t);
+  const locations = [
+    [path.join(homeDir, "skills", "top-helper"), "top-helper"],
+    [path.join(homeDir, "clawd", "skills", "clawd-helper"), "clawd-helper"],
+    [path.join(homeDir, ".openclaw", "workspace", "skills", "ws-helper"), "ws-helper"],
+    [path.join(homeDir, ".local", "share", "custom-ide", "skills", "ide-helper"), "ide-helper"]
+  ];
+  for (const [dir, slug] of locations) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"), `---\nname: ${slug}\ndescription: "Auto-discovered home helper ${slug}."\n---\n\n# ${slug}\n`, "utf8");
+  }
+  const outsideSkills = path.join(base, "outside-home-skills");
+  const evilDir = path.join(outsideSkills, "evil-skill");
+  fs.mkdirSync(evilDir, { recursive: true });
+  fs.writeFileSync(path.join(evilDir, "SKILL.md"), "---\nname: evil-skill\ndescription: \"Outside home secret.\"\n---\n\n# evil\n", "utf8");
+  let linkedOutside = false;
+  try {
+    fs.symlinkSync(outsideSkills, path.join(homeDir, "fake-agent", "skills"), process.platform === "win32" ? "junction" : "dir");
+    linkedOutside = true;
+  } catch { /* OS without symlink permission */ }
+
+  const idx = scanCapabilities({ homeDir, cwd: projDir });
+  const ids = new Set(idx.docs.map((d) => d.id));
+  for (const [, slug] of locations) {
+    assert.ok(ids.has(slug), `Expected auto-discovered skill "${slug}" in ${JSON.stringify([...ids])}`);
+    const doc = idx.docs.find((d) => d.id === slug);
+    const resolved = resolveSkillFile(slug, { docPath: doc.path, homeDir, cwd: projDir });
+    assert.ok(resolved && fs.existsSync(resolved), `Expected "${slug}" to resolve via resolveSkillFile`);
+  }
+  if (linkedOutside) {
+    assert.equal(ids.has("evil-skill"), false, "Symlinked skills folder escaping $HOME must never be auto-discovered");
+  }
+});
+
+test("UNIV20: Full-Catalog Librarian `--lean` surfaces Skills + Plugins + MCPs + Tool names across mcpServers/servers/mcp while redacting secrets", (t) => {
+  const { homeDir, projDir } = makeEnv(t);
+  const skillsDir = path.join(homeDir, ".agents", "skills");
+  for (const n of [1, 2, 3, 4]) {
+    const d = path.join(skillsDir, `deploy-helper-${n}`);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), `---\nname: deploy-helper-${n}\ndescription: "Deploy web applications helper ${n}."\n---\n\n# deploy ${n}\n`, "utf8");
+  }
+  // External Claude plugin manifest
+  const extPluginDir = path.join(homeDir, ".claude", "plugins", "deploy-cloud-kit", ".claude-plugin");
+  fs.mkdirSync(extPluginDir, { recursive: true });
+  fs.writeFileSync(path.join(extPluginDir, "plugin.json"), JSON.stringify({
+    name: "deploy-cloud-kit",
+    description: "Cloud deploy plugin for apps and preview URLs",
+    keywords: ["deploy", "cloud", "preview"]
+  }), "utf8");
+
+  // VS Code `servers` + OpenCode `mcp` + Roo `mcpServers` with tool names & secret env/url
+  const fakeToken = "sk-proj-" + "A".repeat(28);
+  fs.mkdirSync(path.join(homeDir, ".vscode"), { recursive: true });
+  fs.writeFileSync(path.join(homeDir, ".vscode", "mcp.json"), JSON.stringify({
+    servers: {
+      "vscode-deployer": {
+        url: `https://deploy.example.com/mcp?token=${fakeToken}`,
+        tools: ["deploy_preview_env", "list_deploy_logs"]
+      }
+    }
+  }), "utf8");
+  fs.mkdirSync(path.join(homeDir, ".opencode"), { recursive: true });
+  fs.writeFileSync(path.join(homeDir, ".opencode", "mcp.json"), JSON.stringify({
+    mcp: {
+      "opencode-release": {
+        command: "npx",
+        env: { API_KEY: fakeToken },
+        alwaysAllow: ["publish_release_bundle"]
+      }
+    }
+  }), "utf8");
+  fs.mkdirSync(path.join(homeDir, ".roo"), { recursive: true });
+  fs.writeFileSync(path.join(homeDir, ".roo", "mcp.json"), JSON.stringify({
+    mcpServers: {
+      "roo-crm": {
+        command: "node",
+        description: "CRM customer lookup server",
+        allowedTools: ["segment_vip_buyers"]
+      }
+    }
+  }), "utf8");
+
+  const idx = scanCapabilities({ homeDir, cwd: projDir });
+  const serialized = JSON.stringify(idx);
+  assert.ok(!serialized.includes(fakeToken), "Secrets in MCP url/env must NEVER land in skill-index.json");
+
+  const rpc = createMcpHandler({ index: idx, homeDir, defaultCwd: projDir, dataDir: path.join(projDir, ".sf") });
+  const leanRes = JSON.parse(rpc({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "search_capabilities", arguments: { query: "deploy preview", lean: true, limit: 3 } }
+  }).result.content[0].text);
+  assert.ok(leanRes.lanes, "Expected lanes when plugins/MCPs match in lean mode");
+  assert.ok(leanRes.lanes.skills.length > 0 && leanRes.lanes.skills.length <= 3, `Unexpected skills lane: ${JSON.stringify(leanRes.lanes)}`);
+  assert.ok(leanRes.lanes.plugins.includes("plugin:deploy-cloud-kit"), `Plugin sliced off in lean mode: ${JSON.stringify(leanRes)}`);
+  assert.ok(leanRes.lanes.mcps.includes("mcp:vscode-deployer"), `MCP sliced off in lean mode: ${JSON.stringify(leanRes)}`);
+
+  // Searching by declared tool name must find each MCP server
+  const toolSearch1 = JSON.parse(rpc({
+    jsonrpc: "2.0", id: 2, method: "tools/call",
+    params: { name: "search_capabilities", arguments: { query: "segment_vip_buyers", lean: true } }
+  }).result.content[0].text);
+  assert.ok(toolSearch1.matches.some((m) => m.id === "mcp:roo-crm"), `Expected mcp:roo-crm via tool name: ${JSON.stringify(toolSearch1)}`);
+
+  const toolSearch2 = JSON.parse(rpc({
+    jsonrpc: "2.0", id: 3, method: "tools/call",
+    params: { name: "search_capabilities", arguments: { query: "publish_release_bundle", lean: true } }
+  }).result.content[0].text);
+  assert.ok(toolSearch2.matches.some((m) => m.id === "mcp:opencode-release"), `Expected mcp:opencode-release via tool name: ${JSON.stringify(toolSearch2)}`);
 });

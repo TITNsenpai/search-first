@@ -19,7 +19,7 @@ use std::process::{self, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-const VERSION: &str = "16.5.0";
+const VERSION: &str = "16.6.0";
 const MAX_ENTRIES: usize = 20_000;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_ELAPSED: Duration = Duration::from_millis(3_000);

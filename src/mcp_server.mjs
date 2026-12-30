@@ -23,8 +23,8 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { scanCapabilities, scanWorkspaceOverlay, buildFastPathMap } from "./indexer.mjs";
-import { matchCapabilities } from "./matcher.mjs";
-import { tokenizeStructured, stemEnglishToken } from "./normalize.mjs";
+import { matchCapabilities, COMMON_AMBIGUOUS_NOUNS } from "./matcher.mjs";
+import { tokenizeStructured, stemEnglishToken, ACTION_VERBS } from "./normalize.mjs";
 import {
   extractFrameSignals,
   scoreSemanticFramesFromSignals,
@@ -705,7 +705,7 @@ export function rankCapabilities(
     if (effectiveSlots >= 2) {
       coordFactor = 1 + Math.min(0.75, (effectiveSlots - 1) * 0.2);
     } else if (numSlots >= 4 && effectiveSlots <= 1 && !rawFullIdHit) {
-      coordFactor = 0.42;
+      coordFactor = specificIdHits >= 1 ? 0.85 : 0.42;
     }
 
     const docKind = d.kind || "skill";
@@ -743,7 +743,7 @@ export function rankCapabilities(
         total *= 0.2;
       } else if (idToks.length >= 1 && specificIdHits === 0 && !fullIdHit && semBonus === 0 && lowCoverage) {
         total *= 0.28;
-      } else if (idToks.length >= 2 && idHits === 0 && semBonus === 0 && matchedSlots <= 2) {
+      } else if (idToks.length >= 2 && idHits === 0 && specificIdHits === 0 && semBonus === 0 && matchedSlots <= 2) {
         total *= 0.38;
       } else if (isAmbiguousSingleId) {
         total *= 0.45;
@@ -840,7 +840,7 @@ export function rankCapabilities(
     outMeta.explanation = winnerAnn ? explainContractPick(winnerAnn, runnerAnn, excludedByAntiTrigger) : "";
   }
 
-  if (allowNgramFallback && results.length === 0) {
+  if (allowNgramFallback && results.length === 0 && numSlots <= 2 && q.length <= 28) {
     const qVec = computeCharNgramVector(q);
     if (qVec.size > 0) {
       const docVecs = getRankDocVectors(idx);
@@ -850,7 +850,7 @@ export function rankCapabilities(
         const d = docs[di];
         if (!d || (kind && (d.kind || "skill") !== kind)) continue;
         const sim = charNgramCosine(qVec, docVecs[di]);
-        if (sim >= 0.48) {
+        if (sim >= 0.55) {
           fallback.push({ d, sim });
         }
       }
@@ -1339,7 +1339,19 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
           if (roleQueries.length >= 6) break;
         }
       } else {
-        pushRoleQ(args.query);
+        const rawSingle = String(args.query || "").trim();
+        const splitParts = rawSingle
+          .split(/\s*(?:[,;،/]|(?:\s+\+\s+))\s*/)
+          .map((p) => p.trim())
+          .filter(Boolean);
+        if (splitParts.length >= 2 && splitParts.every((p) => p.length >= 3)) {
+          for (const part of splitParts) {
+            pushRoleQ(part);
+            if (roleQueries.length >= 6) break;
+          }
+        } else {
+          pushRoleQ(rawSingle);
+        }
       }
 
       const isMultiRole = roleQueries.length >= 2;
@@ -1428,6 +1440,49 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
             seen.add(d.id);
             merged.push(d);
           }
+          // Multi-topic single-string rescue for uncovered specific terms when query has >= 3 distinct content terms
+          if (merged.length < Math.max(lim, 3)) {
+            const excludedIds = new Set((rankMeta.excludedByAntiTrigger || []).map((e) => e.id));
+            const rawTerms = tokenizeStructured(q, { expandArabic: false, knownPostings: idx?.postings })
+              .filter((t) => t.kind === "surface" && t.term.length >= 3 && !COMMON_AMBIGUOUS_NOUNS.has(t.term) && !ACTION_VERBS.has(t.term))
+              .map((t) => t.term);
+            const uniqTerms = [...new Set(rawTerms)].slice(0, 5);
+            if (uniqTerms.length >= 3) {
+              const docCoversTerm = (d, tok, tokStem) => {
+                const text = `${d.id || ""} ${d.description || ""}`.toLowerCase();
+                return text.split(/[^a-z0-9\u0600-\u06ff]+/).some((p) => p && (p === tok || (/^[a-z]+$/.test(p) && stemEnglishToken(p) === tokStem)));
+              };
+              const rescueLists = [];
+              for (const tok of uniqTerms) {
+                const tokStem = /^[a-z]+$/.test(tok) ? stemEnglishToken(tok) : tok;
+                if (merged.some((d) => docCoversTerm(d, tok, tokStem))) continue;
+                const hits = rankCapabilities(tok, idx, {
+                  ...rankOptsBase,
+                  kind: kindFilter,
+                  limit: 2,
+                  allowNgramFallback: false,
+                  minScore: 5.5,
+                  outMeta: {}
+                }).filter((d) => {
+                  if (excludedIds.has(d.id)) return false;
+                  const idParts = (d.idTokens || String(d.id || "").replace(/^(plugin|mcp):/, "").toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/))
+                    .filter((x) => x.length >= 2 && !AMBIGUOUS_SINGLE_WORD_IDS.has(x));
+                  return idParts.some((p) => p === tok || (/^[a-z]+$/.test(p) && stemEnglishToken(p) === tokStem));
+                });
+                if (hits.length > 0) rescueLists.push(hits);
+              }
+              const maxRescueDepth = Math.max(0, ...rescueLists.map((l) => l.length));
+              for (let depth = 0; depth < maxRescueDepth && merged.length < Math.max(lim, 5); depth++) {
+                for (const list of rescueLists) {
+                  const item = list[depth];
+                  if (!item || seen.has(item.id)) continue;
+                  seen.add(item.id);
+                  merged.push(item);
+                  if (merged.length >= Math.max(lim, 5)) break;
+                }
+              }
+            }
+          }
         }
       } else {
         const perRoleLimit = Math.max(2, Math.min(4, Math.ceil(lim / roleQueries.length) + 1));
@@ -1485,7 +1540,19 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const filteredMerged = skillKindFilter || profileFilter ? merged.filter(matchesRoleFilters).slice(0, lim) : merged;
       const decision = skillKindFilter || profileFilter ? confidence(filteredMerged, rankMeta.byId)
         : rankMeta.confidence || confidence(filteredMerged, rankMeta.byId);
-      const matches = (args.lean ? filteredMerged.slice(0, Math.max(lim, roleQueries.length)) : filteredMerged).map(compact);
+      let pickedForOutput = filteredMerged;
+      if (args.lean) {
+        const cap = Math.max(lim, roleQueries.length);
+        if (kindFilter) {
+          pickedForOutput = filteredMerged.slice(0, cap);
+        } else {
+          const leanSkills = filteredMerged.filter((d) => (d.kind || "skill") === "skill").slice(0, cap);
+          const leanPlugins = filteredMerged.filter((d) => d.kind === "plugin").slice(0, 2);
+          const leanMcps = filteredMerged.filter((d) => d.kind === "mcp").slice(0, 2);
+          pickedForOutput = [...leanSkills, ...leanPlugins, ...leanMcps];
+        }
+      }
+      const matches = pickedForOutput.map(compact);
       const lanes = {
         skills: matches.filter((m) => m.kind === "skill").map((m) => m.id),
         plugins: matches.filter((m) => m.kind === "plugin").map((m) => m.id),
@@ -1501,7 +1568,7 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
         roles: roleQueries.length,
         matchCount: matches.length
       });
-      if (isScout && matches.length > 0) {
+      if (matches.length > 0) {
         updatePendingScoutState(hookDir, { ts: Date.now(), count: matches.length });
       }
       const t2StatePathSearch = path.join(hookDir, "t2-state.json");
@@ -1548,8 +1615,11 @@ export function createMcpHandler({ homeDir = os.homedir(), dataDir = null, defau
       const nextStep = tie ? "Do NOT load SKILL.md yet. Call ask_question if scope cannot distinguish " + tie.join(" vs ") + "."
         : "Broad task? Do NOT load SKILL.md yet. Call ask_question for missing decisions only. Load the best fit for this step.";
       if (args.lean) {
+        const hasExtraLanes = lanes.plugins.length > 0 || lanes.mcps.length > 0;
         return { content: [{ type: "text", text: JSON.stringify({
-          matches, ...(roles ? { roles } : { confidence: decision }),
+          matches,
+          ...(hasExtraLanes ? { lanes } : {}),
+          ...(roles ? { roles } : { confidence: decision }),
           ...(tie ? { nextStep } : {}),
           ...(recommendedInstalls.length ? { gaps: recommendedInstalls.map(({id, source}) => ({id, source})) } : {})
         }) }] };

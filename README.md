@@ -13,7 +13,7 @@
   <a href="./LICENSE"><picture><source media="(prefers-color-scheme: light)" srcset="assets/readme/action-license-light.svg"><img src="assets/readme/action-license-dark.svg" alt="MIT License" width="23%"></picture></a>
 </p>
 
-# search-first (v16.5.0)
+# search-first (v16.6.0)
 
 **Execution-assurance layer for AI-agent skills:** skills as verifiable contracts, injected just-in-time as compact capsules, checked at completion, and ranked by recorded outcomes — with zero runtime dependencies.
 
@@ -37,7 +37,12 @@
 
 The engine records, measures, matches, checks, and warns. The agent classifies, asks, chooses, executes, and verifies. The human approves anything destructive.
 
-## What's New in v16.5.0 (and v16.4.0 / v16.3.0 / v16.2.0 / v16.1.0 / v16.0.0)
+## What's New in v16.6.0 (and v16.5.0 / v16.4.0 / v16.3.0 / v16.2.0 / v16.1.0 / v16.0.0)
+
+- **Full-Catalog Librarian Edition (Skills + Plugins + MCPs + Tools):** Simplified `--help`, `SKILL.md`, `TIER_C_STANDING_RULE_SNIPPET` (`<= 200` tok), and Tier A hooks around the 3-step Librarian workflow: (1) search your library across skills, plugins, MCPs & tools, (2) propose top 1–3 matches in one line and wait for approval, (3) load only approved items and execute. Every advanced command stays intact under `search-first --help --all`.
+- **`--lean` Preserves Plugins/MCPs + Multi-Host Tool Indexing:** `search_capabilities --lean` now returns matched plugins & MCPs alongside skills (never slicing them off behind 3 skills). Indexer discovers plugin manifests & MCP configs across `mcpServers`, VS Code `servers`, and OpenCode `mcp` (including `tools`/`alwaysAllow` names, never reading `env`/`headers` secrets).
+- **Multi-Topic Search Rescue & Zero Ngram Noise:** Restricts `charNgramCosine` fallback to short `<= 2`-slot queries (`>= 0.55`), splits comma/slash/`+` queries automatically, rescues multi-topic queries with `specificIdHits >= 1` while honoring `anti_triggers`, and returns honest `noMatch` on unrelated multi-word queries.
+- **Automatic Safe `$HOME` Library Discovery:** `discoverDynamicSkillDirs` safely auto-discovers `~/skills`, `~/<dir>/{skills,skill-vault,workspace/skills}`, and `~/.{config,local/share}/<dir>/{skills,skill-vault}` strictly contained inside `$HOME`.
 
 - **Agent-First Intent Protocol & Honest Partial-Match Confidence:** The agent analyzes user intent first and passes concise canonical domain keywords (preferring English technical terms) to `search_capabilities` instead of relying on brittle keyword dictionaries. Removed brand/polysemous injections (`shopify`/`woocommerce` from `متجر`, `instagram`/`tiktok` from `ريل`/`ريلز`, standalone `تقسيم`) and made `confidence()` coverage-aware (`partialMatch: true`, score capped `<= 40` when `<60%` of multi-slot queries match without a contract hit).
 - **Deep Multi-Host Indexing & `sync --diagnose`:** Bounded recursive discovery (depth `3` across global/vault/custom roots, depth `6` across `~/.claude/plugins`, `~/.muse/plugins`, `~/.cursor/plugins`, `~/.agents/plugins`, plus `~/.config/{muse,agents,opencode,claude}/skills`, lowercase `skill.md`, and contained symlinked category dirs). Run `search-first sync --diagnose [--json]` to inspect indexed, duplicate, unreadable, and blocked-symlink roots with exact `search-first up --skills-dir` hints.

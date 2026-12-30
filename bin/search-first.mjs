@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * search-first v16.5.0 CLI
- * Commands: up | undo | contract | verify-contract | verify-evidence | run | sandbox | workflow | project | usage | quality | costs | dashboard | t2 | prove | jit | outcomes | pin | rollback | handoff | search | read | status | tokens | sync | audit | mcp | init | install | uninstall | test | eval | doctor | miss | reject | memory
+ * search-first v16.6.0 CLI — The Capability Librarian for AI Agents
+ * Commands: up | search | read | doctor | sync | vault | undo | (--help --all for advanced)
  */
 
 import fs from "fs";
@@ -248,7 +248,26 @@ function resolveDefaultVaultAgent() {
   return "antigravity";
 }
 
-const MAIN_HELP = `search-first v${SEARCH_FIRST_VERSION} — Execution-Assurance Layer for Skills (Contracts, JIT Capsules, Verification & L2 Vault)
+const MAIN_HELP = `search-first v${SEARCH_FIRST_VERSION} — The Capability Librarian for Skills, Plugins, MCPs & Tools (0 dependencies)
+
+Core Librarian Workflow:
+  search-first up [--here]               Index your Skills, Plugins, MCPs & Tools and connect your agent(s)
+  search-first search "<keywords>" --lean
+                                         Ask the Librarian for the best matching skills, plugins, MCPs & tools
+                                         (--role "<q>" repeatable for multi-part tasks)
+  search-first read <id|path>...         Open approved skill instructions (--section auto keeps all rules with minimal tokens)
+
+Library Health & Token Budget:
+  search-first doctor                    Check agent bindings, hook health & customization token budget
+  search-first sync [--diagnose]         Rebuild index (--diagnose shows every scanned folder & any blocked symlinks)
+  search-first vault optimize [--yes]    Fix "20,000 Customization Token Budget Exceeded" (0 excluded; preview by default)
+  search-first undo [--yes]              Reverse all search-first changes cleanly (preview by default)
+
+Subcommand & Advanced Help:
+  search-first <command> --help          Focused usage for any command
+  search-first --help --all              Show all advanced commands (contracts, verification, workflows, receipts, prove, SDKs)`;
+
+const FULL_ADVANCED_HELP = `search-first v${SEARCH_FIRST_VERSION} — Full Command Reference (Librarian + Execution Assurance)
 
 Quickest Start (Works in ANY Environment — IDE, Custom Agent, Container, or SDK):
   search-first up [--here] [--workspace-only] [--agent <id>] [--dry-run]
@@ -391,12 +410,16 @@ Remove search-first adapters cleanly.`
 const dashPosForHelp = args.indexOf("--");
 const preDashArgsForHelp = (cmd === "run" || cmd === "sandbox") && dashPosForHelp >= 0 ? args.slice(0, dashPosForHelp) : args;
 if (!cmd || cmd === "--help" || cmd === "-h") {
-  console.log(MAIN_HELP);
+  console.log(args.includes("--all") ? FULL_ADVANCED_HELP : MAIN_HELP);
   process.exit(0);
 }
 if (cmd === "help") {
   const topic = args[0];
-  console.log((topic && SUBCOMMAND_HELP[topic]) || MAIN_HELP);
+  if (topic === "all" || args.includes("--all")) {
+    console.log(FULL_ADVANCED_HELP);
+  } else {
+    console.log((topic && SUBCOMMAND_HELP[topic]) || MAIN_HELP);
+  }
   process.exit(0);
 }
 if (preDashArgsForHelp.includes("--help") || preDashArgsForHelp.includes("-h")) {

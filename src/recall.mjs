@@ -69,6 +69,14 @@ export function splitEnvSkillDirs(rawValue) {
   return raw.split(re).map((s) => s.trim()).filter(Boolean);
 }
 
+const HOME_DISCOVERY_SKIP = new Set([
+  "appdata", "library", "downloads", "pictures", "music", "videos", "movies",
+  "desktop", "public", "favorites", "contacts", "links", "saved games",
+  "searches", "3d objects", "node_modules", ".cache", ".npm", ".pnpm-store",
+  ".yarn", ".cargo", ".rustup", ".gradle", ".m2", ".trash", ".git", ".ssh",
+  ".gnupg", ".aws", ".docker", ".kube", ".vscode", ".vscode-server", "$recycle.bin"
+]);
+
 export function discoverDynamicSkillDirs(homeDir = os.homedir()) {
   const dirs = [];
   const seen = new Set();
@@ -101,6 +109,68 @@ export function discoverDynamicSkillDirs(homeDir = os.homedir()) {
         }
       } catch {
         // ignore malformed manifest
+      }
+    }
+
+    // Safe shallow auto-discovery strictly contained inside $HOME (never follows symlinks outside $HOME)
+    if (fs.existsSync(homeDir)) {
+      let realHome = "";
+      try {
+        realHome = fs.realpathSync(homeDir);
+      } catch {
+        realHome = "";
+      }
+      if (realHome) {
+        const normHome = process.platform === "win32" ? realHome.toLowerCase() : realHome;
+        const homeWithSep = normHome.endsWith(path.sep) ? normHome : normHome + path.sep;
+        const pushContainedHomeSkillDir = (candidate) => {
+          if (!fs.existsSync(candidate)) return;
+          try {
+            const realCand = fs.realpathSync(candidate);
+            if (!fs.statSync(realCand).isDirectory()) return;
+            const normCand = process.platform === "win32" ? realCand.toLowerCase() : realCand;
+            if (normCand === normHome || normCand.startsWith(homeWithSep)) {
+              pushDir(realCand);
+            }
+          } catch {
+            // skip unreadable or broken candidate
+          }
+        };
+
+        pushContainedHomeSkillDir(path.join(homeDir, "skills"));
+        pushContainedHomeSkillDir(path.join(homeDir, "skill-vault"));
+
+        let topEntries = [];
+        try {
+          topEntries = fs.readdirSync(homeDir, { withFileTypes: true });
+        } catch {
+          topEntries = [];
+        }
+        for (const entry of topEntries) {
+          if (!entry.isDirectory()) continue;
+          if (HOME_DISCOVERY_SKIP.has(entry.name.toLowerCase())) continue;
+          const base = path.join(homeDir, entry.name);
+          pushContainedHomeSkillDir(path.join(base, "skills"));
+          pushContainedHomeSkillDir(path.join(base, "skill-vault"));
+          pushContainedHomeSkillDir(path.join(base, "workspace", "skills"));
+        }
+
+        for (const xdgBase of [path.join(homeDir, ".config"), path.join(homeDir, ".local", "share")]) {
+          if (!fs.existsSync(xdgBase)) continue;
+          let xdgEntries = [];
+          try {
+            xdgEntries = fs.readdirSync(xdgBase, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          for (const entry of xdgEntries) {
+            if (!entry.isDirectory()) continue;
+            if (HOME_DISCOVERY_SKIP.has(entry.name.toLowerCase())) continue;
+            const base = path.join(xdgBase, entry.name);
+            pushContainedHomeSkillDir(path.join(base, "skills"));
+            pushContainedHomeSkillDir(path.join(base, "skill-vault"));
+          }
+        }
       }
     }
   }

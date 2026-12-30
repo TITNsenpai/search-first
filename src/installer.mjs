@@ -68,9 +68,9 @@ export const AGENT_CAPABILITY_TIERS = {
 
 const RULE_MARKER = "<!-- search-first:standing-rule -->";
 export const TIER_C_STANDING_RULE_SNIPPET = `${RULE_MARKER}
-- Search-First T0 chat needs no lookup. T1 analyze intent into concise domain keywords, then call search_capabilities (lean) or search-first search --lean. T2 scout roles, clarify material gaps, prune.
-- Obey anti-triggers. Load only this step via get_skill_instructions (auto) or search-first read. Expand for missing detail. Reuse visible instructions. Search on failure or domain shift.
-- User rules > contract > skill. Verify completion via verify_completion or search-first verify-contract. Report Skills used: <names> only when a skill was loaded (or Skill lookup skipped: <reason> for skipped tasks).
+- Search-First Librarian: T0 chat needs no lookup. T1 map intent to domain keywords and call search_capabilities (lean) or search-first search --lean (skills, plugins, MCPs, tools). T2 scout roles, clarify gaps, prune.
+- Obey anti-triggers. Propose top 1-3 matches in 1 line & wait for approval before acting. On yes, load via get_skill_instructions (auto) or search-first read. Search on failure or domain shift.
+- User rules > contract > skill. Verify via verify_completion or search-first verify-contract. Report Skills used: <names> only when a skill was loaded (or Skill lookup skipped: <reason> if skipped).
 ${RULE_MARKER}`;
 
 const STANDING_RULE_BLOCK = TIER_C_STANDING_RULE_SNIPPET.replace(

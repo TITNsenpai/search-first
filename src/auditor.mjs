@@ -241,7 +241,7 @@ const NON_PORTABLE_FRONTMATTER_KEYS = new Set([
   "agent"
 ]);
 
-const GLOBAL_CLI_FLAGS = new Set(["--data-dir", "--help", "-h"]);
+const GLOBAL_CLI_FLAGS = new Set(["--data-dir", "--help", "-h", "--all"]);
 
 const CLI_COMMAND_FLAGS = {
   "--help": [],
